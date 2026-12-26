@@ -55,7 +55,7 @@ Per use of G2: you present, an explicit go-ahead for that action, a written test
 
 | G2 says | the installer today |
 |---|---|
-| back up the whole `Plugins/` tree **to the Mac** over FTP, automatically, and refuse if that fails | `cic car install` and `cic car uninstall` first fetch every file to `private/backups/cic-<time>/` (FTP GET; read back and compared with the unit's listing) and stop if that fails. The same directory gets a record of what is ours on the hard disk (`unit.json`), copies of the settings files (`hdd/`) and the report of the run (`report.txt`). `install.sh` and `uninstall.sh` refuse to open the window unless every live file matches the Mac's copy in size and FNV-1a 64 and no other file is there (checked in the preflight and right before `mount -uw`). Proven in the emulator (rehearsal fault runs), untested on a car |
+| back up the whole `Plugins/` tree **to the Mac** over FTP, automatically, and refuse if that fails | `cic car install` and `cic car uninstall` first fetch every file to `private/backups/cic-<time>/` (FTP GET; read back and compared with the unit's listing) and stop if that fails. The same directory gets a record of what is ours on the hard disk (`unit.json`), copies of the apps' versions and settings (`hdd/`) and the report of the run (`report.txt`). `install.sh` and `uninstall.sh` refuse to open the window unless every live file matches the Mac's copy in size and FNV-1a 64 and no other file is there (checked in the preflight and right before `mount -uw`). Proven in the emulator (rehearsal fault runs), untested on a car |
 | the first car install is the shim with **only the status app** | `cic car install` brings nothing else. Other apps later with `cic car install NAME` (ssh, no flash): refused until the platform is installed and has started once |
 | P4: the rehearsal "plus its fault runs" passed on that exact installer version | `cic test installer` (`rehearse.py full`) includes the backup fault runs (no receipt, a mismatching receipt, uninstall with the pre-install receipt) and the dropped session inside the window; the shim's fault runs are `cic test watchdog --mode crash` and `--mode late`. `cic car install` on the car refuses an installer id without a passed rehearsal recorded on this Mac (`var/runs`) |
 | P1: the running image is the analysed one | the preflight hashes HmiMain's text only; the framework libraries the shim depends on (`libAppFramework`, `libCoreFramework`) are not checked (review 2026-12-20, I4) |
@@ -142,7 +142,7 @@ Only after this install has survived a full boot: other apps. `cic car install` 
 ([native-apps.md](native-apps.md)). An app built for another version of the platform's shared memory is refused.
 
 **Another version of the platform.** `cic car install` compares the unit with what is built here. Changed files on the hard disk are replaced
-without a flash write. With a changed plugin it updates everything in one go: you type `UPDATE` and `POWER` once; our old plugin directory is removed
+without a flash write and without a rehearsal; the apps stay as they are, update them afterwards with `cic car install NAME`. With a changed plugin it updates everything in one go: you type `UPDATE` and `POWER` once; our old plugin directory is removed
 from the flash and the new one written (two short windows), then the platform and every installed app are brought to this version. The apps' settings and
 switches stay. Then restart the CIC once. If it stops between the two, the HMI starts as without the platform: run `cic car install` again.
 

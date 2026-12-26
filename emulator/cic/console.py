@@ -3,6 +3,7 @@
   - not a terminal (a pipe, a log, a test): no colour, no animation, no wrapping, one line per fact."""
 import contextlib
 import re
+import time
 
 from rich.box import SIMPLE_HEAD
 from rich.console import Console
@@ -12,6 +13,7 @@ from rich.text import Text
 
 _OPT = dict(markup=False, emoji=False, highlight=False)
 out, err = Console(**_OPT), Console(stderr=True, **_OPT)
+waited = 0.0                               # seconds spent waiting for the user's answers (car.py takes them off its times)
 record: list[str] | None = None            # a list while a command keeps a report: every line shown, as plain text
 
 
@@ -73,7 +75,12 @@ def table(title: str, columns: list[str], rows: list[list], styles: dict[str, st
 
 def ask(question: str) -> str:
     """a line typed by the user; EOFError when there is no input"""
-    a = out.input(Text(question)).strip()
+    global waited
+    t = time.monotonic()
+    try:
+        a = out.input(Text(question)).strip()
+    finally:
+        waited += time.monotonic() - t
     if record is not None:
         record.append('%s%s\n' % (question, a))
     return a

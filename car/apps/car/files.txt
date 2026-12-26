@@ -1,6 +1,7 @@
 # files.txt -- the files of the app in /mnt/hbuser/cicapps/apps/car, per target (car/platform/apppkg.py).
-# catalog.tar: names and fault texts, unpacked by the app at its first start (an app is shipped as plain files, without directories)
-# DEST       MODE  IMAGE               UNIT                CAR
-app.conf     644   app.conf            app.conf            app.conf
-car          755   build/car           build/car           build/car
-catalog.tar  644   build/catalog.tar   build/catalog.tar   build/catalog.tar
+# catalog.tar.gz: names and fault texts; install.sh, which app.sh runs, unpacks it (an app is shipped as plain files, without directories)
+# DEST          MODE  IMAGE                  UNIT                   CAR
+app.conf        644   app.conf               app.conf               app.conf
+car             755   build/car              build/car              build/car
+catalog.tar.gz  644   build/catalog.tar.gz   build/catalog.tar.gz   build/catalog.tar.gz
+install.sh      644   install.sh             install.sh             install.sh

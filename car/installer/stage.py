@@ -1,7 +1,7 @@
 """stage.py -- the Mac side of the app platform's installer, used by `cic car` (emulator/cic/car.py); no command of its own.
 Builds the stage directory (the platform: shim plugin, supervisor, app.sh, sshd, the status app), backs up the unit's Plugins tree, uploads
 over FTP exactly the car-verified way (car/tools/SSH-HANDOFF.md): active mode, MKD per level, STOR to final paths, SITE CHMOD, size check
-by LIST; and installs or removes one app over ssh.  Credentials come from the target's env file at run time (car/tools/cictarget.py) and are
+by LIST; and installs or removes one app over one ssh connection.  Credentials come from the target's env file at run time (car/tools/cictarget.py) and are
 never printed.  Every ssh command passes car/tools/connect.py's guard first.
 
 The stage's VERSION (car/platform/VERSION + installer_id = sha256 of the stage's program files + the shim's sha256) is installed as
@@ -9,7 +9,7 @@ The stage's VERSION (car/platform/VERSION + installer_id = sha256 of the stage's
 the one used).  Nothing here prints: the functions return what `cic car` shows, or report through a function passed in (step(bytes, name): progress;
 say(text): output of the unit).  Keys are referred to by path, pools by count.  Local pool files and the private host key are
 deleted after a verified upload (one-use: no second copy may exist).  stdlib only."""
-import argparse, ftplib, hashlib, io, os, re, shutil, socket, struct, subprocess, sys, time
+import argparse, atexit, ftplib, hashlib, io, os, re, shutil, socket, struct, subprocess, sys, tempfile, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 _d = HERE
 while not os.path.isfile(os.path.join(_d, 'emulator', 'paths.py')):
@@ -172,10 +172,16 @@ def new_host_key(d):
     subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'cic-host', '-f', p], check=True)
     return p
 
-def build(d, tgt, sshd=(), host_key=None, pubkey=None, pools=0, receipt=None):
-    """the stage directory D (new) for files.txt column TGT (unit|car): the platform and the status app.  SSHD: the files of
-    /mnt/hbuser/openssh to bring (from paths.SSHD_BUNDLE); HOST_KEY, PUBKEY: key files to bring; POOLS: one-use entropy pools.
-    Returns the installer id."""
+def put_app(d, name, tgt):
+    """app NAME as it is installed, into D/apps/NAME"""
+    a = os.path.join(d, 'apps', name); os.makedirs(a)
+    for dest, mode, data in apppkg.package(name, tgt):
+        with open(os.path.join(a, dest), 'wb') as fh: fh.write(data)
+        os.chmod(os.path.join(a, dest), mode)
+
+def build(d, tgt):
+    """the program part of the stage directory D (new) for files.txt column TGT (unit|car), audited: the platform and the status app.
+    Returns the installer id.  complete() adds the rest before the upload"""
     os.makedirs(d); os.chmod(d, 0o700)
     P, B = os.path.join(HERE, 'payload'), os.path.join(PLATFORM, 'build')
     def put(src, rel, mode=0o644):
@@ -192,26 +198,34 @@ def build(d, tgt, sshd=(), host_key=None, pubkey=None, pools=0, receipt=None):
     put(os.path.join(B, 'CicApps.so'), 'plugin/CicApps.so', 0o755)
     put(os.path.join(PLATFORM, 'boot.sh'), 'cicapps/boot.sh'); put(os.path.join(PLATFORM, 'cicsup.conf'), 'cicapps/etc/cicsup.conf')
     put(os.path.join(B, 'cicsup'), 'cicapps/bin/cicsup', 0o755); put(os.path.join(PLATFORM, 'app.sh'), 'cicapps/bin/app.sh')
-    for dest, mode, src in apppkg.files('status', tgt): put(src, 'apps/status/' + dest, mode)      # the first install's only app (G2)
+    put_app(d, 'status', tgt)                                              # the first install's only app (G2)
+    os.makedirs(os.path.join(d, 'p1'))
+    with open(os.path.join(d, 'p1', 'HmiMain.text'), 'w') as fh: fh.write('\n'.join(p1_windows(P1_REF)) + '\n')
+    iid = installer_id(d)
+    with open(os.path.join(PLATFORM, 'VERSION')) as fh: ver = [l.strip() for l in fh if '=' in l and not l.startswith('#')]
+    with open(os.path.join(B, 'CicApps.sha256')) as fh: ver += ['installer_id=' + iid, 'shim_sha256=' + fh.read().split()[0], 'installed_by=install.sh', 'apps=status']
+    with open(os.path.join(d, 'VERSION'), 'w') as fh: fh.write('\n'.join(ver) + '\n')
+    return iid
+
+def complete(d, iid, tgt, receipt, sshd=(), host_key=None, pubkey=None, pools=0, apps=()):
+    """what is not program goes into the stage directory build() made, whose program files must still be the audited ones (IID).  RECEIPT: of the
+    Plugins backup; SSHD: the files of /mnt/hbuser/openssh to bring (from paths.SSHD_BUNDLE); HOST_KEY, PUBKEY: key files to bring; POOLS: one-use
+    entropy pools; APPS: installed apps to bring to this version (not in MANIFEST: they are deleted from the stage afterwards)"""
+    if installer_id(d) != iid: raise SystemExit('the files in %s changed after they were checked: nothing was changed on the unit, start again' % d)
+    def put(src, rel, mode):
+        dst = os.path.join(d, rel); os.makedirs(os.path.dirname(dst), exist_ok=True); shutil.copyfile(src, dst); os.chmod(dst, mode)
     for x in sshd: put(os.path.join(paths.SSHD_BUNDLE, x), 'openssh/' + x, 0o600 if x == SSHD_CONFIG else 0o755)
     if pubkey:
         public_key(pubkey); put(pubkey, 'keys/authorized_keys', 0o600)
     if host_key:
-        put(host_key, 'keys/ssh_host_ed25519_key', 0o600); put(host_key + '.pub', 'keys/ssh_host_ed25519_key.pub')
+        put(host_key, 'keys/ssh_host_ed25519_key', 0o600); put(host_key + '.pub', 'keys/ssh_host_ed25519_key.pub', 0o644)
     if pools:
         os.makedirs(os.path.join(d, 'entropy')); t = int(time.time())
         for i in range(pools):
             p = os.path.join(d, 'entropy', 'pool.%d-%04d' % (t, i))
             with open(p, 'wb') as fh: fh.write(os.urandom(POOL_SIZE))
             os.chmod(p, 0o600)
-    os.makedirs(os.path.join(d, 'p1'))
-    with open(os.path.join(d, 'p1', 'HmiMain.text'), 'w') as fh: fh.write('\n'.join(p1_windows(P1_REF)) + '\n')
-    if receipt:
-        with open(os.path.join(d, RECEIPT), 'w') as fh: fh.write(receipt)
-    iid = installer_id(d)
-    with open(os.path.join(PLATFORM, 'VERSION')) as fh: ver = [l.strip() for l in fh if '=' in l and not l.startswith('#')]
-    with open(os.path.join(B, 'CicApps.sha256')) as fh: ver += ['installer_id=' + iid, 'shim_sha256=' + fh.read().split()[0], 'installed_by=install.sh', 'apps=status']
-    with open(os.path.join(d, 'VERSION'), 'w') as fh: fh.write('\n'.join(ver) + '\n')
+    with open(os.path.join(d, RECEIPT), 'w') as fh: fh.write(receipt)
     rows = []
     for r, _, fs in os.walk(d):
         for fn in fs:
@@ -219,7 +233,7 @@ def build(d, tgt, sshd=(), host_key=None, pubkey=None, pools=0, receipt=None):
             if rel not in ('MANIFEST', RECEIPT) and not rel.startswith('entropy/'): rows.append('%d %s' % (os.path.getsize(os.path.join(r, fn)), rel))
     with open(os.path.join(d, 'MANIFEST'), 'w') as fh:
         fh.write('# SIZE RELPATH (entropy pools are checked on upload, not listed; plugins-backup.txt is checked by its own content)\n' + '\n'.join(sorted(rows, key=lambda x: x.split()[1])) + '\n')
-    return iid
+    for n in apps: put_app(d, n, tgt)
 
 def upload(f, d, step=lambda n, name=None: None):
     """the stage directory D to the unit, sizes verified; the one-use pools and the private host key are then deleted on the Mac.
@@ -255,20 +269,52 @@ def refill(f, pools, step=lambda n, name=None: None):
         f.sendcmd('SITE CHMOD 600 %s.tmp' % name); f.rename(name + '.tmp', name); step(POOL_SIZE, name)
 
 # ---------------------------------------------------------------- apps over ssh (PERSISTENT: /mnt/hbuser only)
-def ssh_exec(tc, cmd, data=None, timeout=900):
-    """one remote command over ssh after connect.guard() allowed it (allow_write: /mnt/hbuser writes are PERSISTENT, CLAUDE.md 2)"""
+_open = {}                            # (host, port) -> control socket: one connection for every command, a login takes the unit seconds
+
+def _ssh_argv(tc, *opts):
+    import connect
+    key = tc.get('CIC_SSH_KEY') or connect.DEFAULT_SSH_KEY; kh = tc.get('CIC_KNOWN_HOSTS')
+    pin = ['-o', 'UserKnownHostsFile=' + kh, '-o', 'StrictHostKeyChecking=yes'] if kh and os.path.isfile(kh) else connect.SSH_OPTS
+    return ['ssh', *opts, '-p', str(tc['CIC_SSH_PORT']), '-i', os.path.expanduser(key), '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
+            '-o', 'ConnectTimeout=60', *pin, '%s@%s' % (tc.get('CIC_SSH_USER') or 'root', tc['CIC_HOST'])]
+
+def ssh_open(tc):
+    """the connection for all commands, kept until this program ends.  ok; refused: sshd answers but does not take our key; none: no sshd"""
+    at = (tc['CIC_HOST'], str(tc['CIC_SSH_PORT'])); sock = _open.get(at)
+    if sock and not subprocess.run(_ssh_argv(tc, '-S', sock, '-O', 'check'), capture_output=True).returncode: return 'ok'
+    if not sock:
+        sock = _open[at] = os.path.join(tempfile.mkdtemp(prefix='cic-ssh-'), 's'); atexit.register(ssh_close, tc)
+    for _ in range(3):                # a slow first key exchange can time out
+        with tempfile.TemporaryFile() as e:          # a file: ssh stays in the background and would hold a pipe open
+            rc = subprocess.run(_ssh_argv(tc, '-M', '-S', sock, '-f', '-N', '-o', 'ServerAliveInterval=20', '-o', 'ServerAliveCountMax=6'),
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=e).returncode
+            e.seek(0); why = e.read().decode('utf-8', 'replace')
+        if not rc: return 'ok'
+        if 'timed out' not in why or 'connect to host' in why: break
+    if 'Host key verification failed' in why: raise SystemExit('ssh: the unit shows another host key than the one in %s' % tc.get('CIC_KNOWN_HOSTS'))
+    return 'refused' if 'ermission denied' in why or 'authentication failures' in why else 'none'
+
+def ssh_close(tc):
+    sock = _open.pop((tc['CIC_HOST'], str(tc['CIC_SSH_PORT'])), None)
+    if sock:
+        subprocess.run(_ssh_argv(tc, '-S', sock, '-O', 'exit'), capture_output=True); shutil.rmtree(os.path.dirname(sock), ignore_errors=True)
+
+def ssh_start(tc, cmd, **kw):
+    """the one way a command goes out: Popen of one remote command after connect.guard() allowed it (allow_write: /mnt/hbuser writes are
+    PERSISTENT, CLAUDE.md 2)"""
     import connect
     ok, why = connect.guard(cmd, allow_write=True)
     if not ok: raise SystemExit('guard refused the remote command:\n%s' % why)
-    key = tc.get('CIC_SSH_KEY') or connect.DEFAULT_SSH_KEY; kh = tc.get('CIC_KNOWN_HOSTS')
-    pin = ['-o', 'UserKnownHostsFile=' + kh, '-o', 'StrictHostKeyChecking=yes'] if kh and os.path.isfile(kh) else connect.SSH_OPTS
-    argv = ['ssh', '-p', str(tc['CIC_SSH_PORT']), '-i', os.path.expanduser(key), '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
-            '-o', 'ConnectTimeout=60', *pin, '%s@%s' % (tc.get('CIC_SSH_USER') or 'root', tc['CIC_HOST']), cmd]
-    for n in range(1, 4):        # TCG under load: sshd's first key exchange can time out once
-        r = subprocess.run(argv, input=data, capture_output=True, timeout=timeout)
-        if r.returncode != 255 or b'timed out' not in r.stderr: break
-        time.sleep(10)
-    return r
+    ssh_open(tc)                      # without a connection ssh itself says what is wrong
+    return subprocess.Popen([*_ssh_argv(tc, '-S', _open[(tc['CIC_HOST'], str(tc['CIC_SSH_PORT']))]), cmd], **kw)
+
+def ssh_exec(tc, cmd, data=None, timeout=900):
+    """one remote command -> its CompletedProcess"""
+    P = subprocess.PIPE
+    with ssh_start(tc, cmd, stdin=subprocess.DEVNULL if data is None else P, stdout=P, stderr=P) as p:
+        try: out, err = p.communicate(data, timeout=timeout)
+        except BaseException: p.kill(); raise
+    return subprocess.CompletedProcess(p.args, p.returncode, out, err)
 
 def ssh_run(tc, cmd, data=None, timeout=900):
     """ssh_exec -> (exit code, its output as text)"""
@@ -279,21 +325,33 @@ def app_target(tc):
     """files.txt column: the car, or an emulated unit (UNIT column: emulator stand-ins where the car's own parts cannot run there)"""
     return 'unit' if tc.get('CIC_TARGET', 'car').startswith('emu') else 'car'
 
-def install_app(name, tc, say):
-    """app NAME to the unit and app.sh install; SAY gets app.sh's output, or why it was not reached.  Returns whether it is installed"""
-    data = apppkg.tar_stream(name, app_target(tc)); up = APP_STAGE + '/' + name
-    for d in (STAGE, APP_STAGE):                    # one level at a time: mkdir -p fails on /mnt
-        rc, out = ssh_run(tc, '[ -d %s ] || /bin/mkdir %s' % (d, d))
-        if rc: say('cannot make %s: %s' % (d, out)); return False
-    ssh_run(tc, '[ -d %s ] && /usr/bin/rm -r %s </dev/null; /bin/echo clean' % (up, up))
-    rc, out = ssh_run(tc, 'cd %s && /mnt/EFS_RO/opt/bin/tar -xf -' % APP_STAGE, data)
-    if rc: out = 'the upload failed (%d): %s' % (rc, out)
-    else: rc, out = ssh_run(tc, 'ksh %s/bin/app.sh install %s %s' % (APPS, name, up))
-    say(out)
-    ssh_run(tc, '/usr/bin/rm -r %s </dev/null; /bin/echo upload removed' % up)      # also after a failed upload: install.sh installs every app it finds in the stage
-    return not rc and 'ABORT' not in out
+def send_app(name, tc, data, step=lambda n, name=None: None):
+    """DATA (apppkg.tar_stream) unpacked into the stage on the unit, in one command; STEP gets the bytes sent.  Returns why it failed, '' when it is there"""
+    up = APP_STAGE + '/' + name       # one level at a time: mkdir -p fails on /mnt.  rm must not read the tar on stdin
+    cmd = ('[ -d {0} ] || /bin/mkdir {0}; [ -d {1} ] || /bin/mkdir {1}; [ -d {2} ] && /usr/bin/rm -r {2} </dev/null; '
+           'cd {1} && /mnt/EFS_RO/opt/bin/tar -xf -').format(STAGE, APP_STAGE, up)
+    with tempfile.TemporaryFile() as out:
+        with ssh_start(tc, cmd, stdin=subprocess.PIPE, stdout=out, stderr=out) as p:
+            try:
+                for i in range(0, len(data), 1 << 15):
+                    p.stdin.write(data[i:i + (1 << 15)]); p.stdin.flush(); step(len(data[i:i + (1 << 15)]))
+                p.stdin.close()
+            except BrokenPipeError: pass                     # the exit status and the output say why
+            except BaseException: p.kill(); raise
+        out.seek(0); words = out.read().decode('latin1').strip()
+    return '' if not p.returncode else 'the upload failed (%d): %s' % (p.returncode, words)
 
-def uninstall_app(name, tc, say):
-    """app.sh uninstall NAME; SAY gets its output.  Returns whether it is removed"""
-    rc, out = ssh_run(tc, 'ksh %s/bin/app.sh uninstall %s' % (APPS, name)); say(out)
-    return not rc and 'ABORT' not in out
+def drop_upload(name, tc):
+    """also after a failed upload: install.sh installs every app it finds in the stage"""
+    ssh_run(tc, '/usr/bin/rm -r %s/%s </dev/null; /bin/echo upload removed' % (APP_STAGE, name))
+
+def app_sh(tc, args, say):
+    """app.sh on the unit; SAY gets its output line by line.  Returns whether it did what it was asked"""
+    bad = False
+    with ssh_start(tc, 'ksh %s/bin/app.sh %s' % (APPS, args), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as p:
+        for l in p.stdout:
+            l = l.decode('latin1').rstrip('\r\n'); bad = bad or 'ABORT' in l; say(l)
+    return not p.returncode and not bad
+
+def install_app(name, tc, say): return app_sh(tc, 'install %s %s/%s' % (name, APP_STAGE, name), say)
+def uninstall_app(name, tc, say): return app_sh(tc, 'uninstall ' + name, say)

@@ -1,5 +1,5 @@
 # The platform's and the installer's versions: the ONE source (car/platform/README.md "Versions").  Read at build time by
 # car/apps/status/build.sh (compiled into the status app), `cic car install` (car/installer/stage.py, the stage's VERSION file, installed by install.sh as
 # /mnt/hbuser/cicapps/etc/version) and emulator/cic/features/apps.py (the --enable-apps payload).  key=value, no spaces.
-platform=1.3.0
-installer=1.3.0
+platform=1.4.0
+installer=1.4.0
