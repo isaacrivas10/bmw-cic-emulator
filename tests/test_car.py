@@ -73,6 +73,22 @@ class CarApp(unittest.TestCase):
         self.assertIn('the engine has no 4AB1', out)
         print('\nlive: %.1f rounds a second with lists' % b['rate'], file=sys.stderr)
 
+    def test_the_huds_values_come_more_often(self):
+        """ten values ticked, 40 ms an answer as on the car: engine speed and gear, for the head-up display, are read three times as often as the rest"""
+        hud = 1 << KEYS.index('rpm') | 1 << KEYS.index('gear')
+        on = sum(1 << KEYS.index(k) for k in ('boost', 'oil', 'coolant', 'battery', 'intake', 'load', 'fuel', 'torque')) | hud
+        for want in (on, 0xFF | hud):
+            sim = car_sim.Car(10200)
+            sim.delay = 0.04
+            (a, b), _, out = self.live(sim, ['n %x %x 1' % (want, hud), 't 6000', 'g', 't 2000', 'g'])
+            lists = [q[1:] for _, q in sim.sent if q[:2] == b'\x22\xf3'][-40:]
+            quick, rest = lists.count(b'\xf3\x03'), lists.count(b'\xf3\x02')
+            print('\n40 ms an answer: %.1f readings a second' % b['rate'], file=sys.stderr)
+            self.assertGreater(b['rate'], 14)
+            self.assertTrue(28 <= quick <= 32 and rest == 40 - quick, (quick, rest, out))
+            self.assertEqual((b['v']['rpm'], b['v']['gear'], b['v']['oil'], b['v']['fuel']), (2140, 4, 104.3, 38))
+            sim.close()
+
     def test_a_short_absence_keeps_the_line(self):
         sim = car_sim.Car(10200)
         (a, b), _, _ = self.live(sim, ['n ff 0 1', 't 5000', 'g', 'n 0 0 0', 't 700', 'n ff 0 1', 't 300', 'g'])
@@ -120,6 +136,27 @@ class CarApp(unittest.TestCase):
         sim = car_sim.Car(10200)
         (a,), _, _ = self.live(sim, ['n %x 0 1' % (1 << KEYS.index('power')), 't 3500', 'g'])
         self.assertAlmostEqual(a['v']['power'], -40 * 2140 / 7023.5, delta=0.01)        # torque x engine speed, neither of them ticked
+
+    def test_power_only_from_one_moment(self):
+        """torque in the slow list, engine speed in the quick one and racing up: never an old torque times a new engine speed"""
+        sim, speed, turn, good, was = car_sim.Car(10200), [1000], [0], set(), dict(car_sim.ENGINE)
+        self.addCleanup(car_sim.ENGINE.update, was)
+        sim.delay = 0.02
+
+        def before(q):
+            if q == b'\x22\xf3\x03':
+                speed[0] = speed[0] + 211 if speed[0] < 6000 else 1000
+                car_sim.ENGINE[0x4807] = speed[0].to_bytes(2, 'big')
+            elif q == b'\x22\xf3\x02':
+                turn[0] = turn[0] % 90 + 7
+                car_sim.ENGINE[0x58D1] = bytes([turn[0]])
+                good.add(8 * turn[0] * speed[0] / 7023.5)
+        sim.before = before
+        hud = 1 << KEYS.index('rpm')
+        got, _, _ = self.live(sim, ['n %x %x 1' % (0xFF | 1 << KEYS.index('power') | hud, hud), 't 5000'] + ['g', 't 37'] * 40)
+        seen = {g['v']['power'] for g in got if 'power' in g['v']}
+        self.assertGreater(len(seen), 5)
+        self.assertEqual({x for x in seen if min(abs(x - y) for y in good) > 0.002}, set())
 
     def test_another_engine_is_left_alone(self):
         sim = car_sim.Car(10200, {0x12: (0x0F13F0, ())})

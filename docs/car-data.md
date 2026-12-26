@@ -47,7 +47,8 @@ The engine's own calculated gear (`5881`), so a manual gearbox has it too, in th
 (taken as 0) and in reverse is not known; a number above 9 is not drawn.
 
 On the car, parked (2026-12-24, four minutes, engine off): it stayed 0 in every gear while the clutch switch (`4800`) followed the pedal. So 0 also means "not known",
-not only neutral. Whether it counts while driving is still open. Reverse: the light module (`72`, `D540`) lists a switch; not read yet.
+not only neutral. Whether it counts while driving is still open. **Answered by the owner on 2026-12-25, driving with the manual gearbox:** it does. With the clutch
+pressed it says N; with the clutch released and the car moving it shows the right gear after a short delay. How much of that delay is the engine's own is not measured. Reverse: the light module (`72`, `D540`) lists a switch; not read yet.
 
 ## The car's units
 

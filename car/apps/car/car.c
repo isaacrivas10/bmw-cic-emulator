@@ -10,6 +10,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <errno.h>
 #include <signal.h>
 #include <spawn.h>
@@ -191,29 +192,44 @@ static void faults(BdApp *app, int cat)
     if (memcmp(was, P.fault, sizeof was)) for (i = 0; i < P.nfault; i++) printf("CAR ROW %d %s\n", i, P.fault[i]);
 }
 
+/* what the head-up display gets.  A thread of its own hands on every reading at once: the pages take up to a tenth of a second to draw */
+typedef struct { unsigned long long hud; int band, rpm_max; Live live; } Shown;
+static pthread_mutex_t shown_mu = PTHREAD_MUTEX_INITIALIZER; static Shown Q;         /* Q but for .live, and V (units): under shown_mu */
 /* ---- the head-up display: the first ticked value as a bar with its number, the second one in the line above ---- */
-static void hud(HudFeed *f)
+static void hud(HudFeed *f, const Shown *p)
 {
     HudScene s; char t[40], n[16]; int i, a = -1, b = -1, w;
     memset(&s, 0, sizeof s);
-    for (i = 0; i < NV; i++) if (P.hud >> i & 1) { if (a < 0) a = i; else if (b < 0) b = i; }
-    for (i = 0; P.band && i < NV; i++) if (V[i].did == RPM_DID && P.hud >> i & 1 && i != a) { b = a; a = i; }      /* the band is the picture, the other one the line above */
-    if (a >= 0 && P.live.now[a] != NOVAL) {
-        double k = (P.live.now[a] - V[a].lo) / (value_top(a, P.rpm_max) - V[a].lo);
+    for (i = 0; i < NV; i++) if (p->hud >> i & 1) { if (a < 0) a = i; else if (b < 0) b = i; }
+    for (i = 0; p->band && i < NV; i++) if (V[i].did == RPM_DID && p->hud >> i & 1 && i != a) { b = a; a = i; }      /* the band is the picture, the other one the line above */
+    if (a >= 0 && p->live.now[a] != NOVAL) {
+        double k = (p->live.now[a] - V[a].lo) / (value_top(a, p->rpm_max) - V[a].lo);
         s.visible = 1; k = k < 0 ? 0 : k > 1 ? 1 : k;
-        value_text(n, a, P.live.now[a]); hud_text(s.dist, 12, n);
+        value_text(n, a, p->live.now[a]); hud_text(s.dist, 12, n);
         hud_text(s.unit, 6, V[a].unit[0] == 127 ? (V[a].unit[1] == 'F' ? "\xc2\xb0" "F" : V[a].unit[1] ? "\xc2\xb0" "C" : "\xc2\xb0") : V[a].unit);
-        if (b >= 0 && P.live.now[b] != NOVAL) { value_text(n, b, P.live.now[b]); snprintf(t, sizeof t, "%s %s%s", V[b].name, n, V[b].unit[0] == 127 ? "\xc2\xb0" : ""); hud_text(s.street, 22, t); }
+        if (b >= 0 && p->live.now[b] != NOVAL) { value_text(n, b, p->live.now[b]); snprintf(t, sizeof t, "%s %s%s", V[b].name, n, V[b].unit[0] == 127 ? "\xc2\xb0" : ""); hud_text(s.street, 22, t); }
         else hud_text(s.street, 22, V[a].name);
-        if (P.band && V[a].did == RPM_DID) { for (i = 0; i < NV && strcmp(V[i].key, "gear"); i++) ;
-            revband(&s, P.live.now[a], P.rpm_max, value_top(a, P.rpm_max), i < NV && P.live.now[i] != NOVAL ? (int)P.live.now[i] : -1); hudfeed_put(f, &s); return; }
-        w = (int)(k * 16 + 0.5) * 4;             /* sixteen steps: every new drawing takes the display most of a second */
+        if (p->band && V[a].did == RPM_DID) { for (i = 0; i < NV && strcmp(V[i].key, "gear"); i++) ;
+            revband(&s, p->live.now[a], p->rpm_max, value_top(a, p->rpm_max), i < NV && p->live.now[i] != NOVAL ? (int)p->live.now[i] : -1); hudfeed_put(f, &s); return; }
+        w = (int)(k * 16 + 0.5) * 4;             /* sixteen steps */
         { static const unsigned char base[8] = { 31, 84, 95, 84, 95, 88, 31, 88 }; s.poly[0].n = 4; memcpy(s.poly[0].xy, base, 8); s.npoly = 1; }
         if (w) { unsigned char r[8] = { 31, 58, 0, 58, 0, 80, 31, 80 }; r[2] = r[4] = 31 + w; s.poly[1].n = 4; memcpy(s.poly[1].xy, r, 8); s.npoly = 2; }
     }
     hudfeed_put(f, &s);
 }
 
+static void *feeder(void *arg)
+{
+    HudFeed *f = arg; unsigned n = live_count() - 1, t = 0;
+    while (!g_stop) {
+        if (live_count() != n || ms() - t >= 200) {          /* also without a reading: the hud app wants to hear from us */
+            n = live_count(); t = ms();
+            pthread_mutex_lock(&shown_mu); live_get(&Q.live); hud(f, &Q); pthread_mutex_unlock(&shown_mu);
+        }
+        usleep(Q.hud ? 10000 : 100000);
+    }
+    return 0;
+}
 /* the rev band shows the gear, ticked or not */
 static unsigned long long with_band(void)
 {
@@ -246,7 +262,7 @@ static void press(BdApp *app)
 
 int main(void)
 {
-    const char *e = getenv("CICAPP_SLOT"); CicAppsShm *M; BdApp *app = 0; BdConfig cfg; HudFeed *f; int fd, slot = e ? atoi(e) : -1, cat = 1, noscreen = 0, n; unsigned was = 0, kept = 0, looked = 0, drawn = 0, fed = 0; int tab_sel[TABS] = { 0 };
+    const char *e = getenv("CICAPP_SLOT"); CicAppsShm *M; BdApp *app = 0; BdConfig cfg; HudFeed *f; int fd, slot = e ? atoi(e) : -1, cat = 1, noscreen = 0, n; unsigned was = 0, kept = 0, looked = 0, drawn = 0; int tab_sel[TABS] = { 0 };
     setvbuf(stdout, 0, _IOLBF, 0);
     signal(SIGTERM, on_term); signal(SIGHUP, SIG_IGN); signal(SIGPIPE, SIG_IGN);
     if (slot < 0 || slot >= CICAPPS_MAX || (fd = shm_open(CICAPPS_SHM, O_RDWR, 0)) < 0) { printf("CAR no slot: started by the supervisor only\n"); return 2; }
@@ -256,6 +272,7 @@ int main(void)
     memset(&P, 0, sizeof P); P.detail = -1; conf_load(); recordings();
     f = hudfeed_open("car", "Car values");
     if (live_start()) { printf("CAR no thread\n"); return 1; }
+    { pthread_t t; Q.hud = P.hud; Q.band = P.band; Q.rpm_max = P.rpm_max; if (f && pthread_create(&t, 0, feeder, f)) { printf("CAR no thread\n"); return 1; } }
     printf("CAR UP pid=%d on=%llx hud=%llx\n", getpid(), P.on, P.hud);
     while (!g_stop) {
         S->app_beat++;
@@ -266,9 +283,9 @@ int main(void)
             g_fresh = 1;
         }
         live_need(P.on, P.hud | with_band(), S->focus);        /* on every page: only a reading of the faults needs the line for itself (live_yield) */
-        if (units_poll(&U)) { U_heard = U; units_set(&U); units_log("changed"); conf_save(); g_fresh = 1; memset(&D, 0xff, sizeof D); }
+        if (units_poll(&U)) { U_heard = U; pthread_mutex_lock(&shown_mu); units_set(&U); pthread_mutex_unlock(&shown_mu); units_log("changed"); conf_save(); g_fresh = 1; memset(&D, 0xff, sizeof D); }
         live_get(&P.live);
-        if (ms() - fed >= 200) { fed = ms(); hud(f); }
+        if (Q.hud != P.hud || Q.band != P.band || Q.rpm_max != P.rpm_max) { pthread_mutex_lock(&shown_mu); Q.hud = P.hud; Q.band = P.band; Q.rpm_max = P.rpm_max; pthread_mutex_unlock(&shown_mu); }
         { char b[48]; const char *t = live_word(&P, b, sizeof b); status(P.live.rec ? "recording" : app && !bd_idle(app) ? "reading faults" : *t ? t : "ready"); }
         if (S->focus != was) { was = S->focus; noscreen = 0; g_fresh = 1; memset(&D, 0xff, sizeof D); printf("CAR focus %u\n", was); if (!was && P.edit) { P.edit = 0; conf_save(); } }
         if (!S->focus) { screen_close(); S->app_want = 0; S->ridx = S->widx; usleep(100000); continue; }

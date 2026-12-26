@@ -1,5 +1,6 @@
 /* live.c -- see live.h.  Requests: 22 (read), and 2C 03 / 2C 01 for the temporary list (prepare.sh, the only ones let through).
- * Each value is read alone once: one the engine does not have never spoils a list.  Lists of eight in F303 and F302; refused: one by one. */
+ * Each value is read alone once: one the engine does not have never spoils a list.  Lists of eight in F303 and F302; refused: one by one.
+ * When all do not fit into one list and the head-up display shows something, its values are the first list, read QUICK times as often as the rest. */
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,7 +12,8 @@
 #include "live.h"
 #include "units.h"
 #define ENGINE 0x12
-#define ROUND_MS 60                              /* at least, from the start of one round to the next */
+#define ROUND_MS 30                              /* at least, from the start of one round to the next */
+#define QUICK 3                                  /* readings of the head-up display's values for one of the others */
 #define PARK_MS 600000u                          /* engine off, nobody looking: not asked any more, or the car could not go to sleep */
 #ifndef LINGER_MS
 #define LINGER_MS 30000u                         /* nobody looking any more: the line stays open this long, a new call takes seconds */
@@ -21,7 +23,7 @@ typedef unsigned long long Bits;
 
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER, bus = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t th; static volatile int quit, yield_; static int held;
-static Live L; static Bits need_shown, need_hud, rec_want, rec_what; static int page_;
+static Live L; static Bits need_shown, need_hud, rec_want, rec_what; static int page_; static volatile unsigned count_;
 static float hist[NV][HIST]; static int hist_n, hist_at; static unsigned hist_t;
 static CicFwMoip M; static unsigned route; static int is_open;
 static signed char have[NV];                     /* 0 not tried in this session, 1 the engine has it, -1 not */
@@ -77,7 +79,9 @@ static double number(const unsigned char *p, int bytes)
 
 /* ---- one round: the numbers needed, in lists ---- */
 typedef struct { unsigned did; int bytes, ok; double v; } Item;
-static Item it[2 * NV + 1]; static int ni, listed; static signed char grouped = 1;
+static Item it[2 * NV + 1]; static int ni, nquick, listed;             /* the first nquick are the head-up display's */
+static struct { int from, n; } rq[2 * NV + 1]; static int nrq, nfast, turn, next_;     /* the requests of a whole round; the first nfast hold the quick ones */
+static signed char grouped = 1;
 static int size_of(unsigned did) { int i; for (i = 0; i < NV; i++) if (BASE[i].did == did || BASE[i].diff == did) return abs(BASE[i].bytes); return 2; }
 static void item(unsigned did, int bytes) { int i; for (i = 0; i < ni; i++) if (it[i].did == did) return; it[ni].did = did; it[ni].bytes = bytes; it[ni].ok = 0; ni++; }
 static int find(unsigned did) { int i; for (i = 0; i < ni; i++) if (it[i].did == did) return i; return -1; }
@@ -89,41 +93,64 @@ static int single(int i)
     if (!r && (int)n >= 3 + it[i].bytes) { it[i].v = number(a + 3, it[i].bytes); it[i].ok = 1; } else it[i].ok = r == 1 || !r ? -1 : 0;
     return r < 0 ? -1 : 0;
 }
+static void items(Bits b)
+{
+    int i;
+    for (i = 0; i < NV; i++) if (b >> i & 1) { item(BASE[i].did, abs(BASE[i].bytes)); if (BASE[i].diff) item(BASE[i].diff, size_of(BASE[i].diff)); if (BASE[i].times) item(BASE[i].times, size_of(BASE[i].times)); }
+}
+/* it[] -> rq[]: the first list holds the quick ones, and of the others only what the second has no room for */
+static void requests(void)
+{
+    int i, first = !nquick || ni <= 8 ? 8 : nquick > ni - 8 ? nquick : ni - 8;
+    if (first > 8) first = 8;
+    for (i = nrq = 0; i < ni; i += rq[nrq++].n) {
+        int most = grouped <= 0 || nrq > 1 ? 1 : nrq ? 8 : first;
+        rq[nrq].from = i; rq[nrq].n = ni - i < most ? ni - i : most;
+    }
+    for (nfast = 0; nfast < nrq && rq[nfast].from < nquick; nfast++) ;
+    turn = 0; next_ = nfast;
+}
 /* the numbers that count now -> it[]; tries each new one alone; then writes the lists.  -1 lost */
-static int plan(Bits want)
+static int plan(Bits want, Bits quick)
 {
     static signed char known[2 * NV + 1]; static unsigned kdid[2 * NV + 1]; static int nk; int i, k, j, r; unsigned n; unsigned char q[36], a[512];
     if (!listed) nk = 0;                          /* a new connection */
-    ni = 0; item(RPM_DID, 2);
-    for (i = 0; i < NV; i++) if (want >> i & 1) { item(BASE[i].did, abs(BASE[i].bytes)); if (BASE[i].diff) item(BASE[i].diff, size_of(BASE[i].diff)); if (BASE[i].times) item(BASE[i].times, size_of(BASE[i].times)); }
+    ni = 0; item(RPM_DID, 2); items(quick); nquick = quick ? ni : 0; items(want);
     for (i = 0; i < ni; i++) {
         for (k = 0; k < nk && kdid[k] != it[i].did; k++) ;
         if (k == nk) { if (single(i)) return -1; if (!it[i].ok) return 1; kdid[nk] = it[i].did; known[nk++] = it[i].ok; if (it[i].ok < 0) printf("CAR LIVE the engine has no %04X\n", it[i].did); }
         it[i].ok = known[k];
     }
-    for (i = j = 0; i < ni; i++) if (it[i].ok > 0) it[j++] = it[i];
-    ni = j; listed = 1;
-    for (i = 0; grouped > 0 && i < ni && i < ON_MAX; i += 8) {
-        q[0] = 0x2c; q[1] = 3; q[2] = 0xf3; q[3] = i ? 2 : 3;
+    for (i = j = r = 0; i < ni; i++) if (it[i].ok > 0) { r += i < nquick; it[j++] = it[i]; }
+    ni = j; nquick = r; listed = 1;
+    requests();
+    for (j = 0; grouped > 0 && j < nrq && j < 2; j++) {
+        i = rq[j].from; q[0] = 0x2c; q[1] = 3; q[2] = 0xf3; q[3] = j ? 2 : 3;
         if ((r = ask(q, 4, a, &n, 700)) < 0) return -1;
         q[1] = 1;
-        for (k = 0; k < 8 && i + k < ni; k++) { q[4 + 4 * k] = it[i + k].did >> 8; q[5 + 4 * k] = it[i + k].did; q[6 + 4 * k] = 1; q[7 + 4 * k] = it[i + k].bytes; }
+        for (k = 0; k < rq[j].n; k++) { q[4 + 4 * k] = it[i + k].did >> 8; q[5 + 4 * k] = it[i + k].did; q[6 + 4 * k] = 1; q[7 + 4 * k] = it[i + k].bytes; }
         if ((r = ask(q, 4 + 4 * k, a, &n, 700)) < 0) return -1;
-        if (r) { grouped = -1; printf("CAR LIVE no lists (%d): one by one\n", r); }
+        if (r) { grouped = -1; printf("CAR LIVE no lists (%d): one by one\n", r); requests(); }
     }
-    printf("CAR LIVE %d numbers, %s\n", ni, grouped > 0 ? "in lists" : "one by one");
+    printf("CAR LIVE %d numbers, %s: %d requests, %d quick\n", ni, grouped > 0 ? "in lists" : "one by one", nrq, nfast);
     return 0;
 }
-static int round_(void)                           /* 0 fine, 1 make the plan again, -1 lost */
+static int fetch(int j)                          /* 0 fine, 1 make the plan again, -1 lost */
 {
-    unsigned char q[3], a[512]; unsigned n, at; int i, k, r;
-    for (i = 0; i < ni; ) {
-        if (grouped <= 0 || i >= ON_MAX) { if (single(i)) return -1; i++; continue; }
-        q[0] = 0x22; q[1] = 0xf3; q[2] = i ? 2 : 3; n = 0;
-        if ((r = ask(q, 3, a, &n, 700)) != 0) return r < 0 ? -1 : 1;
-        for (at = 3, k = 0; k < 8 && i + k < ni; k++) { if (at + it[i + k].bytes > n) return 1; it[i + k].v = number(a + at, it[i + k].bytes); at += it[i + k].bytes; }
-        i += k;
-    }
+    unsigned char q[3], a[512]; unsigned n = 0, at = 3; int i = rq[j].from, k, r;
+    if (grouped <= 0 || j > 1) return single(i);
+    q[0] = 0x22; q[1] = 0xf3; q[2] = j ? 2 : 3;
+    if ((r = ask(q, 3, a, &n, 700)) != 0) return r < 0 ? -1 : 1;
+    for (k = 0; k < rq[j].n; k++) { if (at + it[i + k].bytes > n) return 1; it[i + k].v = number(a + at, it[i + k].bytes); at += it[i + k].bytes; }
+    return 0;
+}
+/* whole: every request.  Else the quick ones, and every QUICK rounds one of the others.  *all: every value has been read again */
+static int round_(int whole, int *all)
+{
+    int j, r, some = nfast && nfast < nrq && !whole;
+    for (j = 0; j < (some ? nfast : nrq); j++) if ((r = fetch(j))) return r;
+    *all = !some;
+    if (some && ++turn >= QUICK) { turn = 0; if ((r = fetch(next_))) return r; if (++next_ >= nrq) { next_ = nfast; *all = 1; } }
     return 0;
 }
 
@@ -157,12 +184,14 @@ static void rec_row(const double *v)
     if (bad || at / 1024 > REC_MAX_KB) { pthread_mutex_lock(&mu); rec_want = 0; pthread_mutex_unlock(&mu); }
 }
 
-static void take_round(Bits want)
+static void take_round(Bits want, int all)
 {
     double v[NV]; unsigned t = ms(); int i, a, b;
     for (i = 0; i < NV; i++) {
         v[i] = NOVAL;
         if (!(want >> i & 1) || (a = find(BASE[i].did)) < 0 || it[a].ok <= 0) continue;
+        /* power: torque of the slow list times an engine speed read later would be wrong: it waits until both are read again */
+        if (!all && BASE[i].times && a >= rq[nfast - 1].from + rq[nfast - 1].n) { v[i] = L.now[i]; continue; }
         v[i] = it[a].v;
         if (BASE[i].bytes < 0 && v[i] >= (double)(1UL << (8 * -BASE[i].bytes - 1))) v[i] -= (double)(1UL << (8 * -BASE[i].bytes));
         if (BASE[i].diff) { if ((b = find(BASE[i].diff)) < 0 || it[b].ok <= 0) { v[i] = NOVAL; continue; } v[i] -= it[b].v; }
@@ -181,16 +210,17 @@ static void take_round(Bits want)
         for (i = 0; i < NV; i++) hist[i][hist_at] = (float)v[i];
         hist_at = (hist_at + 1) % HIST; if (hist_n < HIST) hist_n++;
     }
+    count_++;
     pthread_mutex_unlock(&mu);
-    if (rec) rec_row(v);
+    if (rec && all) rec_row(v);
 }
 static void forget(void) { int i; pthread_mutex_lock(&mu); for (i = 0; i < NV; i++) L.now[i] = NOVAL; L.rate = 0; pthread_mutex_unlock(&mu); }
 
 static void *run(void *arg)
 {
-    Bits want, planned = 0; int fresh = 0, r, page, silent = 0, rounds = 0, misses = 0; unsigned t, used = ms(), wanted = used, t_rate = 0; (void)arg;
+    Bits want, quick, planned = 0, planned_q = 0; int fresh = 0, all = 0, r, page, silent = 0, rounds = 0, misses = 0; unsigned t, used = ms(), wanted = used, t_rate = 0; (void)arg;
     while (!quit) {
-        pthread_mutex_lock(&mu); want = need_hud | (page_ ? need_shown : 0) | rec_want; page = page_;
+        pthread_mutex_lock(&mu); want = need_hud | (page_ ? need_shown : 0) | rec_want; quick = need_hud; page = page_;
         { Bits rw = rec_want; pthread_mutex_unlock(&mu); if (rec && rw != rec_what) rec_close(); if (!rec && rw && L.state == L_READING) rec_open(rw); }
         if (page) used = ms();
         if (want) wanted = ms();
@@ -206,11 +236,12 @@ static void *run(void *arg)
             fresh = 0; listed = 0; silent = 0; grouped = 1; rounds = 0; t_rate = ms();
         }
         t = ms(); r = 0;
-        if (!fresh || want != planned) { r = plan(want); planned = want; fresh = r == 0; }
-        if (!r) r = round_();
+        { int new_ = !fresh || want != planned || quick != planned_q;
+          if (new_) { r = plan(want, quick); planned = want; planned_q = quick; fresh = r == 0; }
+          if (!r) r = round_(new_ || rec, &all); }       /* a recording has every value of a line from the same round */
         if (!r) {
             int k = find(RPM_DID);
-            silent = 0; set_state(L_READING); take_round(want);
+            silent = 0; set_state(L_READING); take_round(want, all);
             if (k >= 0 && it[k].ok > 0 && it[k].v > 0) used = ms();
             rounds++;
             if (ms() - t_rate >= 2000) {
@@ -234,6 +265,7 @@ void live_yield(int on)
     if (on) { yield_ = 1; pthread_mutex_lock(&bus); pthread_mutex_unlock(&bus); }     /* its thread closes before it lets go */
     else yield_ = 0;
 }
+unsigned live_count(void) { return count_; }
 void live_get(Live *to)
 {
     int i;

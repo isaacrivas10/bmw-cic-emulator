@@ -192,11 +192,19 @@ static int grow(const HudScene *s)
     for (i = 0; i < n; i++) if (!shape(area[ARROW_A + front], &s->poly[todo[i]], ++items, &colour)) return 0;
     return 1;
 }
-static int polygons(const HudScene *s)                                    /* into the hidden arrow area, then the switch */
+/* shapes from I on as they are by now, when those already drawn are still right: what changes most comes last (the rev band) */
+static void newest(HudScene *s, unsigned i)
+{
+    static HudScene f;
+    if (!i || !hud_scene_copy(&f, (const HudScene *)&H->scene, &H->seq) || !f.visible || f.npoly <= i || memcmp(f.poly, s->poly, i * sizeof f.poly[0])) return;
+    s->npoly = f.npoly; memcpy(s->poly + i, f.poly + i, (HUD_POLYS - i) * sizeof f.poly[0]);
+}
+static int polygons(HudScene *s)                                          /* into the hidden arrow area, then the switch */
 {
     unsigned char to[2]; unsigned i, a = area[ARROW_A + !front], t = ms(); int colour = -1;
     if (!cmd(0x220, a, to, 0)) return 0;
     for (i = 0; i < s->npoly; i++) {
+        newest(s, i);
         if (!shape(a, &s->poly[i], i + 1, &colour)) return 0;
         if (i % 4 == 3 && !number_now()) return 0;
     }
@@ -216,7 +224,7 @@ static int start_clean(void)
 }
 static int hide(void) { if (framed && show(area[FRAME], 0)) framed = 0; return !framed; }
 
-static void draw(const HudScene *s)
+static void draw(HudScene *s)
 {
     static unsigned colours_on; unsigned colours = H->number[HUD_PLAIN] | H->number[HUD_WARN] << 8 | H->number[HUD_RED] << 16 | (unsigned)H->number[HUD_GREEN] << 24;
     if (!clean_ && !start_clean()) return;

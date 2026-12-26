@@ -1,6 +1,7 @@
 """A stand-in for the CIC's diagnosis service (127.0.0.1:10200, "MOIP") with the control units of an F-series car, for tests/test_car.py.  Protocol: third_party/cic-bmw-diagnostics, tests/test_link.py and third_party/cfw-diag/moip.c.  .sent: every request that arrived."""
 import socket
 import threading
+import time
 
 # address -> (UDS index, fault records: code24, status).  0F1090 = MSD85, N63: the engine of a 650i
 UNITS = {0x12: (0x0F1090, ((0x021201, 0x2C), (0x021204, 0x2F))), 0x10: (0x0F1190, ()), 0x40: (0x0F0A00, ((0x930A11, 0x28),)), 0x60: (0x0F0B00, ()), 0x63: (0x0F0C00, ())}
@@ -9,7 +10,8 @@ UNITS = {0x12: (0x0F1090, ((0x021201, 0x2C), (0x021204, 0x2F))), 0x10: (0x0F1190
 class Car:
     def __init__(self, port: int = 0, units=None):
         self.units, self.sent, self.sessions = dict(UNITS if units is None else units), [], 0
-        self.engine_off = False
+        self.before = None                                                 # called with each request, to change ENGINE
+        self.engine_off, self.delay = False, 0.0                          # delay: seconds for an answer of the engine
         self.lists, self.allow_lists, self.most, self.open_now = {}, True, 0, 0
         self.s = socket.socket()
         self.s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -39,6 +41,8 @@ class Car:
         return b
 
     def answer(self, unit: int, req: bytes) -> bytes:
+        if self.before:
+            self.before(req)
         index, faults = self.units[unit]
         if req == b'\x22\xf1\x50':
             return b'\x62\xf1\x50' + index.to_bytes(3, 'big')
@@ -82,6 +86,7 @@ class Car:
                     tester, target, req = m[12], m[13], m[14:]
                     self.sent.append((target, bytes(req)))
                     for u in (self.units if target in (0xDF, 0xEF) else [target] if target in self.units else []):
+                        time.sleep(self.delay)
                         a = self.answer(u, req)
                         if target in (0xDF, 0xEF) and a[0] == 0x7F:        # a unit is silent when a question to all is not for it
                             continue

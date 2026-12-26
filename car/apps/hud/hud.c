@@ -104,7 +104,7 @@ int main(void)
         status(link_runs() ? LINK[state] : "nothing to show");
         /* ---- the dashboard ---- */
         if (S->focus != was) { was = S->focus; if (held) save("moved"); if (tune) { tune = 0; save("speed and colours"); } ask = 0; held = 0; noscreen = 0; dirty = 1; printf("HUD focus %u\n", was); }
-        if (!S->focus) { dash_close(S); S->app_want = 0; S->ridx = S->widx; usleep(100000); continue; }
+        if (!S->focus) { dash_close(S); S->app_want = 0; S->ridx = S->widx; usleep(s.visible ? 20000 : 100000); continue; }      /* 20: a new value is on its way at once */
         while (S->ridx != S->widx) {
             CicEv v = S->ev[S->ridx % CICAPPS_NEV]; int step = 0, end = L.n - 1 + (held ? 0 : MORE), to; S->ridx++;
             dirty = 1;
@@ -159,7 +159,7 @@ int main(void)
             printf("HUD SCREEN %s | %s | row %d%s%s\n", now < 0 && !link_runs() ? TITLE[2] : TITLE[state], log, sel, held ? " held" : "", ask ? " confirm?" : "");
             dirty = 0; drawn = t;
         }
-        usleep(50000);
+        usleep(s.visible ? 20000 : 50000);
     }
     dash_close(S);
     printf("HUD EXIT clean\n");
