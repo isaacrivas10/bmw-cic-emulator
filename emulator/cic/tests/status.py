@@ -1,4 +1,4 @@
-"""The platform's status app (car/apps/status), without the phone (`cic run --enable-apps`: aa, doom, example, hud, status).
+"""The platform's status app (car/apps/status), without the phone (`cic run --enable-apps`: aa, car, doom, example, hud, status).
 Its page before any Open (the supervisor publishes its rows: every other app's on/off, uninstall, the kill switch) -> Example Off
 pressed before any Open (the supervisor stores it: apps/example/DISABLE, the example becomes "not available") -> Open: its screen with
 the versions, supervisor, sshd, kill switch, apps, log, the uninstall commands -> MENU, back to its page -> Example On (the running app
@@ -6,7 +6,10 @@ stores it) -> uninstall the example from the page (choose it, confirm: app.sh re
 -> the master kill switch ON: the supervisor stops every app and sshd and exits; the page says so -> DISABLE removed over the shell:
 nothing starts by itself -> reset (the next boot): the platform is back, the example stays removed -> the status screen against the rear-view
 camera (camera.py).  HmiMain alive throughout."""
+import os
 import re
+
+import paths
 
 from .. import console
 from ..screen import nonblack, pdiff
@@ -22,8 +25,9 @@ def run(t: Test) -> int:
     aa = not t.skip('aa', 'AA in the status app\'s rows, screen and uninstall choice')
     doom = not t.skip('doom', 'Doom in the status app\'s rows, screen and uninstall choice')
     hud = not t.skip('hud', 'the head-up display app in the status app\'s rows, screen and uninstall choice')
-    others = ['aa'] * aa + ['doom'] * doom + ['example'] + ['hud'] * hud  # the apps the status app lists, in row (slot) order
-    titles = {'aa': 'Android Auto', 'doom': 'Doom', 'example': 'Example', 'hud': 'Head-up display'}
+    car = not t.skip('car', 'the Car app in the status app\'s rows, screen and uninstall choice')
+    others = ['aa'] * aa + ['car'] * car + ['doom'] * doom + ['example'] + ['hud'] * hud  # the apps the status app lists, in row (slot) order
+    titles = {'aa': 'Android Auto', 'car': 'Car', 'doom': 'Doom', 'example': 'Example', 'hud': 'Head-up display'}
     n_apps, ex_row = len(others), others.index('example')  # rows: the apps, then uninstall, confirm, kill switch
     kept = [n for n in others if n != 'example']  # what is left beside status after the example's uninstall
     with t.emu(enable_apps=True) as e:
@@ -92,6 +96,8 @@ def run(t: Test) -> int:
             and 'No such file' not in dz and ' state=4 ' in sline(p, 'example') and ' state=0 ' in sline(p, 'status') and not c.lines('STATUS UP', mk),
             ' | '.join(c.lines('STATUS SET', mk)[-1:] + [sline(p, 'example')[:70]]))
         # ---- Open: the status screen ----
+        with open(os.path.join(paths.CAR_PLATFORM, 'VERSION')) as f:
+            ver = tuple(re.findall(r'^(?:platform|installer)=(\S+)', f.read(), re.M))
         mk = c.console_mark()
         e.nav('rot-3 rot-3 rot-3 w1 enter')
         up = c.wait_line('STATUS UP pid=', 60, mk)
@@ -100,7 +106,7 @@ def run(t: Test) -> int:
         txt = '\n'.join(scr)
         t.save('status-screen.txt', txt)
         shot = e.settle('status-1-screen', page, quiet=3, cap=30)
-        want = ['Versions: this app 1.0.0/1.0.0; installed: platform 1.0.0, installer 1.0.0', 'Supervisor: running, pid', 'sshd: ',
+        want = ['Versions: this app %s/%s; installed: platform %s, installer %s' % (ver * 2), 'Supervisor: running, pid', 'sshd: ',
                 'Kill switch (all): off', 'OFF', 'cic car uninstall --dry-run', 'type REMOVE, POWER', 'Supervisor log']
         t.C('Open: the status app starts and draws its screen (versions, supervisor, sshd, kill switch, apps, log, uninstall commands)',
             up and end and all(w in txt for w in want) and all(re.search(r'\b%s\b' % n, txt) for n in others + ['status']),

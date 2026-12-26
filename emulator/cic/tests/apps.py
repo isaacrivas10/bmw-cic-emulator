@@ -1,9 +1,9 @@
-"""The app platform with every app installed (car/platform/README.md), without the phone (`cic run --enable-apps`): aa, doom and example
+"""The app platform with every app installed (car/platform/README.md), without the phone (`cic run --enable-apps`): every app
 declared -> the example's setting shown and changed before any Open (the supervisor stores it, nothing starts) -> app.sh uninstall
 example (as `cic car uninstall example` runs it over ssh) -> app.sh install example -> the supervisor declares it and publishes its
 settings -> the one shim entry is a list -> the example's page -> Open (the supervisor starts it, screen + keys to the app) -> its
-setting changed on the page -> kill -9 -> the supervisor reports the death, the page shows it not running -> uninstall example, doom
-and status -> one app left: the entry is aa's page.  HmiMain alive and no reset throughout.
+setting changed on the page -> kill -9 -> the supervisor reports the death, the page shows it not running -> uninstall all
+but aa -> one app left: the entry is aa's page.  HmiMain alive and no reset throughout.
 `apps-start` (run_start) is its own test on its own unit: app.conf's start=boot with the user's switch for it (the BOOT file),
 can_open_itself, and the example's screen against the rear-view camera (camera.py)."""
 import re
@@ -210,8 +210,9 @@ def run(t: Test) -> int:
     aa = not t.skip('aa', 'AA declared and untouched, the one-app entry (aa\'s page)')
     doom = not t.skip('doom', 'Doom declared, untouched and uninstalled')
     hud = not t.skip('hud', 'the head-up display app declared, untouched and uninstalled')
-    apps = ['aa'] * aa + ['doom'] * doom + ['example'] + ['hud'] * hud + ['status']
-    kept = ' and '.join(['aa'] * aa + ['doom'] * doom)
+    car = not t.skip('car', 'the Car app declared, untouched and uninstalled')
+    apps = ['aa'] * aa + ['car'] * car + ['doom'] * doom + ['example'] + ['hud'] * hud + ['status']
+    kept = ', '.join(n for n in apps if n != 'example')
     with t.emu(enable_apps=True) as e:
         c = e.ctl
 
@@ -286,14 +287,14 @@ def run(t: Test) -> int:
         n0 = len(shim())
         e.to_app('example', 'list')                               # the list, then the example's row (the HMI may reopen the list by itself)
         L = shim()[n0:]
-        titles = {'aa': 'Android Auto', 'doom': 'Doom', 'example': 'Example', 'hud': 'Head-up display', 'status': 'Status'}
+        titles = {'aa': 'Android Auto', 'car': 'Car', 'doom': 'Doom', 'example': 'Example', 'hud': 'Head-up display', 'status': 'Status'}
         t.C('%d apps: page 10 is the list (row 1 = the Open button, rows 2-%d the others, in slot order; status, settings, hint hidden)' % (len(rows), len(rows)),
             all('SHIM %s %d row %d' % (titles[n], r, slot_of(p, n)) in L for r, n in enumerate(rows)) and any(l.startswith('SHIM render page %d apps %d' % (len(rows), len(rows))) for l in L),
             ' | '.join(L))
         r = rows.index('example')
         page = e.shot('apps-2-example-page')
         t.C('its row -> page 30 = the example\'s page: "Open Example", Status: not running, its setting shown ("Greeting: Hello")',
-            'SHIM row %d slot %d' % (r, k) in L and 'SHIM Open Example %d' % k in L and 'SHIM Status: not running %d' % k in L and 'SHIM Greeting: Hello 0' in L,
+            'SHIM row %d on the list page 1' % k in L and 'SHIM Open Example %d' % k in L and 'SHIM Status: not running %d' % k in L and 'SHIM Greeting: Hello 0' in L,
             ' | '.join(L))
         # ---- Open: the supervisor starts it, screen + keys go to the app ----
         mk = c.console_mark()
@@ -372,12 +373,12 @@ def run(t: Test) -> int:
             if not (renders(L) and renders(L)[-1].startswith('SHIM render page') and 'alive' in renders(L)[-1]):
                 e.nav('BACK w6')                                      # the HMI reopened the (removed) example's page: back to page 10
                 L = shim()[n0:]
-                if not any(l.startswith('SHIM render page 5 alive') for l in L):
+                if not any(re.match(r'SHIM render page \d+ alive', l) for l in L):
                     e.nav('MENU w4 ' + APPS_ENTRY)
                     L = shim()[n0:]
             e.shot('apps-4-single')
             t.C('one app again: the entry opens aa\'s page directly ("Open Android Auto")', 'SHIM Open Android Auto %d' % slot_of(p, 'aa') in L
-                and any(l.startswith('SHIM render page 5 alive 0') for l in L), ' | '.join(L))
+                and any(re.match(r'SHIM render page \d+ alive 0', l) for l in L), ' | '.join(L))
         tt = run_('/usr/bin/pidin -p HmiMain')
         st = c.status()
         t.C('HmiMain alive throughout, no reset', 'HmiMain' in tt and st['resets'] == 0, 'resets %d' % st['resets'])
