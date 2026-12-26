@@ -13,11 +13,9 @@
 #include <pthread.h>
 #include <errno.h>
 #include <signal.h>
-#include <spawn.h>
 #include <time.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
-#include <sys/wait.h>
 #include "cicapps.h"
 #include "hudfeed.h"
 #include "lmgr.h"
@@ -26,9 +24,7 @@
 #include "revband.h"
 #include "app.h"
 #include "transport_moip.h"
-#define TAR "/mnt/EFS_RO/opt/bin/tar"
 #define CONF "car.conf"
-extern char **environ;
 static volatile int g_stop, g_fresh = 1;
 static CicApp *S; static Pages P, D;             /* now; as last drawn */
 static CfQnxGfx G; static CfLmgr LM; static int g_open, g_inited, W, H;
@@ -152,30 +148,6 @@ static int changed(void)
     return memcmp(&P.live, &D.live, sizeof P.live) != 0 || P.hist_n != D.hist_n;
 }
 
-/* catalog/ out of catalog.tar, again after an update of it.  0 ready, 1 at it, -1 failed */
-static int unpack(void)
-{
-    static pid_t p; static char want[64]; struct stat st; char have[64] = ""; int fd, n, rc;
-    if (!p) {
-        if (stat("catalog.tar", &st)) return -1;
-        snprintf(want, sizeof want, "%ld %ld", (long)st.st_size, (long)st.st_mtime);
-        if ((fd = open("catalog.stamp", O_RDONLY)) >= 0) { n = read(fd, have, sizeof have - 1); have[n > 0 ? n : 0] = 0; close(fd); }
-        if (!strcmp(have, want)) return 0;
-        { char *av[] = { "tar", "-xf", "catalog.tar", 0 }; struct inheritance inh; int map[3]; memset(&inh, 0, sizeof inh);
-          map[0] = map[1] = map[2] = open("/dev/null", O_RDWR);                                     /* the exit status says enough */
-          p = map[0] < 0 ? -1 : spawn(TAR, 3, map, &inh, av, environ); if (map[0] >= 0) close(map[0]); }
-        if (p <= 0) { printf("CAR tar: %s\n", strerror(errno)); p = 0; return -1; }
-        printf("CAR catalog: unpacking\n");
-    }
-    n = waitpid(p, &rc, WNOHANG);
-    if (!n) return 1;
-    p = 0;
-    if (n < 0 || rc) { printf("CAR catalog: tar ended with 0x%x\n", rc); return -1; }
-    if ((fd = open("catalog.stamp", O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) { write(fd, want, strlen(want)); close(fd); }
-    printf("CAR catalog: ready\n");
-    return 0;
-}
-
 /* ---- the fault reader, with the connection to itself ---- */
 static BdTransport real_; static int yielding;
 static int f_open(void *ctx, int clear) { int r; if (!yielding) { yielding = 1; live_yield(1); } r = real_.open(ctx, clear); if (r) { yielding = 0; live_yield(0); } return r; }
@@ -183,12 +155,12 @@ static void f_close(void *ctx) { real_.close(ctx); yielding = 0; live_yield(0); 
 static void on_refresh(void *ctx) { (void)ctx; g_fresh = 1; }
 static void on_log(void *ctx, const char *l) { (void)ctx; printf("CAR FAULTS %s\n", l); }
 static void on_sleep(unsigned n) { (void)n; }
-static void faults(BdApp *app, int cat)
+static void faults(BdApp *app)
 {
     static char row[BD_ROWS_MAX][BD_ROW_MAX]; char was[FROWS][64]; int i;
     memcpy(was, P.fault, sizeof was); memset(P.fault, 0, sizeof P.fault);
     if (app) { P.nfault = bd_rows(app, row, BD_ROWS_MAX); P.fback = bd_has_back(app); for (i = 0; i < P.nfault; i++) ascii(P.fault[i], sizeof P.fault[i], row[i]); }
-    else { P.nfault = 1; P.fback = 0; strcpy(P.fault[0], cat == 1 ? "First start: the fault tables are being unpacked" : "The fault tables are missing: install the app again"); }
+    else { P.nfault = 1; P.fback = 0; strcpy(P.fault[0], "The fault tables are missing: install the app again"); }
     if (memcmp(was, P.fault, sizeof was)) for (i = 0; i < P.nfault; i++) printf("CAR ROW %d %s\n", i, P.fault[i]);
 }
 
@@ -262,7 +234,7 @@ static void press(BdApp *app)
 
 int main(void)
 {
-    const char *e = getenv("CICAPP_SLOT"); CicAppsShm *M; BdApp *app = 0; BdConfig cfg; HudFeed *f; int fd, slot = e ? atoi(e) : -1, cat = 1, noscreen = 0, n; unsigned was = 0, kept = 0, looked = 0, drawn = 0; int tab_sel[TABS] = { 0 };
+    const char *e = getenv("CICAPP_SLOT"); CicAppsShm *M; BdApp *app = 0; BdConfig cfg; HudFeed *f; int fd, slot = e ? atoi(e) : -1, noscreen = 0, n; unsigned was = 0, kept = 0, looked = 0, drawn = 0; int tab_sel[TABS] = { 0 };
     setvbuf(stdout, 0, _IOLBF, 0);
     signal(SIGTERM, on_term); signal(SIGHUP, SIG_IGN); signal(SIGPIPE, SIG_IGN);
     if (slot < 0 || slot >= CICAPPS_MAX || (fd = shm_open(CICAPPS_SHM, O_RDWR, 0)) < 0) { printf("CAR no slot: started by the supervisor only\n"); return 2; }
@@ -274,14 +246,11 @@ int main(void)
     if (live_start()) { printf("CAR no thread\n"); return 1; }
     { pthread_t t; Q.hud = P.hud; Q.band = P.band; Q.rpm_max = P.rpm_max; if (f && pthread_create(&t, 0, feeder, f)) { printf("CAR no thread\n"); return 1; } }
     printf("CAR UP pid=%d on=%llx hud=%llx\n", getpid(), P.on, P.hud);
+    memset(&cfg, 0, sizeof cfg); bd_moip_transport(&real_); cfg.transport = real_; cfg.transport.open = f_open; cfg.transport.close = f_close;
+    cfg.refresh = on_refresh; cfg.log = on_log; cfg.sleep_ms = on_sleep; cfg.data_dir = "."; cfg.catalog_dir = ".";        /* catalog/: install.sh unpacks it */
+    if (!access("catalog/ecus.tsv", R_OK) && (app = bd_create(&cfg))) bd_language(app, BD_EN); else printf("CAR catalog: missing\n");
     while (!g_stop) {
         S->app_beat++;
-        if (cat == 1 && (cat = unpack()) == 0) {
-            memset(&cfg, 0, sizeof cfg); bd_moip_transport(&real_); cfg.transport = real_; cfg.transport.open = f_open; cfg.transport.close = f_close;
-            cfg.refresh = on_refresh; cfg.log = on_log; cfg.sleep_ms = on_sleep; cfg.data_dir = "."; cfg.catalog_dir = ".";
-            if (!(app = bd_create(&cfg))) cat = -1; else bd_language(app, BD_EN);
-            g_fresh = 1;
-        }
         live_need(P.on, P.hud | with_band(), S->focus);        /* on every page: only a reading of the faults needs the line for itself (live_yield) */
         if (units_poll(&U)) { U_heard = U; pthread_mutex_lock(&shown_mu); units_set(&U); pthread_mutex_unlock(&shown_mu); units_log("changed"); conf_save(); g_fresh = 1; memset(&D, 0xff, sizeof D); }
         live_get(&P.live);
@@ -304,11 +273,11 @@ int main(void)
                 if (P.detail >= 0) { for (n = 0; n < NV && tile_value(&P, n) != P.detail; n++) ; P.sel = n < NV ? n : 0; P.detail = -1; }
                 else if (P.tab == T_FAULTS && P.fback) { bd_select(app, 0); P.sel = 0; }
             }
-            g_fresh = 1; if (P.tab == T_FAULTS) faults(app, cat);
+            g_fresh = 1; if (P.tab == T_FAULTS) faults(app);
             if (P.edit) { P.rpm_max += step * RPM_STEP; P.rpm_max = P.rpm_max < RPM_LOW ? RPM_LOW : P.rpm_max > RPM_HIGH ? RPM_HIGH : P.rpm_max; step = 0; }
             n = page_items(&P); P.sel += step; P.sel = P.sel < 0 ? 0 : n && P.sel >= n ? n - 1 : P.sel;
         }
-        if (P.tab == T_FAULTS && (g_fresh || ms() - looked >= 500)) { looked = ms(); faults(app, cat); if (P.sel >= P.nfault) P.sel = P.nfault ? P.nfault - 1 : 0; }
+        if (P.tab == T_FAULTS && (g_fresh || ms() - looked >= 500)) { looked = ms(); faults(app); if (P.sel >= P.nfault) P.sel = P.nfault ? P.nfault - 1 : 0; }
         if (P.tab == T_RECORD && ms() - looked >= 2000) { looked = ms(); recordings(); }
         if (P.detail >= 0) P.hist_n = live_history(P.detail, P.hist);
         else if (P.tab == T_LIVE && (P.gn = live_graphs(&P, P.gv)) > 0) for (n = 0; n < P.gn; n++) P.hist_n = live_history(P.gv[n], P.gh[n]);

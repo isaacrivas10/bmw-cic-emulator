@@ -22,13 +22,13 @@ HmiMain (car binary)
 | File | What |
 |---|---|
 | `shim.cpp`, `CicApps.xml`, `CicApps.manifest` | the plugin (`Plugins/APP`, 3 files). Builds: `CicApps.so` (car), `CicApps-emu.so` (+ RAM log `/dev/shmem/cicapps-shim.log`, emulator only), `CicAppsCrash*.so` (fault injection, emulator only) |
-| `cicsup.c`, `cicsup.conf`, `boot.sh` | the supervisor, its config, the launcher's script (kill switch `DISABLE`, then `exec cicsup`) |
+| `cicsup.c`, `cicsup.conf`, `boot.sh` | the supervisor, its config, the launcher's script (kill switch `DISABLE`, a broken app install put back, then `exec cicsup`) |
 | `VERSION` | the platform and installer versions: the one source (below) |
 | `capstate.h`, `caplook.h` | who uses the video capture (read only), and the rear-view camera check before a call that changes what is visible; used by Android Auto, and through `caplook.h` by the supervisor and the apps' screen code |
 | `cicapps.h`, `appset.h` | the shared-memory layout (platform header + 16 app slots; per-slot settings block) |
 | `cicprobe.c` | read-only helper (`apps` prints the shared memory; `ms`, `size`, `free`, `ro`, `stamp`, `asfnv`, `remote_hmi` for the installer) |
-| `app.sh` | `install NAME SRCDIR` / `uninstall NAME` / `list` on the unit (HDD only) |
-| `apppkg.py` | an app's files per target from `car/apps/NAME/files.txt` (image / unit / car), tar stream for `cic car install NAME` |
+| `app.sh` | `install NAME SRCDIR` / `uninstall NAME` / `recover` / `list` on the unit (HDD only) |
+| `apppkg.py` | an app's files per target from `car/apps/NAME/files.txt` (image / unit / car), its `VERSION`, tar stream for `cic car install NAME` |
 | `audit_shim.py` | static audit of the car build of the shim (imports, call graph, strings, loops, XML ids; bound to the built file by its sha256); run by `build.sh`, `cic car install` and `cic test audits` |
 | `audit_helpers.py` | no car binary imports an SH-4 helper with a non-standard calling convention (libgcc is linked before libc); run by the car builds and `cic test audits` |
 | `build.sh` | SDK container build of all of the above |
@@ -181,14 +181,48 @@ The rehearsal prints the installer id of what it rehearsed; the same build stage
 The base installer (`car/installer`) puts the platform on the unit once (the single G2 window). After that, apps are HDD files:
 
 ```
-cic car install aa        # tar over ssh into /mnt/hbuser/cicapps-stage/apps, then app.sh install
+cic car install aa        # package over ssh into /mnt/hbuser/cicapps-stage/apps, then app.sh install
 cic car uninstall aa      # app.sh uninstall over ssh
 ```
 
-Class PERSISTENT (CLAUDE.md §2): only `/mnt/hbuser/cicapps/apps/NAME` and the stage directory. No mount, no `EFS_RO`, no
-`HBpersistence`, no boot flag, no reboot. Every remote command passes `car/tools/connect.py`'s guard. An update stops the running app
-through its own kill switch first (the supervisor runs its restore hooks) and keeps its `keep=` files and the user's
-switches (`DISABLE`, `BOOT`).
+Class PERSISTENT (CLAUDE.md §2): only `/mnt/hbuser/cicapps/apps/NAME`, `/mnt/hbuser/cicapps/swap` (gone at the end) and the stage directory. No mount,
+no `EFS_RO`, no `HBpersistence`, no boot flag, no reboot. Every remote command passes `car/tools/connect.py`'s guard; all of them go over one ssh
+connection. The installer on the Mac knows nothing about any app: it uploads the package and starts `app.sh`, which does the same for every app:
+
+1. the new version is made in `swap/NAME.new`, beside the installed one (the supervisor only looks into `apps/`): copied, every file compared;
+2. the app's entry point runs there, if it has one;
+3. the installed version is stopped through its own kill switch (the supervisor runs its restore hooks); its `keep=` files and the user's
+   switches (`DISABLE`, `BOOT`) go into the new one;
+4. two renames swap them, then the old one is deleted.
+
+A failure before step 4 leaves the installed version as it was, before step 3 also running; a new app that fails leaves nothing. A loss of power
+between the renames: `boot.sh` puts the old version back at the next start (`app.sh recover`, renames only).
+
+### install.sh, an app's entry point
+
+Optional; shipped like any file through `files.txt`. For what copying files cannot do: the Car app unpacks its fault texts there.
+
+| | |
+|---|---|
+| called as | `ksh ./install.sh`, no arguments, stdin empty, as root, over ssh or in the installer's telnet session |
+| working directory | the app's new directory, holding exactly the shipped files. Its path is not the later one (`apps/NAME`): use relative paths, store none |
+| result | exit status 0: the new version is ready. Anything else, or more than 5 minutes: not installed, the installed version stays |
+| output | shown to the user, line by line, after it has ended: say what was done, or what is wrong |
+| may use | the unit's tools by absolute path (`PATH` is empty), files in its directory |
+| must not | write outside its directory, leave a process running, ask anything, change a shipped file (the installer takes a file of another size for another version) |
+| does not get | the settings: the `keep=` files are put in after it, so it neither sees nor changes them |
+
+`app.sh` enforces the time (it ends the script and everything it started) and refuses a version whose script made `BOOT` or `DISABLE` or changed `app.conf` or
+`VERSION`. That it stays in its directory is a matter of review, like the rest of an app. The emulator's `--enable-apps` payload comes without
+`app.sh`; `emulator/guest/boot/cic.sh` runs the same script in the same way after unpacking, also over an earlier version: a script removes what it
+made before.
+
+### VERSION
+
+Written by the installer into every installed app (`apppkg.package`): `file SIZE SHA256 NAME` per shipped file as it was on the Mac, `keep SIZE - NAME` for the
+first content of a settings file. A certificate or key has `-` for its checksum. `app.sh` compares the sizes with the upload before anything
+else. `cic car install` reads this file instead of the app, and compares the sizes with the unit's listing. An app without it was
+installed by an earlier version and counts as another version; its settings are kept all the same.
 
 ## Writing an app
 

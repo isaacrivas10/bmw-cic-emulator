@@ -12,7 +12,7 @@ HmiMain
 /mnt/hbuser/cicapps                 on the HDD
   boot.sh  bin/cicsup  bin/app.sh   launcher, supervisor, package tool
   etc/cicsup.conf                   supervisor settings (ssh=on|off, svc= daemons, console=)
-  apps/<name>/app.conf + files      one directory per app
+  apps/<name>/app.conf + files      one directory per app; VERSION: what was shipped
 ```
 
 The **shim** only registers pages and relays: it shows the title and status text an app publishes, lists its settings, and hands "Open", focus
@@ -57,8 +57,10 @@ cic car uninstall aa
 ```
 
 `--target emu:NAME` points these at a running emulated unit, `--dry-run` only shows what would be done. An app's files and their sources per target (emulator image, emulated unit, car) are listed in
-`car/apps/<name>/files.txt`. An update first stops the app through its kill switch so the restore hooks run, and keeps its `keep=` files and what the user
-chose in the status app (Off, Starts at boot).
+`car/apps/<name>/files.txt`. Every app is installed the same way, by `app.sh` on the unit: the new version is made beside the installed one, the app is stopped through its kill switch so the
+restore hooks run, its `keep=` files and what the user chose in the status app (Off, Starts at boot) are taken over, and the two are swapped. If anything fails before that,
+the installed version stays as it was. An app that needs more than its files copied ships an `install.sh`
+(`car/platform/README.md` "install.sh"). The platform on the unit must install apps the same way: if not, `cic car install NAME` says so and asks for `cic car install` first.
 
 In the emulator `cic run --enable-apps` installs every app of `car/apps` (files.txt, IMAGE column) together with the platform and sshd;
 `cic car install NAME --target emu:UNIT` and `cic car uninstall` work on such a unit too.

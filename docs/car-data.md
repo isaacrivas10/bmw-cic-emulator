@@ -66,7 +66,7 @@ rail pressure stay in bar (owner). Recordings keep the units of `values.h`, what
 ## Build
 
 `sh car/apps/car/build.sh` needs `third_party/cic-bmw-diagnostics` (v0.3.3). With `third_party/cic-komplett/catalog` beside it the fault texts of more control
-units are built in; those are not for passing on.
+units are built in; those are not for passing on. The tables ship as `catalog.tar.gz`; the app's `install.sh` unpacks them on the unit when the app is installed.
 
 ## At the desk
 

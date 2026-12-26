@@ -17,7 +17,7 @@ Without `--enable-apps` the unit is the car's firmware only: telnet and FTP as o
 apps. `--enable-apps` boots `cic-apps.ifs` (the unit image plus the platform shim underneath the unit's EFS_RO flash: the flash itself
 is not written) and attaches a payload disk that `/etc/cic.sh` unpacks into the unit's `/mnt/hbuser` as the installer leaves a car:
 `cicapps/` (supervisor, `app.sh`, every app from its `files.txt`), `openssh/` and one-use entropy pools. An app's `keep=` files
-(its settings) are only written where the unit has none, so settings stay across runs. sshd accepts the emulator key
+(its settings) are only written where the unit has none, so settings stay across runs. An app's `install.sh` runs after the unpacking (`APPS-ENTRY NAME` on the console). sshd accepts the emulator key
 `var/emu-keys/client_ed25519` and your `~/.ssh/id_ed25519.pub`; the banner prints the `ssh` command, and `CIC_TARGET=emu[:UNIT]` car
 tools use the same key. A unit's first boot (its factory boot) runs without `--enable-apps`.
 

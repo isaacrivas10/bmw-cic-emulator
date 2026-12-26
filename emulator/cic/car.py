@@ -28,7 +28,7 @@ from .console import good, head, say, table, warn
 
 POOLS, POOLS_EMU, POOLS_LOW = 200, 20, 10      # one-use entropy pools brought; the stock below which more are brought (one per start of the CIC)
 CODING = '/dev/eeprom/Coding/Cod_Master/HMI'   # REMOTE_HMI = byte 19, bits 3-5 (car/platform/cicprobe.c)
-SECRET = re.compile(r'\.(key|crt|pem)$', re.I)  # never fetched: size only
+SMALL = 1 << 20                                # a bigger settings file (a recording) is not copied to the Mac; app.sh keeps it on the unit
 LATER = ('the running HMI is the version this installer was made for', 'EFS_RO is read-only and has room; 4 MB are free on the hard disk',
          'the backup on the Mac equals the live Plugins tree, again right before the flash window')
 UNCHANGED = 'Nothing was changed.'
@@ -62,6 +62,19 @@ def _unit_text(text: str):
     """output of a program on the unit, line by line as it is"""
     for l in console.plain(text).splitlines():
         say(l)
+
+
+@contextlib.contextmanager
+def timed(step: str):
+    """the seconds of one step, without the user's thinking time, for the table at the end (report())"""
+    t, w = time.monotonic(), console.waited
+    try:
+        yield
+    finally:
+        _times.append((step, time.monotonic() - t - (console.waited - w)))
+
+
+_times: list[tuple[str, float]] = []
 
 
 # ---------------------------------------------------------------- the unit
@@ -107,14 +120,8 @@ class Unit:
             p.communicate()
 
     def ssh_state(self) -> str:
-        """ok; refused: sshd answers but does not take our key; none: no sshd"""
-        if not self.answers('CIC_SSH_PORT').startswith(b'SSH-'):
-            return 'none'
-        if self.c.ssh_key_ready(self.key())[0]:
-            for _ in range(3):                              # a slow first key exchange can time out
-                if self.c.ssh_probe(self.tc['CIC_HOST'], self.tc['CIC_SSH_PORT'], self.c.ssh_user(), self.key(), 60):
-                    return 'ok'
-        return 'refused'
+        """ok; refused: sshd answers but does not take our key; none: no sshd.  The connection stays open for the commands that follow"""
+        return self.stage.ssh_open(self.tc)
 
     def telnet(self):
         """one login, no retries: this unit's telnet does not take repeated ones well"""
@@ -157,9 +164,11 @@ def layout_version() -> int:
 
 # ---------------------------------------------------------------- the snapshot
 class Snapshot:
-    """what is on the unit, read over FTP: the whole Plugins tree and what is ours on the hard disk.  KEEP: on the Mac under private/backups
+    """what is on the unit, read over FTP: the whole Plugins tree and what is ours on the hard disk.  An app is known by its VERSION file (what
+    was shipped: apppkg.package); read of it are that, its app.conf and its settings, never its programs or data.  ONLY: the apps a command is
+    about; of the others only the names and switches are looked at.  KEEP: on the Mac under private/backups
     (an emulated unit: var/runs/installer/backups); else (a dry run) in a temporary directory that is deleted at the end."""
-    def __init__(self, u: Unit, keep: bool):
+    def __init__(self, u: Unit, keep: bool, only: list[str] | None = None):
         head('Reading %s (nothing is written)' % u.name)
         st, self.keep = u.stage, keep
         if keep:
@@ -172,65 +181,98 @@ class Snapshot:
             d = tempfile.mkdtemp(prefix='cic-look-')
         self.dir = d
         try:
-            with u.ftp() as f:
-                self.receipt, n, size = st.backup(f, d)
-                self.coding = st.get(f, CODING)
-                self._hdd(st, f)
-            tree = [l.split(' ', 2)[2] for l in self.receipt.splitlines() if not l.startswith('#')]
-            self.plugin = {r[4:]: _read(os.path.join(d, 'Plugins', r)) for r in tree if r.startswith('APP/')}
-            with open(os.path.join(d, 'unit.json'), 'w') as h:
-                json.dump(self.rec, h, indent=1)
-            # read back: the record, and every settings file as it came
-            bad = [r for r in self.settings if _sha(_read(os.path.join(d, 'hdd', r))) != self.files[r]['sha256']]
+            with timed('reading the unit'):
+                with u.ftp() as f:
+                    self.receipt, n, size = st.backup(f, d)
+                    self.coding = st.get(f, CODING)
+                    self._hdd(st, f, only)
+                tree = [l.split(' ', 2)[2] for l in self.receipt.splitlines() if not l.startswith('#')]
+                self.plugin = {r[4:]: _read(os.path.join(d, 'Plugins', r)) for r in tree if r.startswith('APP/')}
+                with open(os.path.join(d, 'unit.json'), 'w') as h:
+                    json.dump(self.rec, h, indent=1)
+            # read back: the record, and every copied file as it came
+            bad = [r for r in self.copies if _sha(_read(os.path.join(d, 'hdd', r))) != self.files[r]['sha256']]
             if bad or json.loads(_read(os.path.join(d, 'unit.json'))) != self.rec:
                 raise SystemExit('The snapshot cannot be read back (%s).  %s' % (', '.join(bad) or 'unit.json', UNCHANGED))
         except BaseException:
             self.close()
             raise
         where = _rel(d) if keep else 'read only, not kept'
-        table('Snapshot on the Mac: %s' % where, ['what', 'files', 'content'], [
-            ['Plugins', n, '%d B, sizes equal to the unit\'s listing, read back' % size], ['our files', len(self.files), 'sizes and checksums'],
-            ['settings', len(self.settings), 'copies' + (': ' + ', '.join(self.settings) if self.settings else '')]])
+        read = [r for r in self.files.values() if 'sha256' in r]
+        rows = [['Plugins', n, '%d B, sizes equal to the unit\'s listing, read back' % size],
+                ['our files', len(self.files), 'names and sizes; %d of them read (%d B), with checksums' % (len(read), sum(r['size'] for r in read))],
+                ['copies', len(self.copies), 'versions and settings' + (': ' + ', '.join(self.copies) if self.copies else '')]]
+        if self.big:
+            rows.append(['not copied', len(self.big), 'over 1 MB: %s (an update keeps them on the unit)' % ', '.join(self.big)])
+        table('Snapshot on the Mac: %s' % where, ['what', 'files', 'content'], rows)
 
-    def _hdd(self, st, f):
-        self.files, self.settings, small = {}, [], {}
-        for rel, size in st.ls_tree(f, st.APPS, skip=('entropy', 'log')):
-            row = self.files[rel] = {'size': size}
-            if SECRET.search(rel) or '/logs/' in rel:          # an app's logs may grow while they are read
-                continue
-            data = st.get(f, st.APPS + '/' + rel)
+    def _hdd(self, st, f, only: list[str] | None):
+        self.files, self.copies, self.big, self.shipped = {}, [], [], {}
+
+        def listed(rel: str) -> list[str]:
+            """the files of one directory into self.files; returns its directories"""
+            dirs = []
+            for kind, size, name in st.ls(f, st.APPS + ('/' + rel if rel else '')):
+                r = (rel + '/' if rel else '') + name
+                if kind not in 'd-' or '/' in name:
+                    raise SystemExit('%s/%s is neither a file nor a directory: stopped.  %s' % (st.APPS, r[:80], UNCHANGED))
+                if kind == 'd':
+                    dirs.append(name)
+                else:
+                    self.files[r] = {'size': size}
+            return dirs
+
+        def read(rel: str, copy: bool = True) -> bytes | None:
+            if rel not in self.files or st.apppkg.SECRET.search(rel):
+                return None
+            data, size = st.get(f, st.APPS + '/' + rel), self.files[rel]['size']
             if data is None or len(data) != size:
                 raise SystemExit('Snapshot failed: %s/%s could not be read completely.  %s' % (st.APPS, rel, UNCHANGED))
-            row['sha256'] = _sha(data)
-            if size < 1 << 20:
-                small[rel] = data
-        self.apps = sorted(r.split('/')[1] for r in self.files if re.fullmatch(r'apps/[^/]+/app\.conf', r))
-        want = ['etc/version', 'etc/cicsup.conf']
-        for n in self.apps:
-            want += ['apps/%s/app.conf' % n] + ['apps/%s/%s' % (n, k) for k in keep_files(small['apps/%s/app.conf' % n])]
-        for r in want:
-            if r in small:
-                p = os.path.join(self.dir, 'hdd', r)
+            self.files[rel]['sha256'] = _sha(data)
+            if copy:
+                p = os.path.join(self.dir, 'hdd', rel)
                 os.makedirs(os.path.dirname(p), exist_ok=True)
                 with open(p, 'wb') as h:
-                    h.write(small[r])
-                self.settings.append(r)
-        self.version = _kv(small.get('etc/version'))
-        self.pools = count_pools(st, f)
-        self.sshd = dict(st.ls_tree(f, st.SSHD))
-        keys = st.get(f, st.SSHD + '/' + st.AUTHORIZED) if st.AUTHORIZED in self.sshd else None
-        self.authorized = {l.split()[1] for l in (keys or b'').decode('latin1').splitlines() if len(l.split()) > 1}
-        self.rec = {'platform': self.version, 'files': self.files, 'pools': self.pools, 'sshd': self.sshd, 'kill_switch': 'DISABLE' in self.files,
+                    h.write(data)
+                self.copies.append(rel)
+            return data
+
+        top = listed('')
+        for d in ('bin', 'etc'):
+            if d in top:
+                listed(d)
+        self.apps = []
+        for n in sorted(listed('apps')) if 'apps' in top else []:
+            listed('apps/' + n)
+            if 'apps/%s/app.conf' % n in self.files:
+                self.apps.append(n)
+        self.version = _kv(read('etc/version'))
+        read('bin/app.sh', copy=False)
+        if only is None:                                   # about the platform: its own files, and what sshd needs
+            read('etc/cicsup.conf')
+            for r in ('boot.sh', 'bin/cicsup', 'bin/cicprobe'):
+                read(r, copy=False)
+        for n in self.apps if only is None else [n for n in self.apps if n in only]:
+            v = read('apps/%s/%s' % (n, st.apppkg.VERSION))
+            self.shipped[n] = None if v is None else st.apppkg.read_version(v)
+            for k in st.apppkg.keep_files(read('apps/%s/app.conf' % n)):
+                r = 'apps/%s/%s' % (n, k)
+                if self.files.get(r, {'size': 0})['size'] > SMALL:
+                    self.big.append(r)
+                else:
+                    read(r)
+        self.rec = {'platform': self.version, 'files': self.files, 'kill_switch': 'DISABLE' in self.files,
                     'apps': {n: {'off': 'apps/%s/DISABLE' % n in self.files, 'start_at_boot': 'apps/%s/BOOT' % n in self.files} for n in self.apps}}
+        if only is None:
+            self.pools = count_pools(st, f)
+            self.sshd = dict(st.ls_tree(f, st.SSHD))
+            keys = st.get(f, st.SSHD + '/' + st.AUTHORIZED) if st.AUTHORIZED in self.sshd else None
+            self.authorized = {l.split()[1] for l in (keys or b'').decode('latin1').splitlines() if len(l.split()) > 1}
+            self.rec.update(pools=self.pools, sshd=self.sshd)
 
     def close(self):
         if not self.keep:
             shutil.rmtree(self.dir, ignore_errors=True)
-
-
-def keep_files(conf: bytes) -> list[str]:
-    """the settings files an app.conf names (keep=)"""
-    return [l[5:].strip() for l in conf.decode('utf-8', 'replace').splitlines() if l.startswith('keep=') and '/' not in l and '..' not in l]
 
 
 def count_pools(st, f) -> int:
@@ -241,6 +283,7 @@ def count_pools(st, f) -> int:
 def report(command: str):
     """everything shown goes to report.txt next to the snapshot too (r['snap'] = the Snapshot, once there is one)"""
     r, console.record = {'snap': None}, []
+    _times.clear()
     try:
         yield r
     except SystemExit as e:
@@ -248,6 +291,8 @@ def report(command: str):
             console.record.append(e.code + '\n')
         raise
     finally:
+        if _times:
+            table('Time', ['step', 'seconds'], [[step, '%5.1f' % t] for step, t in _times])
         text, console.record, s = ''.join(console.record), None, r['snap']
         if s and s.keep:
             entry = re.findall(r'^---- append to CIC-CHANGES\.md.*?\n(.*?^- Verified:[^\n]*)', text, re.M | re.S)      # an update: two
@@ -263,6 +308,11 @@ def report(command: str):
 
 # ---------------------------------------------------------------- install.sh / uninstall.sh on the unit
 def run_script(u: Unit, script: str, yes: bool, args: str = '', agreed: bool = False) -> bool:
+    with timed(script):
+        return _run_script(u, script, yes, args, agreed)
+
+
+def _run_script(u: Unit, script: str, yes: bool, args: str, agreed: bool) -> bool:
     """`ksh STAGE/install.sh` or uninstall.sh over telnet, its output shown line by line; its questions go to the user.  Fixed text, not
     through the guard: the guard refuses these two from tools, this is the user's own run of them.
     AGREED: the user has answered its questions here already (an update asks once for both scripts)."""
@@ -350,14 +400,13 @@ def _p4(iid: str, needed: bool) -> tuple[bool | None, str]:
         (False if needed else None, 'installer id %s has no passed emulator test, which a flash write needs: run  cic test installer' % iid)
 
 
-def _differences(stage_dir: str, snap: Snapshot) -> tuple[list[str], list[str]]:
-    """(plugin files, hard disk files) of the stage that the unit does not have exactly so"""
+def _differences(stage_dir: str, snap: Snapshot, status: list[str]) -> tuple[list[str], list[str]]:
+    """(plugin files, hard disk files) of the stage that the unit does not have exactly so; STATUS: those of the status app"""
     plug = os.path.join(stage_dir, 'plugin')
     names = set(os.listdir(plug))
     want = {'bin/cicsup': 'cicapps/bin/cicsup', 'bin/app.sh': 'cicapps/bin/app.sh', 'bin/cicprobe': 'bin/cicprobe', 'boot.sh': 'cicapps/boot.sh', 'etc/version': 'VERSION'}
-    want.update({'apps/status/' + n: 'apps/status/' + n for n in os.listdir(os.path.join(stage_dir, 'apps', 'status'))})
     return ([n for n in sorted(names | set(snap.plugin)) if n not in names or snap.plugin.get(n) != _read(os.path.join(plug, n))],
-            [r for r, s in want.items() if snap.files.get(r, {}).get('sha256') != _sha(_read(os.path.join(stage_dir, s)))])
+            [r for r, s in want.items() if snap.files.get(r, {}).get('sha256') != _sha(_read(os.path.join(stage_dir, s)))] + ['apps/status/' + n for n in status])
 
 
 def _show_first(st, d: str, keys: list[str], pools: int):
@@ -382,10 +431,12 @@ def install(apps: list[str], dry: bool, profile: str | None, target: str | None,
             raise SystemExit('--profile works offline: use it with --dry-run and without --target')
         return _offline(profile, apps)
     u = Unit(target)
+    for n in apps:
+        _known(u.stage.apppkg, n)
     if not dry:
         u.user_only(yes)
     with report('cic car install ' + ' '.join(apps)) as r:
-        snap = r['snap'] = Snapshot(u, keep=not dry)
+        snap = r['snap'] = Snapshot(u, keep=not dry, only=apps or None)
         if apps:
             return _install_apps(u, snap, apps, dry)
         with tempfile.TemporaryDirectory(prefix='cic-stage-') as work:
@@ -397,9 +448,10 @@ def _install_platform(u: Unit, snap: Snapshot, work: str, dry: bool, yes: bool) 
     missing = [x for x in st.SSHD_BINS + [st.SSHD_CONFIG] if x not in snap.sshd]
     need_host, need_auth = st.HOST_KEY not in snap.sshd, st.AUTHORIZED not in snap.sshd
     pools = u.pools if snap.pools < POOLS_LOW else 0
-    look = os.path.join(work, 'look')
-    iid = st.build(look, u.column)
-    plug, hdd = _differences(look, snap)
+    d = os.path.join(work, 'stage')
+    with timed('building and checking the package'):
+        iid = st.build(d, u.column)
+        plug, hdd = _differences(d, snap, _changed(u, snap, 'status'))
     first, v = not snap.plugin, snap.version
     table('Platform', ['', 'version'], [
         ['here', 'installer id %s' % iid],
@@ -411,11 +463,11 @@ def _install_platform(u: Unit, snap: Snapshot, work: str, dry: bool, yes: bool) 
             return _choose_apps(u, snap, dry, yes)
         if plug:
             table('Replaced on the flash (two short moments: our old directory is removed, the new one is written; no other file is touched)', ['size', 'file'],
-                  [['%d B' % os.path.getsize(os.path.join(look, 'plugin', n)), '%s/APP/%s' % (st.PLUGINS, n)] for n in st.PLUGIN_FILES])
+                  [['%d B' % os.path.getsize(os.path.join(d, 'plugin', n)), '%s/APP/%s' % (st.PLUGINS, n)] for n in st.PLUGIN_FILES])
         table('Replaced on the hard disk (%s; settings stay)' % ('with the plugin' if plug else 'the plugin on the flash is this version: no flash write'), ['now', 'file'],
               [['differs' if r in snap.files else 'missing', '%s/%s' % (st.APPS, r)] for r in hdd])
     else:
-        _show_first(st, look, missing + [st.HOST_KEY] * need_host + [st.AUTHORIZED] * need_auth, pools)
+        _show_first(st, d, missing + [st.HOST_KEY] * need_host + [st.AUTHORIZED] * need_auth, pools)
     rows = [(True, 'the Plugins tree and our files are read and verified on the Mac'), (True, 'the audits of the shim and the binaries pass'),
             (bool(u.answers('CIC_TELNET_PORT')), 'telnet answers (install.sh runs in a telnet session)')]
     flash = first or bool(plug)
@@ -442,22 +494,16 @@ def _install_platform(u: Unit, snap: Snapshot, work: str, dry: bool, yes: bool) 
         _agree(u, yes, 'This updates the platform: it removes our old plugin directory from the flash and writes the new one, then updates the hard disk.  '
                'Your apps, their settings and their switches stay.  You are at the car and want this now.')
     else:
-        u.confirm('This uploads to %s (hard disk only) and starts install.sh there, which asks you again before the flash.' % st.STAGE)
+        u.confirm('This uploads to %s (hard disk only) and starts install.sh there, which asks you again%s.' % (st.STAGE, ' before the flash' if flash else ''))
     if need_auth:
         make_key(u.key())
     host = os.path.join(work, 'host')
     os.makedirs(host, mode=0o700)
-    d = os.path.join(work, 'stage')
-    st.build(d, u.column, sshd=missing, host_key=st.new_host_key(host) if need_host else None, pubkey=u.key() + '.pub' if need_auth else None, pools=pools, receipt=snap.receipt)
-    for app in kept:                                        # install.sh updates every app it finds there (app.sh: its settings stay)
-        for dest, mode, src in st.apppkg.files(app, u.column):
-            p = os.path.join(d, 'apps', app, dest)
-            os.makedirs(os.path.dirname(p), exist_ok=True)
-            with open(p, 'wb') as h:
-                h.write(_read(src) if src else b'')
-            os.chmod(p, mode)
+    # install.sh updates every app it finds in the stage (app.sh: its settings stay)
+    st.complete(d, iid, u.column, snap.receipt, sshd=missing, host_key=st.new_host_key(host) if need_host else None, pubkey=u.key() + '.pub' if need_auth else None,
+                pools=pools, apps=kept)
     total = sum(os.path.getsize(os.path.join(r, n)) for r, _, fs in os.walk(d) for n in fs)
-    with u.ftp() as f, console.progress('upload', total) as step:
+    with timed('upload'), u.ftp() as f, console.progress('upload', total) as step:
         n = st.upload(f, d, step)
     say('Uploaded %d files, %d B to %s: all sizes verified' % (n, total, st.STAGE))
     agreed = flash and not first
@@ -489,6 +535,9 @@ def _install_platform(u: Unit, snap: Snapshot, work: str, dry: bool, yes: bool) 
         good('\nUpdated.  Restart the CIC yourself, once.  Your apps and their settings are as before.')
         if 'DISABLE' in snap.files:
             warn('The kill switch for everything was on before and still is: nothing of the platform starts until you switch it off.')
+        return 0
+    if not flash:
+        good('\nUpdated on the hard disk; the flash was not written.  ' + ('Restart the CIC yourself, once.' if 'bin/cicsup' in hdd else 'No restart is needed.'))
         return 0
     good('\nInstalled.  Restart the CIC yourself.  Then CD/Multimedia -> Apps shows the platform\'s state, and `cic car install` offers the other apps.')
     return 0
@@ -568,6 +617,24 @@ def _known(pkg, name: str):
         raise SystemExit('No app %r here; there are: %s' % (name, ', '.join(pkg.all_apps())))
 
 
+def differing(ours: dict, theirs: dict | None, sizes: dict[str, int]) -> list[str]:
+    """the files that make the installed app another version.  OURS, THEIRS: of the VERSION files (apppkg.read_version; None: installed before
+    there were any); SIZES: of the files on the unit"""
+    if theirs is None:
+        return ['no VERSION file: an earlier installer put it there']
+    return [n for n in sorted(set(ours) | set(theirs)) if ours.get(n) != theirs.get(n) or sizes.get(n) != ours[n][0]]
+
+
+def _changed(u: Unit, snap: Snapshot, name: str) -> list[str]:
+    pkg, base = u.stage.apppkg, 'apps/%s/' % name
+    if name not in snap.apps:
+        return [dest for dest, _, _ in pkg.files(name, u.column)]
+    if snap.shipped[name] is None and name in pkg.REQUIRED:
+        return [pkg.VERSION]
+    ours = pkg.read_version(pkg.package(name, u.column)[-1][2])
+    return differing(ours, snap.shipped[name], {r[len(base):]: x['size'] for r, x in snap.files.items() if r.startswith(base)})
+
+
 def _app_state(u: Unit, snap: Snapshot, name: str) -> tuple[str, str]:
     """(same | update | new | left-out, words)"""
     why = u.stage.apppkg.why_left_out(name, u.column)
@@ -575,12 +642,7 @@ def _app_state(u: Unit, snap: Snapshot, name: str) -> tuple[str, str]:
         return 'left-out', 'cannot be installed: ' + why
     if name not in snap.apps:
         return 'new', 'not installed'
-    files = u.stage.apppkg.files(name, u.column)
-    keep, diff = keep_files(_app_conf(files)), []
-    for dest, _, src in files:
-        data, have = _read(src) if src else b'', snap.files.get('apps/%s/%s' % (name, dest))
-        if dest not in keep and (not have or have['size'] != len(data) or have.get('sha256', _sha(data)) != _sha(data)):
-            diff.append(dest)
+    diff = _changed(u, snap, name)
     return ('update', 'installed, another version (%s)' % ', '.join(diff)) if diff else ('same', 'installed, this version')
 
 
@@ -613,9 +675,12 @@ def _install_apps(u: Unit, snap: Snapshot, names: list[str], dry: bool) -> int:
     if not todo:
         good('\nNothing to do.')
         return 0
-    ok, words, slots = u.ready_for_apps()
+    with timed('connecting over ssh'):
+        ok, words, slots = u.ready_for_apps()
     total = len(set(snap.apps) | set(todo))
-    rows = [(ok, words)] + ([(total <= slots, '%d apps with these, the platform has room for %d' % (total, slots))] if ok else [])
+    tool = snap.files.get('bin/app.sh', {}).get('sha256') == _sha(_read(os.path.join(paths.CAR_PLATFORM, 'app.sh')))
+    rows = [(ok, words), (tool, 'the unit installs apps the way this version does' if tool else
+             'the platform on the unit (%s) installs apps another way: run  cic car install  without a name first, then this again' % snap.version.get('platform', '?'))] + ([(total <= slots, '%d apps with these, the platform has room for %d' % (total, slots))] if ok else [])
     for n in todo:
         table('%s, written to %s/apps/%s (hard disk, no flash write)' % (n, st.APPS, n), ['size', 'file'],
               [['%d B' % (os.path.getsize(src) if src else 0), dest] for dest, _, src in pkg.files(n, u.column)])
@@ -625,8 +690,21 @@ def _install_apps(u: Unit, snap: Snapshot, names: list[str], dry: bool) -> int:
         return _dry(u)
     u.confirm()
     for n in todo:
-        head('app.sh install %s on %s' % (n, u.name))
-        if not st.install_app(n, u.tc, _unit_text):
+        with timed('%s: building the package' % n):
+            data = pkg.tar_stream(n, u.column)
+        try:
+            with timed('%s: upload' % n), console.progress('upload %s' % n, len(data)) as step:
+                why = st.send_app(n, u.tc, data, step)
+            if why:
+                console.error('%s: %s.  %s' % (n, why, 'Nothing was installed.'))
+                return 1
+            say('\n%s uploaded to %s: %d B' % (n, st.APP_STAGE, len(data)))
+            head('app.sh install %s on %s' % (n, u.name))
+            with timed('%s: app.sh' % n):
+                done = st.install_app(n, u.tc, _unit_text)
+        finally:
+            st.drop_upload(n, u.tc)
+        if not done:
             console.error('%s was not installed: see above.' % n)
             return 1
         good('%s is installed.  Open it on the CIC: CD/Multimedia -> Apps.' % n)
@@ -646,7 +724,7 @@ def _offline(name: str, apps: list[str]) -> int:
     prof = json.loads(_read(os.path.join(d, 'profile.json')))
     say('Offline: the files of profile %s.  No unit is contacted.' % name)
     with tempfile.TemporaryDirectory(prefix='cic-stage-') as work:
-        s = os.path.join(work, 'look')
+        s = os.path.join(work, 'stage')
         iid = st.build(s, 'car')
         table('Platform', ['', 'version'], [['here', 'installer id %s' % iid]])
         _show_first(st, s, st.SSHD_BINS + [st.SSHD_CONFIG, st.HOST_KEY, st.AUTHORIZED], POOLS)
@@ -672,7 +750,7 @@ def uninstall(app: str | None, dry: bool, target: str | None, yes: bool) -> int:
     if not dry:
         u.user_only(yes)
     with report('cic car uninstall ' + (app or '')) as r:
-        snap = r['snap'] = Snapshot(u, keep=not dry)
+        snap = r['snap'] = Snapshot(u, keep=not dry, only=[app] if app else None)
         return _uninstall_app(u, snap, app, dry) if app else _uninstall_platform(u, snap, dry, yes)
 
 
@@ -680,7 +758,7 @@ def _uninstall_app(u: Unit, snap: Snapshot, app: str, dry: bool) -> int:
     if app not in snap.apps:
         good('\n%s is not installed (installed: %s): nothing to do.' % (app, ', '.join(snap.apps) or 'none'))
         return 0
-    table('Removed from the hard disk (no flash write)', ['what', 'where'], [['%s with its settings' % app, '%s/apps/%s' % (u.stage.APPS, app)]])
+    table('Removed from the hard disk (no flash write)', ['what', 'where'], [['%s with its settings%s' % (app, ' (no copy of ' + ', '.join(snap.big) + ')' if snap.big else ''), '%s/apps/%s' % (u.stage.APPS, app)]])
     state = u.ssh_state()
     if not _checks([(state == 'ok', {'ok': 'ssh works', 'none': 'no sshd answers: remove the app on the CIC instead, Apps -> Status',
                                      'refused': 'sshd does not accept your key: remove the app on the CIC instead, Apps -> Status'}[state])]):
@@ -689,7 +767,9 @@ def _uninstall_app(u: Unit, snap: Snapshot, app: str, dry: bool) -> int:
         return _dry(u)
     u.confirm()
     head('app.sh uninstall %s on %s' % (app, u.name))
-    if not u.stage.uninstall_app(app, u.tc, _unit_text):
+    with timed('app.sh'):
+        done = u.stage.uninstall_app(app, u.tc, _unit_text)
+    if not done:
         console.error('%s was not removed: see above.' % app)
         return 1
     good('%s is removed.' % app)
@@ -703,7 +783,8 @@ def _uninstall_platform(u: Unit, snap: Snapshot, dry: bool, yes: bool) -> int:
         return 0
     rows = [['flash (one short moment)', '%s/APP/%s' % (st.PLUGINS, n)] for n in sorted(snap.plugin)]
     if snap.files:
-        rows.append(['hard disk', '%s with the apps %s and their settings (the snapshot has a copy of the settings)' % (st.APPS, ', '.join(snap.apps) or '(none)')])
+        rows.append(['hard disk', '%s with the apps %s and their settings (the snapshot has a copy of the settings%s)' % (
+            st.APPS, ', '.join(snap.apps) or '(none)', ', but not of ' + ', '.join(snap.big) if snap.big else '')])
     table('Removed', ['from', 'what'], rows)
     say('\nStays: %s (sshd; nothing starts it any more) and %s' % (st.SSHD, st.STAGE))
     foreign = sorted(set(snap.plugin) - set(st.PLUGIN_FILES))

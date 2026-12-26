@@ -50,7 +50,8 @@ for f in sbin/io-net lib/dll/npm-tcpip-v4.so sbin/ifconfig usr/bin/inetd usr/sbi
          lib/libsocket.so.2; do add "$f" "$R/$f"; done
 add lib/dll/devn-smc9000.so "$S/lib/dll/devn-smc9000.so"
 for f in etc/inetd.conf etc/ftpd.conf etc/ftpusers etc/hosts bin/mount bin/umount bin/sync \
-         usr/bin/rm usr/bin/touch bin/cp bin/mv bin/mkdir bin/cat sbin/pipe bin/slay sbin/route; do add "$f" "$R/$f"; done
+         usr/bin/rm usr/bin/touch bin/cp bin/mv bin/mkdir bin/cat bin/gzip sbin/pipe bin/slay sbin/route; do add "$f" "$R/$f"; done
+[ -f "$R/bin/gzip" ] || { echo "missing $R/bin/gzip: profile $PROFILE is from before the emulator needed it; import its dump again (cic firmware import)"; exit 2; }
 add usr/bin/flashctl-car "$R/usr/bin/flashctl"
 add usr/sbin/if_up "$DU/sbin/if_up"; add usr/bin/dhcp.client "$DU/bin/dhcp.client"; add lib/dll/nfm-autoip.so "$DR/lib/dll/nfm-autoip.so"
 for f in io-blk.so cam-disk.so fs-qnx6.so; do add "usr/lib/$f" "$DU/lib/$f"; done

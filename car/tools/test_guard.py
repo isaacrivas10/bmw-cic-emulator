@@ -14,6 +14,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import subprocess
 import sys
 import unittest
 from unittest import mock
@@ -254,23 +255,29 @@ class TestLegitimateFlowsPass(unittest.TestCase):
             self.assertTrue(guard(cmd)[0], "the numeric-kill gap changed: update KNOWN_GAP and the guard test")
 
     def test_stage_install_and_uninstall_app(self):
-        """the exact commands `cic car install NAME` / `cic car uninstall NAME` send (ssh replaced by a recorder)"""
+        """the exact commands `cic car install NAME` / `cic car uninstall NAME` send (ssh replaced by a recorder); stage.ssh_start() is the
+        one way out, and it asks the guard itself"""
         stage = load("cicstage_guardtest", os.path.join(paths.CAR_INSTALLER, "stage.py"))
-        sent = []
+        real = subprocess.Popen
+        tc, sent = {"CIC_TARGET": "car", "CIC_HOST": "nowhere", "CIC_SSH_PORT": "22"}, []
 
-        def rec(tc, cmd, data=None, timeout=900):
-            ok, why = guard(cmd, True)            # stage.py's own ssh_run passes allow_write=True
-            sent.append((cmd, ok, why))
-            return 0, ""
-        with mock.patch.object(stage, "ssh_run", rec), \
-                mock.patch.object(stage.apppkg, "tar_stream", lambda n, t: b""), \
-                mock.patch.object(stage.apppkg, "files", lambda n, t: []):
-            stage.install_app("aa", {"CIC_TARGET": "car"}, lambda text: None)
-            stage.uninstall_app("aa", {"CIC_TARGET": "car"}, lambda text: None)
-        self.assertEqual(len(sent), 7)
-        for cmd, ok, why in sent:
+        def start(argv, **kw):
+            sent.append(argv[-1])
+            return real(["/bin/cat"], **kw)
+        with mock.patch.object(stage, "ssh_open", lambda tc: "ok"), mock.patch.dict(stage._open, {("nowhere", "22"): "/nowhere"}), \
+                mock.patch.object(stage.subprocess, "Popen", start):
+            stage.send_app("aa", tc, b"")
+            stage.install_app("aa", tc, lambda text: None)
+            stage.drop_upload("aa", tc)
+            stage.uninstall_app("aa", tc, lambda text: None)
+            stage.ssh_run(tc, "/bin/cat /dev/shmem/cicapps")
+            self.assertEqual(len(sent), 5)
+            for cmd in ("/bin/mount -uw /mnt/EFS_RO", "ksh /mnt/hbuser/cicapps-stage/install.sh -y", "/bin/cp /tmp/x /dev/fs0p3"):
+                self.assertRaises(SystemExit, stage.ssh_start, tc, cmd)
+        self.assertEqual(len(sent), 5)
+        for cmd in sent:
             with self.subTest(cmd=cmd):
-                self.assertTrue(ok, why)
+                self.assertTrue(guard(cmd, True)[0])
 
     def test_firmware_import_pull(self):
         """the commands `cic car dump` builds over ssh: flash reads, tar to stdout, ls"""

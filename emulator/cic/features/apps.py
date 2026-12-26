@@ -7,6 +7,7 @@ unpacked into /mnt/hbuser by /etc/cic.sh (CIC_APPS=1):
                       column), entropy/pool.emu-N (fresh one-use pools every boot)
   cicapps-defaults/   apps/NAME/FILE for the keep= files of each app: copied only where the unit has none (the user's settings stay)
   openssh/            sshd, its config, the host key and authorized_keys (emulator keys in var/emu-keys + the user's ~/.ssh/id_ed25519.pub)
+An app with an entry point of its own (install.sh) gets it run there after the unpacking, in its directory, as app.sh does on a car.
 The program part is unpacked only when it changed (payload id, typed as CIC_APPS_ID); the pools every boot.  The id (without the
 pools) is part of the snapshot key."""
 import hashlib
@@ -40,11 +41,6 @@ def apppkg():
 def app_names() -> list[str]:
     """the apps of car/apps that built and have their inputs (apppkg.available)"""
     return apppkg().available()[0]
-
-
-def _keep(name: str) -> set[str]:
-    with open(os.path.join(paths.CAR_APPS, name, 'app.conf')) as f:
-        return {l.split('=', 1)[1].strip() for l in f if l.startswith('keep=')}
 
 
 def version_text(by: str) -> str:
@@ -92,13 +88,10 @@ class Payload:
             console.warn('[apps] warning: --aa-conf ignored: the AA app is left out')
             aa_lines = None
         for name in self.apps:
-            keep = _keep(name)
-            for dest, mode, src in pkg.files(name, 'image'):
-                top = 'cicapps-defaults' if dest in keep else 'cicapps'
-                if src is None:
-                    self._data('%s/apps/%s/%s' % (top, name, dest), b'', mode)
-                else:
-                    self._file('%s/apps/%s/%s' % (top, name, dest), src, mode)
+            built = pkg.package(name, 'image')
+            keep = pkg.keep_files(next(data for dest, _, data in built if dest == 'app.conf'))
+            for dest, mode, data in built:
+                self._data('%s/apps/%s/%s' % ('cicapps-defaults' if dest in keep else 'cicapps', name, dest), data, mode)
         if aa_lines is not None:                              # --aa-conf: naa.conf = the default + these lines (this boot)
             self._data('cicapps/apps/aa/naa.conf', aa.conf_text(aa_lines).encode(), 0o644)
         if engine:                                             # --shadow: the way of the diagnosis service to the Mac (features/engine.py)

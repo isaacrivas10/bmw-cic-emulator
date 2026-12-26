@@ -25,7 +25,9 @@ status app sets both from the HMI; `DISABLE` is cleared only over telnet/FTP and
 `cic car install` and `cic car uninstall` start with a snapshot: every file of `/mnt/EFS_RO/Hmi/data/ro/Plugins` is fetched over FTP (`LIST` per
 directory, `RETR` per file; a link or an unreadable size refuses), read back from the Mac's disk and compared with the unit's listing
 (count and size). The copy goes to `private/backups/cic-<time>/` (emulator: `var/runs/installer/backups/`) with `SHA256SUMS`, the
-receipt `plugins-backup.txt` (FNV-1a 64, size and path per file), and what is ours on the hard disk: `unit.json` (versions, every file with size and checksum, switches; keys by size only) and `hdd/` (the settings files). If any of that fails, nothing is uploaded. The receipt is staged as
+receipt `plugins-backup.txt` (FNV-1a 64, size and path per file), and what is ours on the hard disk: `unit.json` (versions, the files with their sizes, checksums of those that were read, switches) and `hdd/` (copies of each app's `app.conf`, `VERSION` and
+settings). An app's programs and data are not read: its `VERSION` says what was shipped (`car/platform/README.md`). For `cic car install NAME` only NAME is read; of the
+others only which exist. Settings files over 1 MB (long recordings) are named, not copied. If any of that fails, nothing is uploaded. The receipt is staged as
 `/mnt/hbuser/cicapps-stage/plugins-backup.txt`.
 
 `install.sh` and `uninstall.sh` check it (`lib.sh backup_check`, read-only) in the preflight and again right before `mount -uw`: every
@@ -36,8 +38,7 @@ was on the same unit, and the Mac copy checked against the live tree is strictly
 
 ## The first install: the platform with the status app only
 
-The stage carries `car/apps/status` with the platform; `install.sh` installs it into `apps/status` (a new
-app: its files, `app.conf` last; an installed one that differs: `app.sh install`). After the first install has
+The stage carries `car/apps/status` with the platform; `install.sh` installs it with `app.sh`, like every app. After the first install has
 survived a full boot on the car, add other apps with `cic car install NAME` (ssh, no flash write).
 
 `stage.py` also writes the stage's `VERSION` (`car/platform/VERSION` + `installer_id` + `shim_sha256` + `apps`), installed as
@@ -50,7 +51,7 @@ hard disk needs none.
 | file | what |
 |---|---|
 | `emulator/cic/car.py` | the commands: `cic car install`, `uninstall`, `ssh`, `dump`, `rescue` (`docs/car-setup.md`) |
-| `stage.py` | what they use on the Mac: the stage directory (refuses if `audit_helpers.py` or `audit_shim.py` fails), the backup of `Plugins/` with its receipt, FTP uploads with sizes verified, entropy pools, one app over ssh (through the guard) |
+| `stage.py` | what they use on the Mac: the stage directory (refuses if `audit_helpers.py` or `audit_shim.py` fails), the backup of `Plugins/` with its receipt, FTP uploads with sizes verified, entropy pools, one app over one ssh connection (through the guard) |
 | `payload/install.sh` | on the unit: preflight (P1 identity check of the running HmiMain, read-only; `REMOTE_HMI`; free space; the Mac's backup matches the live `Plugins/` tree), the HDD part (platform, `etc/version`, the staged apps), the backup check again, the G2 window, verify, the `CIC-CHANGES.md` entry to paste |
 | `payload/uninstall.sh` | the backup check, kill switch, the G2 removal of `Plugins/APP` (one window), the HDD tree (`--keep-hdd`, `--remove-sshd`) |
 | `payload/verify.sh` | the installed state (`--static` without the runtime checks) |
@@ -62,7 +63,8 @@ hard disk needs none.
 ## Use
 
 `docs/car-setup.md` is the walk-through. The way of one install: snapshot, plan and checks, your `yes`, upload to `/mnt/hbuser/cicapps-stage`, `install.sh` in a telnet
-session with your `INSTALL` (or `REMOVE`) and `POWER`, a look at the result, the report. `cic car install --dry-run` stops before the first write. By hand, in a shell on the unit, after an upload:
+session with your `INSTALL` (or `REMOVE`) and `POWER`, a look at the result, the report with the seconds of each step. The stage is built and audited once; before the upload its installer id is computed
+again and must be the one that was checked. `cic car install --dry-run` stops before the first write. By hand, in a shell on the unit, after an upload:
 
 ```
 ksh /mnt/hbuser/cicapps-stage/install.sh --dry-run      # prints every action; changes nothing but a log in /tmp

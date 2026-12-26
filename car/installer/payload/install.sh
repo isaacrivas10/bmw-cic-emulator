@@ -131,21 +131,13 @@ inst $STAGE/cicapps/boot.sh $APPS/boot.sh 644
 if [ -f $APPS/etc/cicsup.conf ]; then say "kept     $APPS/etc/cicsup.conf (exists; the staged one is $STAGE/cicapps/etc/cicsup.conf)"
 else inst $STAGE/cicapps/etc/cicsup.conf $APPS/etc/cicsup.conf 644; fi
 inst $STAGE/VERSION $APPS/etc/version 644
-# the first install's apps (the status app only).  A new app: its files, app.conf last (the supervisor declares
-# an app by its app.conf); an installed one that differs: app.sh install (stops it through its own kill switch, keeps its keep= files).
+# the staged apps (a first install: the status app only), by app.sh as every app; one that is there already with the same files stays as it is
 for d in $STAGE/apps/*; do
     [ -f "$d/app.conf" ] || continue
     n=${d##*/}; T=$APPS/apps/$n
-    if [ -f $T/app.conf ]; then
-        diff=0; for f in $d/*; do [ -f "$f" ] && ! same $f $T/${f##*/} && diff=1; done
-        if [ $diff = 0 ]; then say "same     app $n"
-        else act "update app $n (app.sh: kill switch, wait, copy, keep= files)" $KSH $APPS/bin/app.sh install $n $d || die "app.sh install $n"; fi
-    else
-        mkd $T
-        for f in $d/*; do [ -f "$f" ] && [ "${f##*/}" != app.conf ] && inst $f $T/${f##*/} $( [ -x $f ] && echo 755 || echo 644 ); done
-        inst $d/app.conf $T/app.conf 644
-        say "app      $n installed (the supervisor declares it at its start)"
-    fi
+    diff=0; for f in $d/*; do [ -f "$f" ] && ! same $f $T/${f##*/} && diff=1; done
+    if [ $diff = 0 ]; then say "same     app $n"
+    else act "install app $n (app.sh)" $KSH $APPS/bin/app.sh install $n $d || die "app.sh install $n"; fi
 done
 np=0
 for f in $STAGE/entropy/pool.*; do

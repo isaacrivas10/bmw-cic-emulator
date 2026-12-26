@@ -17,7 +17,9 @@ than the record); missing inputs are not recorded, they are looked at each time.
   apppkg.py list NAME image|unit|car       DEST MODE SRC per line
   apppkg.py build                          every app's build.sh, the failed ones recorded in LEFT_OUT (emulator/build.sh)
   apppkg.py names                          the apps the emulator image and payload contain
+Every installed app carries a file VERSION (package()): what was shipped, so that the installer knows an installed app without reading it.
 Used by car/installer/stage.py (`cic car install NAME`: a tar stream over ssh) and emulator/cic/features/apps.py (the --enable-apps payload)."""
+import hashlib
 import io
 import os
 import re
@@ -35,6 +37,8 @@ AA_CERT = os.path.join(paths.AA_SOURCES, 'certs')
 DOOM_WAD = os.environ.get('CIC_DOOM_WAD') or os.path.join(paths.THIRD_PARTY, 'BMWDoom_0.2', 'doom2.wad')
 NAME_RE = re.compile(r'^[a-z0-9_-]{1,15}$')
 USER_FILES = ('BOOT', 'DISABLE')                                    # the user's switches on the CIC (status app): never shipped
+VERSION = 'VERSION'                                                 # made here, never shipped by files.txt
+SECRET = re.compile(r'\.(key|crt|pem)$', re.I)                      # certificates and keys: size only, no checksum anywhere
 REQUIRED = ('status',)                                              # the platform's own app: without it there is no apps build
 LEFT_OUT = os.path.join(paths.IMAGES, 'apps-left-out.txt')          # NAME<tab>reason per app whose build failed
 
@@ -55,7 +59,9 @@ def files(name: str, target: str) -> list[tuple[str, int, str | None]]:
         raise SystemExit('target %r: image, unit or car' % target)
     d = app_dir(name)
     out = []
-    for ln in open(os.path.join(d, 'files.txt')):
+    with open(os.path.join(d, 'files.txt')) as f:
+        lines = f.readlines()
+    for ln in lines:
         w = ln.split('#', 1)[0].split()
         if not w:
             continue
@@ -66,6 +72,8 @@ def files(name: str, target: str) -> list[tuple[str, int, str | None]]:
             continue
         if dest in USER_FILES:
             raise SystemExit('%s/files.txt: %s is the user\'s switch on the CIC: an app never ships it' % (d, dest))
+        if dest == VERSION:
+            raise SystemExit('%s/files.txt: %s is written by the installer' % (d, dest))
         if '/' in dest or dest.startswith('.'):
             raise SystemExit('%s/files.txt: DEST %r must be a plain file name' % (d, dest))
         if src == '@empty':
@@ -168,15 +176,42 @@ def build():
         f.writelines('%s\t%s\n' % kv for kv in failed.items())
 
 
+def keep_files(conf: bytes) -> list[str]:
+    """the settings files an app.conf names (keep=)"""
+    return [l[5:].strip() for l in conf.decode('utf-8', 'replace').splitlines() if l.startswith('keep=') and '/' not in l and '..' not in l]
+
+
+def package(name: str, target: str) -> list[tuple[str, int, bytes]]:
+    """[(dest, mode, content)] of what is installed: the app's files and VERSION, one line per file: "file SIZE SHA256 NAME" (SHA256 is - for a
+    certificate or key), "keep SIZE - NAME" for the first content of a settings file, which is the user's afterwards"""
+    out = []
+    for dest, mode, src in files(name, target):
+        data = b''
+        if src:
+            with open(src, 'rb') as f:
+                data = f.read()
+        out.append((dest, mode, data))
+    keep = keep_files(next(data for dest, _, data in out if dest == 'app.conf'))
+    rows = ['keep %d - %s' % (len(data), dest) if dest in keep else
+            'file %d %s %s' % (len(data), '-' if SECRET.search(dest) else hashlib.sha256(data).hexdigest(), dest) for dest, _, data in sorted(out)]
+    text = '# the files of %s as shipped (car/platform/README.md "VERSION")\n%s\n' % (name, '\n'.join(rows))
+    return out + [(VERSION, 0o644, text.encode())]
+
+
+def read_version(text: bytes) -> dict[str, tuple[int, str]]:
+    """{file: (size, sha256 or -)} of a VERSION file, without the settings files"""
+    rows = [l.split(' ', 3) for l in text.decode('utf-8', 'replace').splitlines()]
+    return {w[3]: (int(w[1]), w[2]) for w in rows if len(w) == 4 and w[0] == 'file' and w[1].isdigit()}
+
+
 def tar_stream(name: str, target: str) -> bytes:
-    """the app as an uncompressed tar of NAME/DEST entries (numeric owner root, the files' modes from files.txt)"""
+    """the app's package as an uncompressed tar of NAME/DEST entries (numeric owner root, the files' modes from files.txt)"""
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode='w', format=tarfile.USTAR_FORMAT) as t:
         di = tarfile.TarInfo(name)
         di.type, di.mode, di.uid, di.gid, di.uname, di.gname = tarfile.DIRTYPE, 0o755, 0, 0, 'root', 'root'
         t.addfile(di)
-        for dest, mode, src in files(name, target):
-            data = b'' if src is None else open(src, 'rb').read()
+        for dest, mode, data in package(name, target):
             ti = tarfile.TarInfo('%s/%s' % (name, dest))
             ti.size, ti.mode, ti.uid, ti.gid, ti.uname, ti.gname = len(data), mode, 0, 0, 'root', 'root'
             t.addfile(ti, io.BytesIO(data))

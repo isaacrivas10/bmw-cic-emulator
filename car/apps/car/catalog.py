@@ -1,11 +1,12 @@
-"""catalog.py CATALOG OUT.tar -- the fault tables as the app needs them: without the German texts, the same bytes every time"""
+"""catalog.py CATALOG OUT.tar.gz -- the fault tables as the app needs them: without the German texts, the same bytes every time"""
+import gzip
 import io
 import os
 import sys
 import tarfile
 
 src, out = sys.argv[1:]
-with tarfile.open(out, 'w', format=tarfile.USTAR_FORMAT) as t:
+with open(out, 'wb') as z, gzip.GzipFile('', 'wb', 9, z, 0) as g, tarfile.open(fileobj=g, mode='w', format=tarfile.USTAR_FORMAT) as t:
     dirs = set()
     for r, d, fs in os.walk(src):
         d[:] = sorted(x for x in d if x != 'dtc_de')

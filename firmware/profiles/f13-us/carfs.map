@@ -120,6 +120,7 @@ installer-carfs/efs/opt/bin/uname                              efs:opt/bin/uname
 installer-carfs/root/bin/cat                                   img:bin/cat
 installer-carfs/root/bin/cp                                    boot:bin/cp
 installer-carfs/root/bin/echo                                  boot:bin/echo
+installer-carfs/root/bin/gzip                                  img:bin/gzip
 installer-carfs/root/bin/ksh                                   boot:bin/ksh
 installer-carfs/root/bin/login                                 img:bin/login
 installer-carfs/root/bin/mkdir                                 boot:bin/mkdir

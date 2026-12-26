@@ -80,6 +80,12 @@ EOF
                 [ -f "$f" ] || continue
                 t=cicapps/${f#cicapps-defaults/}; [ -e "$t" ] || /bin/cp "$f" "$t"
             done
+            # an app's own entry point (car/platform/README.md "install.sh"), in its directory, as app.sh runs it
+            for d in $H/cicapps/apps/*; do
+                [ -f $d/install.sh ] || continue
+                cd $d; /bin/ksh ./install.sh </dev/null && echo "APPS-ENTRY ${d##*/}" || echo "APPS-ENTRY-FAILED ${d##*/}"
+            done
+            cd $H
             echo "$CIC_APPS_ID" > $H/cicapps/etc/payload.id
         fi
         # an app left out of this run that an earlier one installed: undeclare it (its settings stay)
