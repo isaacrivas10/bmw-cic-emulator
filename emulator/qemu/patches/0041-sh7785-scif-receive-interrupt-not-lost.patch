@@ -1,0 +1,57 @@
+sh_serial: the SH7785 SCIF receive interrupt follows the FIFO, so a byte that arrives while the guest clears RDF is not lost
+
+--- a/hw/char/sh_serial.c
++++ b/hw/char/sh_serial.c
+@@ -121,6 +121,29 @@
+     }
+ }
+ 
++/*
++ * SH7785 SCIF receive side: RXI is level-sensitive on SCSCR.RIE & (SCFSR.RDF
++ * | SCFSR.DR), and the flags follow the FIFO: clearing RDF while the FIFO
++ * still holds the trigger number of bytes sets it again.  A byte that arrives
++ * between the guest's last SCFRDR read and its "clear RDF" keeps the
++ * interrupt; before, it stayed in the FIFO unseen until the port's next
++ * interrupt for another reason.
++ */
++static void sh_serial_update_rxi(SHSerialState *s)
++{
++    if (s->rx_cnt > 0 && s->rx_cnt >= s->rtrg) {
++        s->flags |= SH_SERIAL_FLAG_RDF;
++    } else if (s->rx_cnt > 0 && !(s->flags & SH_SERIAL_FLAG_DR) &&
++               !timer_pending(&s->fifo_timeout_timer)) {
++        timer_mod(&s->fifo_timeout_timer,
++                  qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 15 * s->etu);
++    }
++    if (s->rxi) {
++        qemu_set_irq(s->rxi, (s->scr & (1 << 6)) &&
++                     (s->flags & (SH_SERIAL_FLAG_RDF | SH_SERIAL_FLAG_DR)));
++    }
++}
++
+ static void sh_serial_tx_done(void *opaque)
+ {
+     SHSerialState *s = opaque;
+@@ -160,7 +183,9 @@
+         } else if ((s->feat & SH_SERIAL_FEAT_SCIF) && s->txi) {
+             qemu_set_irq(s->txi, val & (1 << 7));
+         }
+-        if (!(val & (1 << 6))) {
++        if (s->feat & SH_SERIAL_FEAT_SCIF_SPLIT_FDR) {
++            sh_serial_update_rxi(s);
++        } else if (!(val & (1 << 6))) {
+             qemu_set_irq(s->rxi, 0);
+         }
+         return;
+@@ -225,9 +250,8 @@
+ 
+             if (s->feat & SH_SERIAL_FEAT_SCIF_SPLIT_FDR) {
+                 sh_serial_update_txi(s);
+-            }
+-
+-            if (!(val & (1 << 1)) || !(val & (1 << 0))) {
++                sh_serial_update_rxi(s);
++            } else if (!(val & (1 << 1)) || !(val & (1 << 0))) {
+                 if (s->rxi) {
+                     qemu_set_irq(s->rxi, 0);
+                 }

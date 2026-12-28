@@ -369,3 +369,13 @@ start from it; notes `emu/play-notes/snapshots.md`). A plain `diff -u` against t
 - Mode 0xc0102 now blends the alpha lane like the colour lanes ("over"). 0029 copied libffb's alpha (= the scaled map value), which left
   holes, shown as black boxes, wherever the map is transparent (Contacts title icon with the factory look; icons and text edges with the
   ECUPlex skin). The guest's software path, used when the host refuses a call, is unchanged.
+
+## 0041 - SH7785 SCIF: a received byte is not lost (2026-12-28)
+
+`hw/char/sh_serial.c`, SH7785 only. Plain `diff -u`; apply with `patch -p1`.
+- Symptom: a command typed on the console by the runner stopped after a few letters and went on when the guest printed something else
+  (the 30 s heartbeat). Starts from a snapshot took 20 s longer in about two of three cases, and a cold boot could hang in `ksh /etc/cic.sh`.
+- Cause (upstream code): writing 0 to SCFSR.RDF cleared the flag and RXI even when a byte had arrived after the guest's last SCFRDR read. It
+  stayed in the FIFO until the port's next interrupt.
+- RXI is now the level RIE & (RDF | DR), and the flags follow the FIFO: RDF stays set while the FIFO holds the trigger number of bytes, and a
+  smaller rest starts the DR timeout again.
