@@ -362,3 +362,10 @@ start from it; notes `emu/play-notes/snapshots.md`). A plain `diff -u` against t
   R 15..11, G 10..6, B 5..1, A 0. This is what the car's `c64avc` decoder does over PCI. Guest: `fakes/dspipc`.
 - Layer format 6 = RGBA5551, as the car's display reads 16-bit windows. The driver uses it for every 16-bit layer but layer 0 (the
   HMI's own surface, filled by libffb with alpha first).
+
+## 0040 - sm501: faded alpha-map fill keeps opaque pixels opaque (2026-12-28)
+
+`hw/display/sm501.c`, FILLMAP only. Plain `diff -u`; apply with `patch -p1`.
+- Mode 0xc0102 now blends the alpha lane like the colour lanes ("over"). 0029 copied libffb's alpha (= the scaled map value), which left
+  holes, shown as black boxes, wherever the map is transparent (Contacts title icon with the factory look; icons and text edges with the
+  ECUPlex skin). The guest's software path, used when the host refuses a call, is unchanged.

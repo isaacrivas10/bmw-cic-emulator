@@ -907,6 +907,23 @@ static int host_fill(const unsigned *pc, unsigned colour, int x1, int y1, int x2
 }
 #define CTX_HOSTFX(pc) (((pc)[4] & ~(0x2000u | 0x4000u | 0x8u)) == 0 && (pc)[11] == 0x00cc0000u)   /* only blend/planemask, rop copy */
 
+/* Rectangle fill with a plane mask and no blend (set bits = writable, as in the blend pair above): libffb ignores the mask there, so
+ * an alpha-only fill (fg 0xff000000, mask 0xff000000: ECUPlex CIC 0.9.0 does it over the whole screen on each new frame buffer)
+ * painted the finished frame black.  Done by the CPU: seen about once per buffer at full size.  Texture-flagged and non-32-bpp
+ * destinations are left to libffb.  0 = done, -1 = caller does it in software. */
+static int mask_fill(const unsigned *pc, int x1, int y1, int x2, int y2)
+{
+    const unsigned *ds = (const unsigned *)pc[22]; unsigned pm = pc[25], c = pc[5] & pm; int cx1, cy1, cx2, cy2, x, y;
+    if ((unsigned)ds < 0x1000 || ((unsigned)ds & 3) || ds[1] != DISP_SURFACE_FORMAT_ARGB8888 || (ds[7] & SURF_TEXTURE) || !ds[3]) return -1;
+    ctx_clip(pc, ds, &cx1, &cy1, &cx2, &cy2);
+    if (x1 < cx1) x1 = cx1; if (y1 < cy1) y1 = cy1; if (x2 > cx2) x2 = cx2; if (y2 > cy2) y2 = cy2;
+    for (y = y1; y <= y2; y++) {
+        unsigned *p = (unsigned *)((unsigned char *)ds[3] + (size_t)y * ds[6]);
+        for (x = x1; x <= x2; x++) p[x] = (p[x] & ~pm) | c;
+    }
+    return 0;
+}
+
 #define WRAP(kind, tab, cnt, i) \
 static int kind##_w##i(int a, int b, int c, int d, int e, int f, int g, int h, int i2, int j, int k, int l) \
 { int fx = (kind##_fix >> i) & 1, r, alpha_inv = 0; unsigned o1 = 0, o2 = 0, f1 = 0, f2 = 0; \
@@ -921,6 +938,8 @@ static int kind##_w##i(int a, int b, int c, int d, int e, int f, int g, int h, i
       CTX_HOSTFX(pc) && (pc[25] == 0xff000000u || pc[25] == 0x00ffffffu) && \
       (unsigned)b >= 0x1000 && !((unsigned)b & 3) && (unsigned)c >= 0x1000 && !((unsigned)c & 3) && b != c && \
       host_blend(pc, ss, d, e, ds, f, g, h, i2, pc[25] == 0xff000000u ? 2 : 1) == 0) return 0; \
+  if (kind##_iscore == 0 && i == 2 && (unsigned)a >= 0x1000 && !((unsigned)a & 3) && pc[0] == 0xe8 && (pc[4] & 0x2008) == 0x2000 && \
+      CTX_HOSTFX(pc) && mask_fill(pc, b, c, d, e) == 0) return 0; \
   if (fx) { f1 = fix_surf((void *)b, &o1); f2 = fix_surf((void *)c, &o2); } \
   if (fx && tex_slot(kind##_iscore, i) && (unsigned)a >= 0x1000 && !((unsigned)a & 3) && pc[0] == 0xe8 && !(pc[4] & CTX_MARK) && \
       (unsigned)b >= 0x1000 && !((unsigned)b & 3) && (unsigned)c >= 0x1000 && !((unsigned)c & 3) && b != c && \

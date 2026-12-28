@@ -1,0 +1,25 @@
+devg/SM501 host 2D: the faded alpha-map fill (mode 0xc0102) blends its alpha lane "over" like the colour lanes. libffb's own
+alpha (= the map value) left black boxes wherever the map is transparent (seen with the factory look and the ECUPlex skin).
+
+--- a/hw/display/sm501.c
++++ b/hw/display/sm501.c
+@@ -436,7 +436,8 @@
+  *   FILLMAP  solid fill with the colour FG through an alpha map (libffb, mode 0x80102): m = map byte, the map is tiled from
+  *          (mx, my) at the rectangle's top-left corner; every lane L = min(255, (FG_L*m + D_L*(255-m) + 255) >> 8), then KEEP.
+  *          Mode 0xc0102 (map scaled by the constant, faded text; one plain libffb call, no lane split):
+- *          m = ((M1 * map byte + 255) >> 8) & 255 for the colour lanes; alpha lane as in BLEND with m1 = m2 = m.
++ *          m = ((M1 * map byte + 255) >> 8) & 255 for all four lanes, alpha included ("over", as the car's chip; libffb's
++ *          alpha = m would leave holes in an opaque destination).
+  */
+ #define SM501_QLAYERS                   0x0F0000
+ 
+@@ -2027,9 +2028,6 @@
+                 for (sh = 0; sh <= 24; sh += 8) {
+                     out |= MIN(255, (((fg >> sh) & 255) * m + ((dv >> sh) & 255) * (255 - m) + 255) >> 8) << sh;
+                 }
+-                if (mode == 0xc0102) {            /* libffb's own alpha lane (same as BLEND): from M1/M2, not the pixels */
+-                    out = (out & 0x00ffffffu) | (MIN(255, (m * m + (255 - m) * m + 255) >> 8) << 24);
+-                }
+                 out = (out & ~keep) | (dv & keep);
+                 stl_le_p(dp + 4 * x, dswap ? rol32(out, 8) : out);
+             }
