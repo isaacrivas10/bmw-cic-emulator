@@ -1,27 +1,17 @@
 """Native Android Auto, the platform's app `aa`: without the phone (aa-route, aa-conf, aa-ui) and with it (aa)."""
 import os
 import re
-import shutil
 import time
 
 from .. import console
 from ..features import aa as aa_feature
-from ..screen import nonblack, pdiff, rdiff, sel_row
+from ..screen import pdiff, rdiff, sel_row
 from .harness import Test
 
-AA_FAIL = ('cicaalive not installed.', 'Error; resources released.', 'Timeout', 'CIC not responding', 'Cannot communicate',
-           'not compatible', 'services missing', 'Unexpected', 'busy with another', 'refused', 'Could not')
-AA_WAIT, AA_SETTLE, KEY_WAIT, MIN_PX, MIN_RAIL = 420, 10, 6.0, 5000, 300
 D = '/mnt/hbuser/cicapps/apps/aa'                                # the app's directory (platform: apps/<name>)
 ROUTE = D + '/naaroute'
-SHIMLOG = '/dev/shmem/cicapps-shim.log'
 
 ROUTE_RE = re.compile(r'ROUTE (\w[\w-]*) VP1 (src=\S+ cap=\S+ mode=\S+ vp=\S+ dim=\S+ std=\S+ bri=\S+ con=\S+ sat=\S+ dirty=\S+)')
-# screen mode -> (sx sy sw sh dx dy dw dh), as naad (aap_paths.h AAP_GEOM_* + Native); full with the default full_margins
-GEO = {'normal': (0, 0, 720, 360, 256, 0, 960, 480), 'centred': (0, 0, 720, 360, 160, 0, 960, 480), 'left': (0, 0, 720, 360, 0, 0, 960, 480),
-       'right': (0, 0, 720, 360, 320, 0, 960, 480), 'stretched': (0, 0, 720, 360, 0, 0, 1280, 480), 'full': (0, 0, 720, 270, 0, 0, 1280, 480),
-       'native': (0, 0, 720, 480, 377, 0, 718, 480)}
-
 
 def cpu_s(txt: str, name: str):
     """total CPU seconds (utime + stime) of the process from `pidin -p NAME times`; None if not found.
@@ -117,17 +107,18 @@ CAM_STATE = 'src=0 cap=1 mode=BOB vp=0,0,720,576'
 
 
 def _camera(t: Test, e, run):
-    """AA is on screen, waiting for a phone.  vctl does what Root and HmiMain do for the camera: VP1 input 0, capture on, displayable 28 placed
-    and shown.  AA has no picture without a phone and draws it without the capture (hdview.h), so it must leave capture and displayables
-    alone throughout.  A camera over AA's own picture: only with the phone; the same window code is tested with doom and the example."""
+    """AA is on screen.  vctl does what Root and HmiMain do for the camera: VP1 input 0, capture on, displayable 28 placed
+    and shown.  AA draws its picture without the capture (hdview.h), so it must leave capture and displayables
+    alone throughout.  The same holds with the phone's picture on screen (run_aa)."""
     c = e.ctl
 
     def ovl():
         m = re.search(r'OVL ctrl=0x[0-9a-f]+ stat=0x[0-9a-f]+ dst=(\d+),(\d+) size=(\d+),(\d+)', run('/usr/bin/vctl ovl'))
         return tuple(int(x) for x in m.groups()) if m else None
 
-    def callers() -> set:
-        return set(re.findall(r'(\w+): lmgr', run('/usr/bin/sloginfo')))
+    def callers(calls: str = '') -> set:
+        """the programs that called the layermanager (CALLS: only these functions, lmgr...)"""
+        return set(re.findall(r'(\w+): lmgr' + calls, run('/usr/bin/sloginfo')))
 
     def untouched():
         who, st, o = callers(), route_state(c) or '', ovl()
@@ -142,9 +133,11 @@ def _camera(t: Test, e, run):
     c.key('MENU')
     lost = c.wait_line('focus lost', 30, mk)
     seen = c.wait_line('camera: it took the screen from AA', 30, mk)
-    who, st = callers(), route_state(c) or ''                      # (the place is the HMI's here: it shows its own page, vctl's camera is under it)
+    # AA may close its own window (it had a picture), but show, place or size nothing.  (The place is the HMI's here: it shows its own
+    # page, vctl's camera is under it)
+    who, st = callers('(?:Show|Set|Resize)'), route_state(c) or ''
     t.C('focus lost with the camera up: naad sees why, shows and moves nothing', lost and seen and not {'naad', 'cicsup'} & who and st.startswith(CAM_STATE),
-        '%s | %s | layermanager calls by %s' % (seen, st, sorted(who)))
+        '%s | %s | shown, placed or sized by %s' % (seen, st, sorted(who)))
     mk = c.console_mark()
     run(CAM_OFF)
     asked = c.wait_line('camera: off again -> AA asks to come back (1)', 30, mk)
@@ -385,168 +378,159 @@ def run_ui(t: Test) -> int:
 
 
 # ---------------------------------------------------------------- phone tests
-def _match(ppm, ovl, geo, step=6):
-    return aa_feature.ovl_match(ppm, ovl, geo, step, weave=True)
+RAIL = (0, 0, 92, 480)                                             # the phone's own column of icons, on the driver's side (left)
+
+
+def _phone_lost(aa) -> bool:
+    try:
+        with open(aa['relay_log']) as f:
+            log = f.read()
+    except OSError:
+        return False
+    return 'phone->guest 0 B' in log or 'phone connect failed' in log
 
 
 def run_aa(t: Test) -> int:
-    """native AA with the phone: open AA from the HMI -> phone picture in the CIC window; rotate / press / pad / BACK reach the phone; MENU
-    -> HMI menu and keys go to the HMI; reopen -> AA back; kill the daemon -> HMI usable; HmiMain alive; Connect -> first frame; CPU of naad"""
+    """native AA with the phone (USB debugging on, `adb forward tcp:5277 tcp:5277`, Android Auto's head unit server started, unlocked):
+    Open -> the phone's picture in the CIC window, 1:1; knob, press, pad and BACK reach the phone; MENU -> HMI menu, the phone gets nothing
+    more; Open -> the same session's picture again; naad killed -> HMI usable; Open -> a new session; the rear-view camera covers the live
+    picture and gives it back; HmiMain alive throughout.  The capture (VP1) stays as it was: AA draws its picture itself."""
     if t.skip('aa', 'the whole aa group'):
         return t.finish()
     from ..config import cfg
-    quiet = os.environ.get('NAA_QUIET') == '1'                    # NAA_QUIET=1: the CPU/latency numbers are taken with no other QEMU running
     if not aa_feature.wait_phone(cfg.aa.phone_port):
         console.bad('PHONE-BUSY')
         return 3
-    conf = conf_file(t, ['logging = on'])
-    mode = aa_feature.value(aa_feature.lines_for(conf), 'screen', 'normal')
-    geo = GEO[mode]
-    dx, dw = geo[4], geo[6]
-    box = (dx, 0, dx + dw, 480)
-    rail = {'full': (0, 120, 128, 480), 'native': (377, 0, 457, 480)}.get(mode, (dx, 120, dx + 72 * dw // 720, 480))
-    t.result['mode'] = mode
-    with t.emu(enable_apps=True, aa_conf=conf, slots=1 if quiet else None, phone=True) as e:
+    log = []
+    with t.emu(enable_apps=True, aa_conf=conf_file(t, ['logging = on']), phone=True) as e:
         c = e.ctl
         aa = c.status()['aa']
 
-        def times():
-            return c.sh('/usr/bin/pidin -p naad times; /usr/bin/pidin -p HmiMain times', 60)
+        def run(cmd, secs=120):
+            out = c.sh(cmd, secs)
+            log.append('$ ' + cmd + '\n' + out)
+            return out
 
-        def wait_pic(name, t0, cap):
-            """poll screendumps until the AA picture (decoded phone frame through the car chain) is in the window"""
-            while time.time() - t0 < cap:
-                time.sleep(0.3)
-                p = c.shot(name + '_t')
-                if p and _match(p, aa['overlay'], geo, 16) > 0.6:
-                    tt = time.time()
-                    return tt, shutil.copy(p, p.replace(name + '_t', name))
-                try:
-                    rl = open(aa['relay_log']).read()
-                except OSError:
-                    rl = ''
-                if 'phone->guest 0 B' in rl or 'phone connect failed' in rl:
-                    console.bad('PHONE-NOT-ANSWERING: on the phone: reconnect USB, Android Auto settings -> menu -> Stop/Start head unit server; '
-                          'on the Mac: adb forward tcp:5277 tcp:5277')
-                    return None, None
-            return None, None
+        def match(p):
+            return aa_feature.picture_match(p, aa['overlay'])
 
-        def keyshot(name, ref, act, wait):
+        def wait_pic(name, cap, want=True):
+            """until the window shows the phone's picture (WANT False: no longer shows it) -> (seconds, screenshot), (None, last one)"""
+            t0, p = time.time(), None
+            while time.time() - t0 < cap and not _phone_lost(aa):
+                p = e.shot(name)
+                if (match(p) > 0.6) == want:
+                    return round(time.time() - t0, 1), p
+                time.sleep(1)
+            if _phone_lost(aa):
+                console.bad('PHONE-NOT-ANSWERING: on the phone: reconnect USB, Android Auto settings -> menu -> Stop/Start head unit server; '
+                            'on this computer: adb forward tcp:5277 tcp:5277')
+            return None, p
+
+        def changed(name, ref, act, box, least, cap=20):
+            """ACT, then until at least LEAST pixels in BOX differ from REF -> (screenshot, pixels)"""
             act()
-            time.sleep(wait)
-            p = c.shot('aa-' + name)
-            return p, (rdiff(ref, p, box) if ref and p else -1), (rdiff(ref, p, rail) if ref and p else -1)
-        pm0 = e.shot('menu')
+            end = time.time() + cap
+            while True:
+                time.sleep(1)
+                p = e.shot(name)
+                n = rdiff(ref, p, box)
+                if n >= least or time.time() > end:
+                    return p, n
+
+        def keys(mk):
+            return [l for l in c.lines('NAAD', mk, ('echo', 'kill')) if ' KEY ' in l]
+
+        def times():
+            return run('/usr/bin/pidin -p naad times; /usr/bin/pidin -p HmiMain times', 60)
+
+        def open_aa(name, cap):
+            e.to_app('aa', name)
+            ok = e.press_open('aa')
+            secs, p = wait_pic(name, cap)
+            return ok, secs, p
+
+        e.main_menu()
+        pm0 = e.settle('menu', None)
         row0 = sel_row(pm0)
-        t.C('HMI menu drawn', nonblack(pm0) > 50000 and row0 is not None, 'row %s' % row0)
-        s0 = t.result['capture_before'] = route_state(c)
-        e.to_app('aa')
-        pg = e.shot('aa-page')
-        # ---- Open -> picture in the window ----
-        t_conn = time.time()
+        s0 = route_state(c)
         mk = c.console_mark()
-        c.key('enter')
-        t_win, p0 = wait_pic('aa-first', t_conn, AA_WAIT)
-        t_ss, t_rx, t_dec = (aa_feature.log_time(aa['relay_log'], 'session start'), aa_feature.log_time(aa['vlog'], 'first frame received'),
-                             aa_feature.log_time(aa['vlog'], 'first frame decoded'))
-        lat = t.result['latency_s'] = {k: (round(v - t_conn, 2) if v else None) for k, v in
-                                       (('phone_session_start', t_ss), ('first_frame_received', t_rx), ('first_frame_decoded', t_dec), ('picture_in_window', t_win))}
-        console.say('INFO latency after Open: %s' % lat)
-        t.C('Open: daemon up (own process), session, phone picture in the CIC window', t_win is not None and c.lines('NAAD', mk, ('echo', 'kill')) and c.lines('app aa: started pid', mk, ('echo', 'kill')),
-            'match %.2f | %s' % (_match(p0, aa['overlay'], geo) if p0 else 0, ' | '.join(c.lines('NAAD', mk)[:4])))
-        if t_win is None:
+        ok, secs, p0 = open_aa('aa-first', 90)
+        t.result['first_picture_s'] = secs
+        t.C("Open: AA on screen, session, the phone's picture in the window", ok and secs is not None and c.lines('session state 3', mk),
+            'after %s s, match %.2f' % (secs, match(p0) if p0 else 0))
+        if secs is None:
             return t.finish()
-        so = t.result['capture_aa'] = route_state(c)
-        t.C('Open: route module set the AA route (videoctrl: DSP source, crop, WEAVE, capture on; firmware check passed)',
-            so and so.startswith(route_ours(mode)) and any('route set -> 0' in l for l in c.lines('NAAD', mk)),
-            'before %s | AA %s | %s' % (s0, so, ' | '.join(l for l in c.lines('NAAD', mk) if 'route' in l)[:200]))
-        time.sleep(AA_SETTLE)
-        # ---- CPU over a 30 s streaming window (guest time) ----
-        c0 = times()
+        t.C('the capture is as it was before Open', s0 and route_state(c) == s0, s0)
+        n0, c0 = aa_feature.frames_decoded(aa['overlay']), times()
         time.sleep(30)
-        c1 = times()
-        dn = (cpu_s(c1, 'naad') or 0) - (cpu_s(c0, 'naad') or 0)
-        dh = (cpu_s(c1, 'HmiMain') or 0) - (cpu_s(c0, 'HmiMain') or 0)
-        t.result['cpu_30s'] = {'naad_s': round(dn, 2), 'HmiMain_s': round(dh, 2)}
-        t.save('aa-cpu.txt', c0 + '\n----\n' + c1)
-        console.say('INFO guest CPU in 30 s of streaming: naad %.2f s, HmiMain %.2f s' % (dn, dh))
-        # ---- iDrive -> phone ----
+        n1, c1 = aa_feature.frames_decoded(aa['overlay']), times()
+        cpu = {n: round((cpu_s(c1, n) or 0) - (cpu_s(c0, n) or 0), 2) for n in ('naad', 'HmiMain')}
+        t.result['cpu_30s'], t.result['frames_30s'] = cpu, n1 - n0
+        console.say('INFO 30 s of streaming: %d pictures decoded, guest CPU %s' % (n1 - n0, cpu))
+
+        # ---- iDrive -> phone.  Counter-clockwise first: the selection starts on the last icon of the rail ----
+        mk = c.console_mark()
         pa = e.shot('aa-pre')
-        mk = c.console_mark()
-        steps = [('rotl', lambda: c.rot(-1)), ('rotr', lambda: c.rot(1)), ('press', lambda: c.key('enter')),
-                 ('padright', lambda: c.key('right')), ('paddown', lambda: c.key('down')), ('back', lambda: c.key('BACK'))]
-        prev, d = pa, {}
-        for name, act in steps:
-            p, dd, dr = keyshot(name, prev, act, KEY_WAIT)
-            d[name] = (dd, dr)
-            prev = p
-        t.result['aa_diffs'] = d
-        kl = [l for l in c.lines('NAAD', mk, ('echo', 'kill')) if ' KEY ' in l]
-        t.save('aa-keys.txt', '\n'.join(kl))
-        t.C('rotate ccw/cw reaches the phone (rail changes in the window)', d['rotl'][1] > MIN_RAIL and d['rotr'][1] > MIN_RAIL and any('rotary -1' in l for l in kl) and any('rotary +1' in l for l in kl),
-            'rail ccw %d px, cw %d px' % (d['rotl'][1], d['rotr'][1]))
-        t.C('press reaches the phone (picture changes)', d['press'][0] > MIN_PX and any('android 23 down' in l for l in kl), 'diff %d px' % d['press'][0])
-        t.C('pad and BACK delivered to the phone (libcicaa input: DPAD_RIGHT 22, DPAD_DOWN 20, BACK 4)',
-            all(any('android %d down' % k in l for l in kl) and any('android %d up' % k in l for l in kl) for k in (22, 20, 4)),
-            'pad right %d px, pad down %d px, BACK %d px (window); %s' % (d['padright'][0], d['paddown'][0], d['back'][0], ' | '.join(kl[-6:])))
-        pb = e.shot('aa-afterback')
-        mb = _match(pb, aa['overlay'], geo)
-        t.C('short BACK stays in AA (picture still shown)', mb > 0.6, 'match %.2f' % mb)
-        # ---- MENU: HMI takes screen and keys ----
+        pl, dl = changed('aa-rotl', pa, lambda: c.rot(-1), RAIL, 300)
+        pr, dr = changed('aa-rotr', pl, lambda: c.rot(1), RAIL, 300)
+        kl = keys(mk)
+        t.C('knob: the selection on the phone moves both ways', dl >= 300 and dr >= 300 and any('rotary -1' in l for l in kl) and any('rotary +1' in l for l in kl),
+            'rail: ccw %d px, cw %d px' % (dl, dr))
+        pp, dp = changed('aa-press', pr, lambda: c.key('enter'), (92, 0, 1280, 480), 20000)
+        t.C('press reaches the phone: its picture changes', dp >= 20000 and any('android 23 down' in l for l in keys(mk)), '%d px' % dp)
+        for k in ('right', 'down', 'BACK'):
+            c.key(k)
+            time.sleep(1)
+        end = time.time() + 20
+        while time.time() < end and not any('android 4 up' in l for l in keys(mk)):
+            time.sleep(1)
+        kl = keys(mk)
+        t.C('pad and BACK reach the phone, pressed and released', all(any('android %d %s' % (k, d) in l for l in kl) for k in (22, 20, 4) for d in ('down', 'up')),
+            ' | '.join(kl[-6:]))
+        t.C('short BACK stays in AA', wait_pic('aa-afterback', 20)[0] is not None and ' focus=1 ' in e.slot('aa'), e.slot('aa')[:120])
+
+        # ---- MENU: the HMI has screen and keys ----
         mk = c.console_mark()
         c.key('MENU')
-        pmn = e.settle('aa-menu', pb, quiet=4, cap=60)
-        dmn = rdiff(pm0, pmn, (0, 60, 840, 480), 0)
-        t.C('MENU: CIC main menu, AA hidden', dmn < 200 and sel_row(pmn) == row0 and any('focus lost' in l for l in c.lines('NAAD', mk)), 'diff vs menu before AA %d px, row %s' % (dmn, sel_row(pmn)))
-        sm = route_state(c)
-        t.C('MENU: route restored (capture state identical to before Open)', sm == s0 and any('route restore -> 0' in l for l in c.lines('NAAD', mk)), 'before %s | after MENU %s' % (s0, sm))
-        k0 = len([l for l in c.lines('NAAD') if ' KEY ' in l])
-        c.rot(1)
-        pr = e.settle('aa-menu-rot', pmn)
-        r1 = sel_row(pr)
-        k1 = len([l for l in c.lines('NAAD') if ' KEY ' in l])
-        t.C('at the menu: rotate moves the menu one row, the phone gets nothing', r1 == (row0 or 0) + 1 and k1 == k0, 'row %s -> %s, AA keys +%d' % (row0, r1, k1 - k0))
-        c.rot(-1)
-        time.sleep(3)
-        # ---- reopen ----
-        e.to_app('aa', 'nav2')
-        t_re = time.time()
-        c.key('enter')
-        t_rw, _ = wait_pic('aa-reopen', t_re, 60)
-        t.result['reopen_s'] = round(t_rw - t_re, 2) if t_rw else None
-        t.C('reopen: AA picture back (same daemon, same session)', t_rw is not None and len(c.lines('app aa: started pid', 0, ('echo', 'kill'))) == 1, 'picture after %s s' % t.result['reopen_s'])
-        sr = route_state(c)
-        t.C('reopen: AA route set again', sr and sr.startswith(route_ours(mode)), sr)
-        # ---- daemon killed while shown ----
-        pid = next((l.split('pid=')[1].split()[0] for l in c.lines('NAAD +', 0, ('echo', 'kill')) if 'pid=' in l), None)    # first NAAD line carrying the pid
+        lost = c.wait_line('focus lost', 30, mk)
+        pmn = e.settle('aa-menu', None, quiet=4, cap=60)
+        d = rdiff(pm0, pmn, (0, 60, 840, 480), 0)
+        t.C("MENU: the HMI's main menu as before Open, the capture too", lost and d < 200 and sel_row(pmn) == row0 and route_state(c) == s0, '%d px, row %s' % (d, sel_row(pmn)))
         mk = c.console_mark()
-        c.sh('kill -9 %s' % pid, 60)
-        time.sleep(6)
-        pkd = e.shot('aa-killed')
-        # independent of the phone picture's content: the supervisor's own report, the capture state from dev-videoctrl,
-        # and the window's video area against the page before Open (only the shim's status label differs)
-        sk = route_state(c)
-        ov = re.search(r'OVL ctrl=0x([0-9a-f]+) stat=0x([0-9a-f]+)', c.sh('/usr/bin/vctl ovl', 30))
-        ovoff = bool(ov) and not int(ov.group(1), 16) & 1 and not int(ov.group(2), 16) & 2
-        t.C('kill -9 naad: supervisor restores (capture state as before Open, video DSP stopped, picture gone), HmiMain untouched',
-            c.lines('app aa: DIED', mk, ('echo', 'kill')) and any("hook 'naaroute restore' -> 0" in l for l in c.lines('app aa:', mk, ('echo', 'kill')))
-            and sk == s0 and ovoff, 'capture %s | %s | %s' % (sk, ov.group(0) if ov else 'no overlay state', ' | '.join(c.lines('app aa:', mk, ('echo', 'kill'))[-3:])))
         c.rot(1)
-        time.sleep(4)
-        pk2 = e.settle('aa-afterkill', pkd, quiet=4, cap=60)
-        # the rows under "Open" are ours (status label + settings slots + hint): compared outside them
-        lab = rdiff(pg, pk2, (190, 128, 720, 480), 0)
-        dk = pdiff(pg, pk2) - lab
-        t.C('first key after the kill: shim leaves the AA page, HMI page as before Open', dk == 0, 'diff %d px outside the status/settings rows (rows %d px)' % (dk, lab))
-        c.key('MENU')
-        pm2 = e.settle('aa-killmenu', pk2, quiet=4, cap=60)
+        r1 = sel_row(e.settle('aa-menu-rot', pmn))
+        t.C('at the menu: the knob moves the menu, the phone gets nothing', r1 == (row0 or 0) + 1 and not keys(mk), 'row %s -> %s, keys to the phone: %d' % (row0, r1, len(keys(mk))))
+        pid = e.app_pid('aa')
+        ok, secs, _ = open_aa('aa-reopen', 60)
+        t.C('Open again: the same program and session, its picture is back', ok and secs is not None and e.app_pid('aa') == pid and not c.lines('session start', mk), 'after %s s' % secs)
+
+        # ---- naad killed while shown ----
+        mk = c.console_mark()
+        run('kill -9 %d' % pid)
+        died = c.wait_line('app aa: DIED', 60, mk)
+        gone, _ = wait_pic('aa-killed', 30, want=False)
+        t.C('naad killed: both restore hooks ran, the picture is gone, the capture as before', died and '2/2 restore hooks ok' in died and gone is not None and route_state(c) == s0,
+            '%s | gone after %s s' % (died, gone))
+        e.main_menu()
+        pm2 = e.settle('aa-killmenu', None)
         c.rot(1)
         pm3 = e.settle('aa-killrot', pm2)
-        t.C('HMI usable after the kill: MENU + rotate', sel_row(pm2) == row0 and sel_row(pm3) == (row0 or 0) + 1, 'row %s -> %s' % (sel_row(pm2), sel_row(pm3)))
-        out = t.save('aa-pidin.txt', c.sh('/usr/bin/pidin -p HmiMain; /usr/bin/pidin -p naad', 60))
-        t.C('HmiMain alive throughout (same process, no reset)', 'HmiMain' in out and c.status()['resets'] == 0, 'resets %d' % c.status()['resets'])
+        t.C('HMI usable after the kill: MENU + knob', sel_row(pm2) == row0 and sel_row(pm3) == (row0 or 0) + 1, 'row %s -> %s' % (sel_row(pm2), sel_row(pm3)))
+        ok, secs, pn = open_aa('aa-new', 120)
+        t.C('Open after the kill: a new program, a new session, the picture is back', ok and secs is not None and e.app_pid('aa') != pid, 'after %s s' % secs)
+
+        # ---- the rear-view camera over the live picture ----
+        if secs is not None:
+            run(CAM_ON)
+            hid, pc = wait_pic('aa-camera', 30, want=False)
+            t.C('camera over the live picture: the camera has the screen', hid is not None and pdiff(pn, pc) > 50000, 'after %s s, %d px' % (hid, pdiff(pn, pc)))
+            run(CAM_OFF)
+            again, _ = wait_pic('aa-cameraoff', 30)
+            t.C("camera off: the phone's picture is back by itself", again is not None, 'after %s s' % again)
+            _camera(t, e, run)
+        t.C('HmiMain alive throughout, no watchdog reset', e.alive() and c.status()['resets'] == 0, str(c.status()['reboots']))
         t.save('aa-console.txt', '\n'.join(c.lines('NAAD') + c.lines('CICSUP') + c.lines('ROUTE')))
-        t.save('aa-shim.txt', c.sh('cat ' + SHIMLOG, 120))
-        t.save('aa-cicaa.txt', c.sh('cat %s/logs/cicaa.log' % D, 120))
-        t.result['frames_total'] = aa_feature.frames_decoded(aa['overlay'])
+        t.save('aa-commands.txt', '\n'.join(log))
+        t.save('aa-cicaa.txt', run('/bin/cat %s/logs/cicaa.log' % D))
     return t.finish()

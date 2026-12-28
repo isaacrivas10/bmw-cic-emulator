@@ -24,9 +24,6 @@ from ..screen import read_ppm
 DEFAULT = os.path.join(paths.CAR_AA, 'naa.conf')
 APP_DIR = '/mnt/hbuser/cicapps/apps/aa'                         # the app's directory on the unit (platform layout)
 SCREENS = ('normal', 'centred', 'left', 'right', 'stretched', 'full', 'native')
-AA_BOX = (256, 0, 1216, 480)           # AA picture on the 1280x480 panel
-AA_RAIL = (256, 120, 352, 480)         # AA's left app rail
-AA_GEOM = (0, 0, 720, 360, 256, 0, 960, 480)     # source rectangle -> destination rectangle of the normal screen mode
 
 
 def _carvideo():
@@ -110,28 +107,26 @@ def frames_decoded(ovl: str) -> int:
         return 0
 
 
-def ovl_match(ppm: str, ovl: str, geo=AA_GEOM, step: int = 6, tol: int = 40, weave: bool = False) -> float:
-    """fraction of sampled pixels of the AA destination rectangle in a CIC screendump that equal (within tol) the newest decoded AA frame
-    put through the car's post-decode chain (non-dark pixels only; 0 unless at least 20 % of the samples are non-dark): the picture in
-    the window is the phone's picture"""
-    cv = _carvideo()
+def picture_match(ppm: str, ovl: str, step: int = 8, tol: int = 40) -> float:
+    """how much of the CIC window is the phone's picture: the fraction of the sampled pixels of a screendump that equal (within TOL) the
+    newest decoded frame, shown 1:1 from its top left corner (car/apps/aa/hdview.c).  Dark pixels prove nothing (an empty page is black
+    too) and are left out; 0 unless at least 20 % are not dark"""
     w, h, a = read_ppm(ppm)
-    f = cv.frame(ovl)
+    f = _carvideo().frame(ovl)
     if not f:
         return 0.0
-    car = cv.Car(f, geo, mode=cv.WEAVE) if weave else cv.Car(f, geo)
-    dx, dy, dw, dh = geo[4:]
+    fw, fh, st, Y, U, V = f
     n = ok = tot = 0
-    for y in range(dy, min(dy + dh, h), step):
-        for x in range(dx, min(dx + dw, w), step):
-            r, g, b = car.px(x - dx, y - dy)
-            i = (y * w + x) * 3
+    for y in range(0, min(h, fh), step):
+        for x in range(0, min(w, fw), step):
+            c, d, e = 1.164 * (Y[y * st + x] - 16), U[y // 2 * (st // 2) + x // 2] - 128, V[y // 2 * (st // 2) + x // 2] - 128
+            rgb = [min(255, max(0, v)) for v in (c + 1.596 * e, c - 0.392 * d - 0.813 * e, c + 2.017 * d)]
             tot += 1
-            if r + g + b < 90:
-                continue                                  # dark frame pixels prove nothing (an empty page is black too)
+            if sum(rgb) < 90:
+                continue
             n += 1
-            if abs(a[i] - r) <= tol and abs(a[i + 1] - g) <= tol and abs(a[i + 2] - b) <= tol:
-                ok += 1
+            i = (y * w + x) * 3
+            ok += all(abs(a[i + k] - rgb[k]) <= tol for k in range(3))
     return ok / n if n >= tot // 5 and n else 0.0
 
 
