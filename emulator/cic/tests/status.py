@@ -8,10 +8,10 @@ nothing starts by itself -> reset (the next boot): the platform is back, the exa
 camera (camera.py).  HmiMain alive throughout."""
 import os
 import re
+import time
 
 import paths
 
-from .. import console
 from ..screen import nonblack, pdiff
 from . import camera
 from .harness import Test
@@ -47,27 +47,11 @@ def run(t: Test) -> int:
         def sline(p, name):
             return next((l for l in p.splitlines() if 'name="%s"' % name in l), '')
 
-        def press(i, n0, until):
-            """focus row i of the app page (Open -> Status -> settings rows) and press it ONCE (a cycling row pressed twice changes
-            twice; the shim's log can lag the HMI, so it is read again after the screen settled, never pressed again)"""
-            e.nav('rot-3 rot-3 rot-3 ' + 'rot+1 ' * (2 + i) + 'w1 enter w4')   # small steps: a long rotation was not applied reliably
-            L = shim()[n0:]
-            if not any(l.startswith(until) for l in L):
-                c.wait_quiet(4)
-                L = shim()[n0:]
-            return L
-
-        def to_status(tag):
-            """the status app's page, confirmed by the shim's log (a row press of the list can land on a neighbour under load)"""
+        def press(i, n_settings):
+            """setting i of the status app's page, pressed once -> the shim's lines, the page drawn again"""
             n0 = len(shim())
-            for _ in range(2):
-                e.to_app('status', tag)
-                L = shim()[n0:]
-                if any(l.startswith('SHIM Open Status ') for l in L):
-                    return L
-                c.key('MENU')
-                c.wait_quiet(4)
-            return shim()[n0:]
+            e.press_setting(i, 3 + n_settings)
+            return e.wait_shim('SHIM render after press', n0)
 
         c.wait_line('apps: scan complete', 300, 0)
         p = probe()
@@ -76,7 +60,7 @@ def run(t: Test) -> int:
             'confirm, kill switch), not started' % (n_apps + 3, n_apps),
             'title="Status" state=0 ' in st and 'settings=%d cur=%s ' % (n_apps + 3, ','.join('0' * (n_apps + 3))) in st, st[-90:])
         # ---- its page before any Open ----
-        to_status('status')
+        e.to_app('status', 'status')
         k = int(re.match(r'slot (\d+)', st).group(1))
         L = shim()
         rows = ['SHIM %s: On %d' % (titles[n], i) for i, n in enumerate(others)] + [
@@ -86,7 +70,7 @@ def run(t: Test) -> int:
             'SHIM Open Status %d' % k in L and all(r in L for r in rows), ' | '.join(L[-9:]))
         # ---- per-app Off before any Open: the supervisor runs status --set, the example's kill switch ----
         n0, mk = len(L), c.console_mark()
-        L = press(ex_row, n0, 'SHIM setting %d ' % ex_row)
+        L = press(ex_row, n_apps + 3)
         c.wait_line("app status: settings 'status --set example=1'", 60, mk)
         c.wait_line('app example: declared in slot', 30, mk)
         p = probe()
@@ -99,7 +83,7 @@ def run(t: Test) -> int:
         with open(os.path.join(paths.CAR_PLATFORM, 'VERSION')) as f:
             ver = tuple(re.findall(r'^(?:platform|installer)=(\S+)', f.read(), re.M))
         mk = c.console_mark()
-        e.nav('rot-3 rot-3 rot-3 w1 enter')
+        e.press_open('status')
         up = c.wait_line('STATUS UP pid=', 60, mk)
         end = c.wait_line('STATUS SCREEN END', 60, mk)
         scr = [l[9:] for l in c.lines('STATUS |', mk)]                 # 'STATUS | ' + the line
@@ -127,12 +111,12 @@ def run(t: Test) -> int:
         c.key('MENU')
         back = c.wait_line('STATUS screen given back', 30, mk)
         n0 = len(shim())
-        to_status('status')
+        e.to_app('status', 'status')
         L = shim()[n0:]
         t.C('MENU: the screen is given back (show 256), the app keeps running; its page: "Example: Off", status from the app',
             back and 'SHIM Example: Off %d' % ex_row in L and any(l.startswith('SHIM Status: up ') for l in L), ' | '.join(L[-9:]))
         n0, mk = len(shim()), c.console_mark()
-        L = press(ex_row, n0, 'SHIM setting %d ' % ex_row)
+        L = press(ex_row, n_apps + 3)
         c.wait_line('STATUS SET example on', 30, mk)
         c.wait_line('app example: declared in slot', 30, mk)
         p = probe()
@@ -144,24 +128,19 @@ def run(t: Test) -> int:
         n0, mk = len(shim()), c.console_mark()
         got = []
         for name in others[:ex_row + 1]:  # - -> each app in turn -> example: one press each, the app confirms each
-            press(n_apps, len(shim()), 'SHIM setting %d ' % n_apps)
+            press(n_apps, n_apps + 3)
             got.append(bool(c.wait_line('STATUS SET uninstall choice: %s' % name, 30, mk)))
         chosen = all(got) and 'SHIM Uninstall app: example %d' % n_apps in shim()[n0:]
-        confirm = 'SHIM setting %d ' % (n_apps + 1)
-        for _ in range(3):      # a detent lost under load lands the confirm press on the choice row above (it cycles): choose again
-            for _ in range(n_apps + 1):
-                if next((l for l in reversed(shim()) if l.startswith('SHIM Uninstall app: ')), '') == 'SHIM Uninstall app: example %d' % n_apps:
-                    break
-                press(n_apps, len(shim()), 'SHIM setting %d ' % n_apps)
-            L = press(n_apps + 1, len(shim()), confirm)
-            if confirm + '-> 1' in L:
-                break
-            console.warn('confirm row not pressed: %s' % ' | '.join(l for l in L if l.startswith('SHIM setting')))
+        L = press(n_apps + 1, n_apps + 3)
         started = c.wait_line('STATUS uninstall example: ', 30, mk)
         removed = c.wait_line('app example: removed from slot', 90, mk)
         p = probe()
         ls = sh('/mnt/EFS_RO/bin/ls %s/apps' % B)
-        applog = sh('/bin/cat %s/log/app.log' % B)
+        for _ in range(30):                                      # the slot is free as soon as the files are gone; app.sh still syncs the disk
+            applog = sh('/bin/cat %s/log/app.log' % B)
+            if '== done: example' in applog:
+                break
+            time.sleep(1)
         t.C('uninstall from the page: "Uninstall app: example", "Remove chosen app?: Yes" -> app.sh uninstall example (its kill switch, '
             'rm apps/example), the slot is freed, the other apps untouched', chosen and 'SHIM setting %d -> 1' % (n_apps + 1) in L and started and removed
             and 'name="example"' not in p and all('name="%s"' % n in p for n in kept) and sorted(x for x in ls.split() if x not in ('.', '..')) == kept + ['status']
@@ -169,7 +148,7 @@ def run(t: Test) -> int:
         n0 = len(shim())
         c.key('MENU')
         c.wait_quiet(3)
-        to_status('status')
+        e.to_app('status', 'status')
         L = shim()[n0:]
         e.shot('status-2-after-uninstall')
         t.C('the page follows: the other apps On, "Uninstall app: -", no example row; the status app is never offered for removal',
@@ -180,7 +159,7 @@ def run(t: Test) -> int:
         # ---- the master kill switch ----
         n0, mk = len(shim()), c.console_mark()
         kill_row = len(kept) + 2
-        L = press(kill_row, n0, 'SHIM setting %d ' % kill_row)
+        L = press(kill_row, kill_row + 1)
         ex = c.wait_line('EXIT (kill switch)', 30, mk)
         c.wait_line('STATUS EXIT clean', 10, mk)
         ps = sh('/usr/bin/pidin | /mnt/EFS_RO/opt/bin/grep -c -E "cicsup|sshd|entropy-pool|apps/status"').strip().splitlines()
@@ -191,7 +170,7 @@ def run(t: Test) -> int:
         n0 = len(shim())
         c.key('MENU')
         c.wait_quiet(3)
-        to_status('status')
+        e.to_app('status', 'status')
         L = shim()[n0:]
         e.shot('status-3-killed')
         t.C('the page then: "Status: supervisor not running", the kill switch row shows ON (rows can not be changed without a supervisor)',

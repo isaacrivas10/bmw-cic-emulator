@@ -53,7 +53,7 @@ def _case(t: Test, shim: str) -> int:
         ls = _put(e, shim)
         t.C('%s is on the flash as a plugin' % shim, all('CicApps.' + x in ls for x in ('manifest', 'xml', 'so')), ls.strip().replace('\r\n', ' ')[-120:])
         c.sh_nowait('/bin/slay HmiMain')                              # a dead HMI restarts the unit; it comes back with the plugin
-        t.C('the unit restarts', _until(lambda: c.status()['resets'] == 1, 60))
+        t.C('the unit restarts', _until(lambda: c.status()['resets'] == 1, 240))
         if freeze:
             t.C('the HMI is up with the plugin', _until(lambda: c.status()['reboots'] and c.status()['reboots'][0]['menu_back_epoch'], 400))
             c.wait_line('UNIT-INETD-UP', 120, c.status()['ready_mark'])

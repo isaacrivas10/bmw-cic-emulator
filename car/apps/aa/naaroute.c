@@ -141,7 +141,7 @@ static int do_restore(int asfd, const Sig *sg)
 int main(int argc, char **argv)
 {
     const Sig *sg = 0; int asfd, pid = 0; char why[96]; int32_t cur[V_N];
-    setvbuf(stdout, 0, _IOLBF, 0);
+    { static char b[1024]; setvbuf(stdout, b, _IOLBF, sizeof b); }       /* whole lines: size 0 means unbuffered on QNX */
     if (argc < 2) { fprintf(stderr, "usage: naaroute check|set|restore|status\n"); return 2; }
     asfd = find_checked(&sg, &pid, why, sizeof why);
     if (asfd < 0) { printf("ROUTE-REFUSED %s: %s\n", argv[1], why); return 3; }

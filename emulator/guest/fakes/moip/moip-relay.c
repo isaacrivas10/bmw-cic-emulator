@@ -23,7 +23,8 @@ int main(int argc, char **argv)
 {
     struct sockaddr_in a, h; int l, s, m, one = 1, i;
     if (argc != 3) return 2;
-    signal(SIGPIPE, SIG_IGN); signal(SIGHUP, SIG_IGN); setvbuf(stdout, 0, _IOLBF, 0);
+    signal(SIGPIPE, SIG_IGN); signal(SIGHUP, SIG_IGN);
+    { static char b[1024]; setvbuf(stdout, b, _IOLBF, sizeof b); }       /* whole lines: size 0 means unbuffered on QNX */
     memset(&a, 0, sizeof a); a.sin_family = AF_INET; h = a; a.sin_port = htons(10200); a.sin_addr.s_addr = htonl(0x7f000001UL);
     h.sin_port = htons(atoi(argv[2])); h.sin_addr.s_addr = inet_addr(argv[1]);
     l = socket(AF_INET, SOCK_STREAM, 0); setsockopt(l, SOL_SOCKET, SO_REUSEADDR, (char *)&one, sizeof one);

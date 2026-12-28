@@ -265,7 +265,7 @@ int main(int argc, char **argv)
     char *dargv[8]; int dargc = 0; const char *gv;
     uint32_t next, frame_ms = 1000u / 35u;          /* Doom's own tic rate */
     (void)argc;
-    setvbuf(stderr, 0, _IOLBF, 0);
+    { static char b[1024]; setvbuf(stderr, b, _IOLBF, sizeof b); }       /* whole lines: size 0 means unbuffered on QNX */
     signal(SIGHUP, SIG_IGN); signal(SIGINT, on_stop); signal(SIGTERM, on_stop); signal(SIGPIPE, SIG_IGN);
     if (slot < 0 || slot >= CICAPPS_MAX || (fd = shm_open(CICAPPS_SHM, O_RDWR, 0)) < 0) { fprintf(stderr, "DOOM no slot: started by the supervisor only\n"); return 2; }
     P = mmap(0, sizeof *P, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0); close(fd);

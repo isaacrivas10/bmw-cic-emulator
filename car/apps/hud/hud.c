@@ -67,7 +67,7 @@ int main(void)
     static const char *const TITLE[] = { "Connecting", "BMW is not ready", "HUD: nothing to show", "On the HUD now", "BMW is guiding: hidden", "Unknown HUD: not used", "Failed: restart the CIC" };
     const char *e = getenv("CICAPP_SLOT"); CicAppsShm *P; HudScene s, last; int fd, slot = e ? atoi(e) : -1, ver, now, shown = -2, sel = 0, held = 0, noscreen = 0, tune = 0, tsel = 0;
     unsigned link_t = 0, was = 0, ask = 0, drawn = 0, kept = 0, dirty = 0, state = 0, scanned = 0, sig = 0; const int MORE = 2;               /* rows after the sources: Speed and colours, Disconnect */
-    setvbuf(stdout, 0, _IOLBF, 0);
+    { static char b[1024]; setvbuf(stdout, b, _IOLBF, sizeof b); }       /* whole lines: size 0 means unbuffered on QNX */
     signal(SIGTERM, on_term); signal(SIGHUP, SIG_IGN); signal(SIGCHLD, SIG_IGN);
     if (slot < 0 || slot >= CICAPPS_MAX || (fd = shm_open(CICAPPS_SHM, O_RDWR, 0)) < 0) { printf("HUD no slot: started by the supervisor only\n"); return 2; }
     P = mmap(0, sizeof *P, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0); close(fd);

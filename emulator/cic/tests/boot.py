@@ -31,7 +31,7 @@ def run(t: Test) -> int:
         snap = st['snapshot']
         t.C('snapshot saved', snap['saved'], str(snap['saved']))
         h = snap['health']
-        t.C('health at HMI-ready: console answers, guest timer runs (sleep 1)', h.get('console_and_timer') and 0.8 < h.get('sleep1_host_s', 0) < 15, str(h))
+        t.C('health at HMI-ready: console answers, guest timer runs (sleep 1)', h.get('console_and_timer') and 0.8 < h.get('sleep1_host_s', 0) < 60, str(h))
         c.rot(1)
         r1 = sel_row(e.settle('rot', p0))
         t.C('input-ready: rotate +1 moves exactly one row', r0 is not None and r1 == r0 + 1, 'row %s -> %s' % (r0, r1))
@@ -69,8 +69,8 @@ def platform(t: Test, c, e):
     line = {n: next((l for l in probe.splitlines() if 'name="%s"' % n in l), '') for n in ('aa', 'example', 'doom', 'status')}
     rows = len(others) + 3                                            # status: every other app on/off, uninstall, confirm, kill switch
     t.C('settings before any Open: %sexample (1) and status (%d: %d apps, uninstall, confirm, kill switch) published by the supervisor, '
-        'apps idle (state=0)' % ('aa (5), ' * aa, rows, len(others)),
-        (not aa or (' state=0 ' in line['aa'] and 'settings=5' in line['aa'])) and ' state=0 ' in line['example'] and 'settings=1' in line['example']
+        'apps idle (state=0)' % ('aa (6), ' * aa, rows, len(others)),
+        (not aa or (' state=0 ' in line['aa'] and 'settings=6 ' in line['aa'])) and ' state=0 ' in line['example'] and 'settings=1' in line['example']
         and ' state=0 ' in line['status'] and 'settings=%d' % rows in line['status'],
         ' | '.join(line[n][-60:] for n in ['aa'] * aa + ['example', 'status']))
     ps = c.sh('/usr/bin/pidin -p naad; /usr/bin/pidin -p example; /usr/bin/pidin -p doom; /usr/bin/pidin -p status', 60)

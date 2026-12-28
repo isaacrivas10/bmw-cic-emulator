@@ -53,7 +53,8 @@ int main(void)
 {
     static const unsigned char hello[] = { 0, 8, 6, 0xdb, 0, 1, 0, 2, 0, 4, 3, 4, 0, 20, 2, 0xdb, 0, 0, 2, 0, 10, 1, 12, 0, 0, 0, 6, 0xf7, 0, 0, 6, 0xfa };
     struct sockaddr_in a; int l = socket(AF_INET, SOCK_STREAM, 0), one = 1, s, n; unsigned i, k; unsigned char b[600], r[64];
-    signal(SIGPIPE, SIG_IGN); signal(SIGHUP, SIG_IGN); setvbuf(stdout, 0, _IOLBF, 0);
+    signal(SIGPIPE, SIG_IGN); signal(SIGHUP, SIG_IGN);
+    { static char b[1024]; setvbuf(stdout, b, _IOLBF, sizeof b); }       /* whole lines: size 0 means unbuffered on QNX */
     memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_port = htons(10200); a.sin_addr.s_addr = htonl(0x7f000001UL);
     setsockopt(l, SOL_SOCKET, SO_REUSEADDR, (char *)&one, sizeof one);
     if (bind(l, (struct sockaddr *)&a, sizeof a) || listen(l, 4)) { perror("MOIP"); return 1; }

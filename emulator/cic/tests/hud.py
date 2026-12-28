@@ -130,7 +130,7 @@ def run(t: Test) -> int:
             """the app's page, Open -> its screen's line"""
             e.to_app('hud', tag)
             mk = c.console_mark()
-            e.nav('rot-4 w1 enter w2')
+            e.press_open('hud')
             return c.wait_line('HUD SCREEN', 40, mk)
 
         def keys():
@@ -165,7 +165,7 @@ def run(t: Test) -> int:
         closed()
         # ---- Android Auto runs (no phone) ----
         e.to_app('aa', 'aa')
-        e.nav('rot-4 w1 enter w4')
+        e.press_open('aa')
         c.key('MENU')
         c.wait_quiet(4)
         # ---- /cicaa_nav made but still empty, as for a moment in libcicaa: naad once died of it (SIGBUS) ----
@@ -185,8 +185,9 @@ def run(t: Test) -> int:
         octal(nav((up_ms + 4000) & 0xffffffff)[:20], '/dev/shmem/nav1')
         sh('/bin/cat /dev/shmem/nav1 /dev/shmem/nav2 > /dev/shmem/cicaa_nav')
         want = json.loads(h.run(h.ACTIVE, h.turn('Boulevard Morazán', 2, 4), h.dist(350, 350000, 1), 'a', 'p')[-1])
-        pics = wait(lambda: pictures(telegrams()), 40)
-        t.C("the phone's guidance is on the display: arrow, street, distance", {'polys': want['polys'], 'text': want['text']} in pics, str(pics)[-200:])
+        want = {'polys': want['polys'], 'text': want['text']}
+        ok = wait(lambda: want in pictures(telegrams()), 40)     # not the first picture that comes: an earlier one can still be on its way
+        t.C("the phone's guidance is on the display: arrow, street, distance", ok, '' if ok else 'wanted %s, got %s' % (want, pictures(telegrams())[-2:]))
         gone = wait(lambda: display().picture() is None, 25)
         pid = link()[0]
         t.C('Android Auto silent for 5 s: taken away, the connection stays', gone and lives(pid), link()[2][-300:])
@@ -214,13 +215,10 @@ def run(t: Test) -> int:
         gaps = [b[0] - a[0] for a, b in zip(tl, tl[1:])]
         t.C('at least 24 ms between commands', gaps and min(gaps) >= 24, 'min %d ms' % min(gaps or [0]))
         # ---- another app: known to nobody, a source as soon as it runs ----
-        for _ in range(3):                                         # a detent lost under load opens the neighbour: until it runs
-            e.to_app('example', 'ex')
-            e.nav('rot-4 w1 enter w4')
-            c.key('MENU')
-            c.wait_quiet(4)
-            if ' state=1 ' in e.slot('example'):
-                break
+        e.to_app('example', 'ex')
+        e.press_open('example')
+        c.key('MENU')
+        c.wait_quiet(4)
         t.C('the example app came by itself, before the test picture, and has the display', c.wait_line('HUD SOURCES aa example test (apps changed)', 20, 0) and shows('Hello'), str(display().picture())[-90:])
         # ---- its place in the order, on the dashboard ----
         dashboard('order')

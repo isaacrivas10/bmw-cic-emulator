@@ -98,6 +98,17 @@ def opt_row(path: str):
     return None
 
 
+def frame(path: str):
+    """(left edge, row) of the orange selection frame of a list or an app page (rows 58 px apart, row 0 at y=71), whichever panel it is in;
+    None if there is none, or while it moves between two rows"""
+    w, h, a = read_ppm(path)
+    for y in range(h):
+        xs = [x for x in range(w) if _orange(a, (y * w + x) * 3)]
+        if len(xs) > 300:
+            return (xs[0], (y - 71) // 58) if 0 <= (y - 71) % 58 < 4 else None
+    return None
+
+
 def garbage(path: str) -> int:
     """pixels in colours the HMI never draws: saturated yellow (a blit-path or byte-order fault) and saturated blue (VRAM exhaustion)"""
     w, h, a = read_ppm(path)

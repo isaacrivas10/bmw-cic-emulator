@@ -361,7 +361,7 @@ int main(int argc, char **argv) {
     int mode = argc > 1 ? (!strcmp(argv[1], "--settings") ? 1 : !strcmp(argv[1], "--set") ? 2 : 0) : 0, k;
     long t_scan = 0, t_draw = 0, t_re = 0; unsigned err = 0, was = 0;
     static char last[NLINES][NCOLS + 1]; static int lastn = -1;
-    setvbuf(stdout, 0, _IOLBF, 0);
+    { static char b[1024]; setvbuf(stdout, b, _IOLBF, sizeof b); }       /* whole lines: size 0 means unbuffered on QNX */
     signal(SIGTERM, on_sig); signal(SIGHUP, SIG_IGN); signal(SIGPIPE, SIG_IGN);
     if (map()) return 2;
     scan(); sel_load();

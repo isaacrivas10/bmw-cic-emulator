@@ -205,28 +205,29 @@ static void inj_msg(unsigned fkt, unsigned fblk, const unsigned char *pay)   /* 
                            pay[0], pay[1], pay[2], pay[3], pay[4], pay[5], pay[6]);
 }
 
+static unsigned char kcnt_next(void) { g_kcnt = g_kcnt >= 0xFE ? 1 : g_kcnt + 1; return (unsigned char)g_kcnt; }   /* the car's count: 01..FE, never 00 or FF */
 static void inj_knob(int pos)
 {
     unsigned char p[7] = { 0x01, 0x1D, 0, 0, 0, 0x1E, 0x00 };
-    p[2] = (unsigned char)g_kcnt++; p[3] = (unsigned char)(pos >> 8); p[4] = (unsigned char)pos;
+    p[2] = kcnt_next(); p[3] = (unsigned char)(pos >> 8); p[4] = (unsigned char)pos;
     inj_msg(0xC10, 0x0C, p);
 }
 static void inj_push(int down)                     /* knob push */
 {
     unsigned char p[7] = { 0x01, 0x1D, 0, 0, 0, 0x1E, 0x01 };
-    p[2] = (unsigned char)g_kcnt++; p[3] = (unsigned char)(down ? 1 : 0);
+    p[2] = kcnt_next(); p[3] = (unsigned char)(down ? 1 : 0);
     inj_msg(0xC20, 0x0C, p);
 }
 static void inj_pad(int down, unsigned mask)
 {
     unsigned char p[7] = { 0x01, 0x1D, 0, 0, 0, 0x1D, 0x01 };
-    p[2] = (unsigned char)g_kcnt++; p[3] = (unsigned char)(down ? 1 : 0); p[4] = (unsigned char)mask;
+    p[2] = kcnt_next(); p[3] = (unsigned char)(down ? 1 : 0); p[4] = (unsigned char)mask;
     inj_msg(0xC20, 0x0C, p);
 }
 static void inj_hard(int down, unsigned code)
 {
     unsigned char p[7] = { 0x01, 0x1D, 0, 0, 0, 0, 0 };
-    p[2] = (unsigned char)g_kcnt++; p[3] = (unsigned char)(down ? 1 : 0); p[6] = (unsigned char)code;
+    p[2] = kcnt_next(); p[3] = (unsigned char)(down ? 1 : 0); p[6] = (unsigned char)code;
     inj_msg(0xC20, 0x0C, p);
 }
 static int hk_code(const char *n)
@@ -465,6 +466,7 @@ int main(int argc, char **argv)
     const char *file = "/etc/ch4.replay"; int c, now = 0, i_set = 0;
     dispatch_t *dpp; dispatch_context_t *ctp;
     resmgr_attr_t ra; resmgr_connect_funcs_t cf; resmgr_io_funcs_t iof;
+    { static char b[1024]; setvbuf(stderr, b, _IOLBF, sizeof b); }       /* whole lines: stderr is unbuffered otherwise */
     while ((c = getopt(argc, argv, "f:i:L:avI:S:M:")) != -1) switch (c) {
         case 'f': file = optarg; break;
         case 'i': g_interval = (unsigned)atoi(optarg); i_set = 1; break;

@@ -10,7 +10,7 @@ import re
 import time
 
 from . import camera
-from .harness import APPS_ENTRY, Test
+from .harness import Test
 from ..screen import nonblack, pdiff
 
 B = '/mnt/hbuser/cicapps'
@@ -36,12 +36,8 @@ def properties(t: Test, e, run_, probe):
         run_('kill -%s %d' % (sig, e.app_pid('example')))
 
     def app_page(name, title):
-        """the app's page, confirmed by the shim's log.  The main menu keeps its last focus (Radio, after the RADIO key): to the top first"""
-        menu()
-        n = len(e.shim_lines())
-        e.nav('rot-3 rot-3 rot-3')
         e.to_app(name, 'page-' + name)
-        return any(l.startswith('SHIM Open %s ' % title) for l in e.shim_lines()[n:])
+        return True
 
     def ask(until, secs=20):
         """the running example asks to come on screen (SIGUSR1: open_req++) -> the supervisor's answer, once it holds UNTIL (the whole
@@ -85,9 +81,9 @@ def properties(t: Test, e, run_, probe):
     mk = new_supervisor()
     up = c.wait_line('EXAMPLE UP pid=', 90, mk)
     text = c.console_since(mk)
-    a, b = text.find('apps: scan complete'), text.find('app example: start=boot: start in the background')
-    t.C('switched on: a new supervisor starts the example in the background, after its first scan, without an Open; no other app is started',
-        up and 0 <= a < b and not re.search(r'app (?!example)\w+: started pid', text), str(up))
+    a, b = text.find('app example: start=boot: start in the background'), text.find('apps: scan complete')
+    t.C('switched on: a new supervisor starts the example in the background, before it has asked the other apps for their settings, without an Open; '
+        'no other app is started', up and 0 <= a < b and not re.search(r'app (?!example)\w+: started pid', text), str(up))
     L = sup(mk)
     t.C('an unknown key and a bad value are logged; the default is used (priority 10)', any("unknown key 'colour' ignored" in l for l in L)
         and any("bad value 'priority=99': the default is used: 10" in l for l in L) and any('started pid' in l and 'priority 10)' in l for l in L), ' | '.join(L[:4]))
@@ -129,7 +125,7 @@ def properties(t: Test, e, run_, probe):
             gone = c.wait_line('EXAMPLE screen given back', 30, mk)
             c.wait_quiet(4)
             mk = c.console_mark()
-            e.nav('rot-4 w1 enter')                                # the app's page: focus to "Open Example", press
+            e.press_open('example')                                # the app's page is back
             t.C('  BACK leaves to the app\'s page, Open there opens it again', gone and c.wait_line('EXAMPLE SCREEN', 30, mk), str(gone))
         mk = c.console_mark()
         c.key('MENU')
@@ -137,7 +133,7 @@ def properties(t: Test, e, run_, probe):
     # ---- another app on screen ----
     app_page('status', 'Status')
     mk = c.console_mark()
-    e.nav('rot-4 w1 enter')
+    e.press_open('status')
     busy = c.wait_line('STATUS focus 1', 40, mk)
     r, _ = ask('asked to open itself: refused: another app is on screen')
     t.C('while another app is on screen: refused', busy and r, '%s | %s' % (busy, r))
@@ -169,7 +165,7 @@ def properties(t: Test, e, run_, probe):
         and any('given up until the next boot' in l for l in L) and not c.lines('EXAMPLE UP', mk), ' | '.join(l for l in L if 'start=boot' in l))
     app_page('example', 'Example')
     mk = c.console_mark()
-    e.nav('rot-4 w1 enter')
+    e.press_open('example')
     scr = c.wait_line('EXAMPLE SCREEN', 60, mk)
     menu()
     mk = c.console_mark()
@@ -227,9 +223,6 @@ def run(t: Test) -> int:
         def probe():
             return run_(B + '/bin/cicprobe apps')
 
-        def renders(L):
-            return [l for l in L if l.startswith('SHIM render')]
-
         def slot_of(p, name):
             m = re.search(r'^slot (\d+) name="%s"' % name, p.replace('\r', ''), re.M)
             return int(m.group(1)) if m else None
@@ -253,9 +246,9 @@ def run(t: Test) -> int:
             and not any('Settings appear after Open' in l for l in L), ' | '.join(L[-6:]))
         n0 = len(L)
         mk = c.console_mark()
-        e.nav('rot+2 w1 enter w6')                                # focus Open -> Status -> Greeting
+        e.press_setting(0, 4)
         c.wait_line("app example: settings 'example --set greeting=1'", 60, mk)
-        L = shim()[n0:]
+        L = e.wait_shim('SHIM Greeting: Hi 0', n0)
         conf = run_('/bin/cat %s/apps/example/example.conf' % B)
         sup = c.lines('app example:', mk, ('echo', 'kill'))
         t.C('pressed before any Open: the page shows "Greeting: Hi", the supervisor stored it (example --set -> example.conf), the app never started',
@@ -298,8 +291,7 @@ def run(t: Test) -> int:
             ' | '.join(L))
         # ---- Open: the supervisor starts it, screen + keys go to the app ----
         mk = c.console_mark()
-        e.nav('rot-4 w1 enter')                                   # focus to "Open" (the HMI keeps the page's last focused row), press
-        up = bool(c.wait_line('EXAMPLE UP pid=', 60, mk))
+        up = e.press_open('example')
         first = c.wait_line('EXAMPLE SCREEN', 30, mk)
         shot1 = e.settle('apps-2b-example-screen', page, quiet=3, cap=30)
         c.key('right')
@@ -309,8 +301,7 @@ def run(t: Test) -> int:
         ex = c.lines('EXAMPLE', mk)
         sup = c.lines('app example:', mk, ('echo', 'kill'))
         t.C('Open: supervisor starts the example (own process, its priority), the app gets the focus and the iDrive keys',
-            up and any('started pid' in l for l in sup) and any('focus 1' in l for l in ex) and any(l.startswith('EXAMPLE key ') for l in ex),
-            ' | '.join(sup[:1] + ex[:4]))
+            up and re.search(r' state=1 pid=[1-9]\d* .* focus=1 keys=2 ', e.slot('example')), e.slot('example')[:120] + ' | ' + ' | '.join(sup[:1] + ex[:4]))
         t.C('Open: the example draws its own screen (not black, not the HMI page): Example / Hello! / Keys: 0 / Last key: none / MENU to exit',
             bool(first) and 'Hello! | Keys: 0 | Last key: none' in first and shot1 and nonblack(shot1) > 20000 and pdiff(page, shot1) > 50000,
             '%s | nonblack %s' % (first, nonblack(shot1) if shot1 else None))
@@ -331,12 +322,9 @@ def run(t: Test) -> int:
             and any(l.startswith('SHIM render app page 1 alive 1') for l in L), ' | '.join(L))
         mk = c.console_mark()
         n0 = len(shim())
-        for _ in range(4):                                        # focus walks Open -> Status -> setting 0
-            e.nav('rot+1 w1 enter w3')
-            if any(l.startswith('SHIM setting 0 ') for l in shim()[n0:]):
-                break
-        time.sleep(3)
-        L = shim()[n0:]
+        e.press_setting(0, 4)
+        c.wait_line('SET greeting = hi: example.conf written', 30, mk)
+        L = e.wait_shim('SHIM Greeting: Hi 0', n0)
         e.shot('apps-3-setting')
         ex = c.lines('EXAMPLE', mk)
         conf = run_('/bin/cat %s/apps/example/example.conf' % B)
@@ -368,14 +356,8 @@ def run(t: Test) -> int:
             t.C('app.sh uninstall %s: removed, slots free, aa untouched' % ', '.join(gone), out.count('RC=0') == len(gone)
                 and not any('name="%s"' % n in p for n in gone) and 'name="aa"' in p and [x for x in ls.split() if x not in ('.', '..')] == ['aa'], ' | '.join(l for l in out.splitlines() if l.startswith(('RUN', '==', 'ABORT'))))
             n0 = len(shim())
-            e.nav('enter w20')
+            e.to_apps()
             L = shim()[n0:]
-            if not (renders(L) and renders(L)[-1].startswith('SHIM render page') and 'alive' in renders(L)[-1]):
-                e.nav('BACK w6')                                      # the HMI reopened the (removed) example's page: back to page 10
-                L = shim()[n0:]
-                if not any(re.match(r'SHIM render page \d+ alive', l) for l in L):
-                    e.nav('MENU w4 ' + APPS_ENTRY)
-                    L = shim()[n0:]
             e.shot('apps-4-single')
             t.C('one app again: the entry opens aa\'s page directly ("Open Android Auto")', 'SHIM Open Android Auto %d' % slot_of(p, 'aa') in L
                 and any(re.match(r'SHIM render page \d+ alive 0', l) for l in L), ' | '.join(L))

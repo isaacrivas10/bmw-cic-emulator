@@ -50,16 +50,11 @@ def check(t: Test, e, run_, name: str, leave: tuple[str, ...]):
         return False
 
     def open_app():
-        c.key('MENU')                                             # the main menu keeps its last focus: to the top first
-        c.wait_quiet(4)
-        e.nav('rot-3 rot-3 rot-3')
         e.to_app(name, 'cam-' + name)
-        for _ in range(2):                                        # a key lost under load: the press is confirmed by the app's slot
-            e.nav('rot-3 rot-3 rot-3 w1 enter')
-            if has_screen(1, 15):
-                wait(3)                                           # drawn, and the HMI's own shows of the opening page are over
-                return True
-            console.say('%s did not come on screen: %s' % (name, e.slot(name)))
+        if e.press_open(name) and has_screen(1, 15):
+            wait(3)                                               # drawn, and the HMI's own shows of the opening page are over
+            return True
+        console.say('%s did not come on screen: %s' % (name, e.slot(name)))
         return False
 
     opened = open_app()
@@ -97,7 +92,7 @@ def check(t: Test, e, run_, name: str, leave: tuple[str, ...]):
     pid = e.app_pid(name)
     run_('kill -23 %d; %s; kill -9 %d' % (pid, ON, pid))
     wait(3)
-    calls, slot = slog(), e.slot(name)
+    calls, slot = slog(), e.slot(name)                            # (an app that starts at boot may run again by now, in the background)
     t.C('%s killed with the camera on: the supervisor does not cover the camera' % name,
-        opened and ' state=3 ' in slot and quiet(calls) and calls[-1:] == [('vctl', CAMERA)], '%s | %s' % (slot[:60], calls))
+        opened and ' pid=%d ' % pid not in slot and ' focus=0 ' in slot and ' screen_owned=0 ' in slot and quiet(calls) and calls[-1:] == [('vctl', CAMERA)], '%s | %s' % (slot[:60], calls))
     run_(OFF)

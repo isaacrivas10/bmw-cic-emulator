@@ -43,22 +43,13 @@ def run(t: Test) -> int:
             time.sleep(1)
             e.shot(name)
 
-        def open_app(name, up):
-            """until it is on screen: a detent lost under load opens the neighbour"""
-            for _ in range(4):
-                e.to_app(name, 'p-' + name)
-                mk = c.console_mark()
-                e.nav('rot-4 w1 enter')
-                if c.wait_line(up, 40, mk):
-                    return True
-                c.key('MENU')
-                c.wait_quiet(4)
-            return False
+        def open_app(name):
+            e.to_app(name, 'p-' + name)
+            return e.press_open(name)
 
-        sh('/usr/bin/touch %s/apps/example/DISABLE' % B)             # opened by a lost detent it would take the head-up display first
         c.sh_nowait('/mnt/EFS_RO/opt/bin/chmod 755 /dev/shmem/fake-moip; /dev/shmem/fake-moip > /dev/shmem/moip.log 2>&1 &')
         mk0 = c.console_mark()
-        t.C('Car opens on its live page', open_app('car', 'CAR focus 1') and c.wait_line('CAR PAGE tab 0 sel 0', 60, mk0))
+        t.C('Car opens on its live page', open_app('car') and c.wait_line('CAR PAGE tab 0 sel 0', 60, mk0))
         t.C('units: none from the menu here, so hp and Nm and the rest as measured', c.wait_line('CAR UNITS at the start: temperature 0 distance 0 pressure 0 power 2 torque 1', 20, 0))
         t.C('reads the engine, in lists', c.wait_line('CAR LIVE state 5', 60, mk0) and c.wait_line('in lists', 20, mk0))
         time.sleep(6)
@@ -88,13 +79,13 @@ def run(t: Test) -> int:
         time.sleep(6)
         t.C('goes on recording off the screen', ' focus=0 ' in e.slot('car') and 'status="recording"' in e.slot('car'), e.slot('car')[-90:])
         # ---- the hud app finds it by itself ----
-        t.C('the hud app shows it, without a change to that app', open_app('hud', 'HUD focus 1') and c.wait_line('HUD SHOWS car', 40, 0))
+        t.C('the hud app shows it, without a change to that app', open_app('hud') and c.wait_line('HUD SHOWS car', 40, 0))
         time.sleep(6)
         shot('car-on-hud')
         c.key('MENU')
         c.wait_quiet(4)
         mk = c.console_mark()
-        t.C('back on its page; stop recording', open_app('car', 'CAR focus 1') and press('enter', 'CAR REC stopped'))
+        t.C('back on its page; stop recording', open_app('car') and press('enter', 'CAR REC stopped'))
         csv = sh('/bin/cat %s/apps/car/rec-01.csv' % B).splitlines()
         rows = [l for l in csv if re.match(r'^[\d.]+(,-?[\d.]*)+$', l)]
         t.C('the recording: a head and a row per round', any(l.startswith('seconds,Boost [bar],Oil [degC]') for l in csv) and len(rows) > 30 and len({len(l.split(',')) for l in rows}) == 1, '%d rows, last %s' % (len(rows), rows[-1:]))
@@ -120,7 +111,7 @@ def run(t: Test) -> int:
         req = re.findall(r'^MOIP REQ (\w\w) (\w\w)(?: (\w\w) (\w\w))?', sh('/bin/cat /dev/shmem/moip.log'), re.M)
         t.C("nothing but read requests and the engine's lists", req and all(s in READS or (s == '2C' and u == '12' and f == 'F3') for u, s, _, f in req), '%d requests, services %s' % (len(req), sorted({r[1] for r in req})))
         camera.check(t, e, sh, 'car', ('MENU',))
-        t.C('opened again; the ticks were kept', open_app('car', 'CAR focus 1') and re.search(r'hud=3', c.lines('CAR UP', 0)[-1]))
+        t.C('opened again; the ticks were kept', open_app('car') and re.search(r'hud=3', c.lines('CAR UP', 0)[-1]))
         t.C('Max rpm was kept', 'maxrpm 6800' in sh('/bin/cat %s/apps/car/car.conf' % B))
         sh('/usr/bin/touch %s/apps/car/DISABLE' % B)
         t.C('switched off while it reads: stopped', any(' state=4 ' in e.slot('car') or time.sleep(2) for _ in range(10)), e.slot('car')[:90])

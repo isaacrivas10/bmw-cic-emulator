@@ -12,9 +12,6 @@ from ..features import apps as apps_feature
 from ..qemu import free_ports, wait_for_slot
 
 
-APPS_ENTRY = 'enter w20 left w8 rot+2 w2 s:list enter w12'      # CD/Multimedia -> the platform's entry "Apps"
-
-
 class Emu:
     """one `cic run --headless` process; use as a context manager.  The run is up (HMI ready) inside the `with` block."""
     def __init__(self, test: 'Test', label: str, name: str, enable_apps: bool = False, ephemeral: bool = True, fresh: bool = False,
@@ -145,47 +142,146 @@ class Emu:
     def shim_lines(self) -> list[str]:
         return [l.strip() for l in self.ctl.sh('/bin/cat /dev/shmem/cicapps-shim.log', 120).replace('\r', '\n').splitlines() if l.startswith('SHIM ')]
 
+    # -- the knob: turned one detent at a time, and the selection frame is read from the picture after each.  Nothing is pressed before the
+    #    frame is where it should be; a test that cannot get there stops with an error, it never goes on from a wrong row --
+    VISIBLE = 7                                                   # rows of a list or page on the screen
+
+    def _frame(self, read, secs: float = 30):
+        """the selection as READ sees it, once two pictures in a row agree; None when there is none within SECS"""
+        end, last = time.time() + secs, None
+        while time.time() < end:
+            now = read(self.shot('frame'))
+            if now is not None and now == last:
+                return now
+            last = now
+            time.sleep(0.3)
+        return None
+
+    def _strip(self) -> bytes:
+        """the picture of the last visible row: it changes when a longer page scrolls under the frame"""
+        w, _, a = screen.read_ppm(self.shot('frame'))
+        y = 71 + 58 * (self.VISIBLE - 1)
+        return b''.join(a[(j * w + 480) * 3:(j * w + 1150) * 3] for j in range(y + 6, y + 44))
+
+    def _turn(self, d: int, read, secs: float = 8):
+        """one detent -> the new selection, or None when nothing moved (the end of the list, or a lost detent)"""
+        old, strip = self._frame(read), self._strip()
+        self.ctl.rot(d)
+        end = time.time() + secs
+        while time.time() < end:
+            time.sleep(0.3)
+            if read(self.shot('frame')) not in (None, old) or self._strip() != strip:
+                return self._frame(read)
+        return None
+
+    def to_row(self, n: int, rows: int = VISIBLE, read=None):
+        """select row N (0 = the first) of the list or page shown, which has ROWS rows"""
+        read = read or screen.frame
+        at = self._frame(read)
+        if at is None:
+            raise RuntimeError('no selection frame on the screen (%s)' % self.out)
+        pos = at[1]
+        if rows > self.VISIBLE:                                   # it scrolls: the frame alone does not tell the row; count from the top
+            while self._turn(-1, read) is not None or (self._frame(read) or at)[1] != 0:
+                pass
+            pos = 0
+        for _ in range(2 * rows + 4):
+            if pos == n:
+                break
+            d = 1 if n > pos else -1
+            now = self._turn(d, read)
+            if now is not None:
+                pos = pos + d if rows > self.VISIBLE else now[1]
+        now = self._frame(read)
+        if pos != n or not now or rows <= self.VISIBLE and now[1] != n:
+            raise RuntimeError('row %d not reached: frame at %s, counted %s (%s)' % (n, now, pos, self.out))
+
+    def wait_shim(self, start: str, n0: int, secs: float = 60) -> list[str]:
+        """the shim's log lines from the N0th on, once one begins with START (or SECS are over)"""
+        end = time.time() + secs
+        while True:
+            new = self.shim_lines()[n0:]
+            if any(l.startswith(start) for l in new) or time.time() > end:
+                return new
+            time.sleep(1)
+
+    def press_setting(self, i: int, rows: int) -> list[str]:
+        """press setting I of the app page shown (rows: Open, Status, the settings, the hint; ROWS in all), once -> the shim's new lines"""
+        self.to_row(2 + i, rows)
+        n0 = len(self.shim_lines())
+        self.ctl.key('enter')
+        new = self.wait_shim('SHIM setting ', n0)
+        if not any(l.startswith('SHIM setting %d ' % i) for l in new):
+            raise RuntimeError('setting %d was not pressed: %s (%s)' % (i, new, self.out))
+        return new
+
+    def main_menu(self):
+        """the HMI's main menu with its first row (CD/Multimedia) selected"""
+        def read(p):
+            r = screen.sel_row(p)
+            return None if r is None else (0, r)
+        self.ctl.key('MENU')
+        self.ctl.wait_quiet(3)
+        self.to_row(0, read=read)
+
+    def to_apps(self) -> str:
+        """from anywhere to the platform's entry "Apps": the list, or with one app its page -> the shim line of what is shown"""
+        self.main_menu()
+        n0 = len(self.shim_lines())
+        self.ctl.key('enter')
+        self.ctl.wait_quiet(4)
+        rend = [l for l in self.shim_lines()[n0:] if l.startswith('SHIM render')]    # the HMI may reopen the plugin's last page by itself
+        if not rend:                                              # on CD/Multimedia: Left, "Apps" is two below the selected entry
+            self.ctl.key('left')
+            self.ctl.wait_quiet(3)
+            at = self._frame(screen.frame)
+            if at is None or at[0] > 400:
+                raise RuntimeError('the list of CD/Multimedia is not selected: %s (%s)' % (at, self.out))
+            self.to_row(at[1] + 2)
+            self.ctl.key('enter')
+        elif rend[-1].startswith('SHIM render app page'):         # an app's page: back to the list
+            n0 = len(self.shim_lines())
+            self.ctl.key('BACK')
+        new = [l for l in self.wait_shim('SHIM render page', n0) if l.startswith('SHIM render page')]
+        if not new:
+            raise RuntimeError('the Apps entry did not open (%s)' % self.out)
+        self.ctl.wait_quiet(3)
+        return new[-1]
+
     def to_app(self, name: str, tag: str = 'nav'):
-        """from the HMI main menu to the app's page: CD/Multimedia (the HMI may reopen the plugin's last page by itself), the entry
-        "Apps"; with one app that is its page, with several a list whose row (slot order) is chosen"""
+        """from anywhere to the app's page, with "Open" selected"""
         slots = self.app_slots()
         if not any(n == name for _, n, _ in slots):              # restored from a snapshot taken before the supervisor declared it
             self.ctl.wait_line('app %s: declared in slot' % name, 120, 0)
             slots = self.app_slots()
-        rows = [n for _, n, _ in slots]
         slot, title = next((k, t) for k, n, t in slots if n == name)
-        # start from the main menu, confirmed: under load an earlier MENU may not have taken effect yet, and the Enter below would then
-        # press the focused row of an app page (a setting) instead of opening CD/Multimedia
-        self.ctl.key('MENU')
-        self.ctl.wait_quiet(4)
-        n0 = len(self.shim_lines())
-        ref = self.shot('%s-main' % tag)
+        self.to_apps()
+        if len(slots) > 1:
+            self.to_row([n for _, n, _ in slots].index(name), len(slots))
+            n0 = len(self.shim_lines())
+            self.ctl.key('enter')
+            want = 'SHIM Open %s %d' % (title, slot)
+            if want not in self.wait_shim(want, n0):
+                raise RuntimeError('to_app %s: its page did not open (%s)' % (name, self.out))
+            self.ctl.wait_quiet(3)
+        self.to_row(0)
+        self.shot('%s-%s' % (tag, name))
+
+    def press_open(self, name: str, secs: float = 90) -> bool:
+        """press "Open" on the app's page shown -> True once the app has the focus.  The screen is watched first: a command typed into the
+        console while the app prints its first lines would be mixed into them, letter by letter"""
+        self.to_row(0)
+        page = self.shot('page')
         self.ctl.key('enter')
-        self.settle('%s-cd' % tag, ref, 4, 20)
-        new = self.shim_lines()[n0:]
-        rend = [l for l in new if l.startswith('SHIM render')]
-        if not rend:
-            self.nav(APPS_ENTRY.split(' ', 2)[2], tag)            # on CD/Multimedia: Left, the entry, Enter
-            if len(rows) == 1:
-                return
-        elif len(rows) == 1 or ('SHIM Open %s %d' % (title, slot) in new and rend[-1].startswith('SHIM render app page')):
-            return                                                # the reopened page is this app's
-        elif not rend[-1].startswith('SHIM render page'):
-            self.nav('BACK w6', tag)                               # another app's page: back to the list
-        r = rows.index(name)
-        for attempt in range(2):                                  # a key lost under load: the row press is confirmed by the shim's log
-            n1 = len(self.shim_lines())
-            self.nav(('rot-4 w1 rot+%d w1 ' % r if r else 'rot-4 w1 ') + 'enter w8 s:%s' % name, tag)
-            new = self.shim_lines()[n1:]
-            if not any(l.startswith('SHIM render app page') for l in new):
-                self.ctl.wait_quiet(4)                            # a slow HMI: let the screen settle, then read the log again
-                new = self.shim_lines()[n1:]
-            if any(l.startswith('SHIM render app page') for l in new):
-                return
-            console.warn('to_app %s: no app page after the row press (attempt %d): %s' % (name, attempt + 1, ' | '.join(new[-4:])))
-            rend = [l for l in new if l.startswith('SHIM render')]
-            if new and not (rend and re.match(r'SHIM render page \d+ apps', rend[-1])):
-                return                                            # not on the list (e.g. a setting was pressed): never press again
+        end = time.time() + secs
+        while time.time() < end - secs / 2 and screen.pdiff(page, self.shot('opening')) < 20000:
+            time.sleep(0.5)
+        time.sleep(4)
+        while time.time() < end:
+            if ' focus=1 ' in self.slot(name):
+                return True
+            time.sleep(1)
+        return False
 
     def alive(self, process: str = 'HmiMain') -> bool:
         return process in self.ctl.sh('/usr/bin/pidin', 150)

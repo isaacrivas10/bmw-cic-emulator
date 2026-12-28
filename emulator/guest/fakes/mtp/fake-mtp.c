@@ -56,6 +56,9 @@ static pthread_cond_t g_qcv = PTHREAD_COND_INITIALIZER;
 static pkt_t *g_qh, *g_qt;
 static const char *g_injfile;
 static unsigned g_cnt = 0x40, g_c06;
+/* number of a controller message, as the car counts: 01..FE, then 01 again (private/captures/dir-seq.log: FD FE 01 02).  HmiMain ignores a
+ * message with FF: every 254th knob step or key was lost */
+static unsigned char cnt_next(void) { unsigned c = g_cnt; g_cnt = c >= 0xFE ? 1 : c + 1; return (unsigned char)c; }
 static unsigned g_hb_ms = 2000;
 static int g_verbose, g_port, g_all_fb, g_regsent;
 static struct timespec g_t0;
@@ -803,7 +806,7 @@ static void *thr_in(void *arg)
             /* Notification.Set (payload '01 01 00 <fkt16>'): server answers with the current STATUS of that function (neutral values from
              * captures: C10 current position, C20 released, C30 ack, E5:0F C06 counter) */
             unsigned f = (d[15] << 8) | d[16]; unsigned char p[7];
-            p[0] = 1; p[1] = 0x1D; p[2] = g_cnt++ & 255;
+            p[0] = 1; p[1] = 0x1D; p[2] = cnt_next();
             if (d[7] == 1 && f == 0xC10) { p[3] = g_pos >> 8; p[4] = g_pos & 255; p[5] = 0x1E; p[6] = 0; send_most(0xE5, 1, f, p, 7); }
             else if (d[7] == 1 && f == 0xC20) { p[3] = 0; p[4] = 0; p[5] = 0x1E; p[6] = 1; send_most(0xE5, 1, f, p, 7); }
             else if (d[7] == 1 && f == 0xC30) { p[3] = 0; send_most(0xE5, 1, f, p, 4); }
@@ -891,28 +894,28 @@ static void inj_cmd(char *l)
     if (!strcmp(w, "wait")) { char *t = strtok(NULL, " \t\r\n"); if (t) usleep(atol(t) * 1000); return; }
     if (!strcmp(w, "rot")) {
         char *t = strtok(NULL, " \t\r\n"); long n = t ? atol(t) : 1, st = n < 0 ? -1 : 1, i;
-        for (i = 0; i != n; i += st) { g_pos = (g_pos + st) & 0xFFFF; unsigned char p[7] = { 1, 0x1D, g_cnt++ & 255, g_pos >> 8, g_pos & 255, 0x1E, 0 }; send_most(0xE5, 1, 0xC10, p, 7); usleep(120000); }
+        for (i = 0; i != n; i += st) { g_pos = (g_pos + st) & 0xFFFF; unsigned char p[7] = { 1, 0x1D, cnt_next(), g_pos >> 8, g_pos & 255, 0x1E, 0 }; send_most(0xE5, 1, 0xC10, p, 7); usleep(120000); }
         return;
     }
     if (!strcmp(w, "press") || !strcmp(w, "release") || !strcmp(w, "click")) {
         int dn = strcmp(w, "release"), up = strcmp(w, "press");
-        if (dn) { unsigned char p[7] = { 1, 0x1D, g_cnt++ & 255, 1, 0, 0x1E, 1 }; send_most(0xE5, 1, 0xC20, p, 7); }
+        if (dn) { unsigned char p[7] = { 1, 0x1D, cnt_next(), 1, 0, 0x1E, 1 }; send_most(0xE5, 1, 0xC20, p, 7); }
         if (dn && up) usleep(150000);
-        if (up) { unsigned char p[7] = { 1, 0x1D, g_cnt++ & 255, 0, 0, 0x1E, 1 }; send_most(0xE5, 1, 0xC20, p, 7); }
+        if (up) { unsigned char p[7] = { 1, 0x1D, cnt_next(), 0, 0, 0x1E, 1 }; send_most(0xE5, 1, 0xC20, p, 7); }
         return;
     }
     if (!strcmp(w, "pad") || !strcmp(w, "pad0")) {
         char *t = strtok(NULL, " \t\r\n"); unsigned m = 0;
         if (!strcmp(w, "pad") && t) m = !strcmp(t, "up") ? 1 : !strcmp(t, "right") ? 2 : !strcmp(t, "down") ? 4 : !strcmp(t, "left") ? 8 : 0;
-        { unsigned char p[7] = { 1, 0x1D, g_cnt++ & 255, 1, m, 0x1D, 1 }; send_most(0xE5, 1, 0xC20, p, 7); }
+        { unsigned char p[7] = { 1, 0x1D, cnt_next(), 1, m, 0x1D, 1 }; send_most(0xE5, 1, 0xC20, p, 7); }
         usleep(150000);
-        { unsigned char p[7] = { 1, 0x1D, g_cnt++ & 255, 0, 0, 0x1D, 1 }; send_most(0xE5, 1, 0xC20, p, 7); }
+        { unsigned char p[7] = { 1, 0x1D, cnt_next(), 0, 0, 0x1D, 1 }; send_most(0xE5, 1, 0xC20, p, 7); }
         return;
     }
     if (!strcmp(w, "key")) {
         char *t = strtok(NULL, " \t\r\n"); unsigned k = t ? strtoul(t, NULL, 0) : 0;
-        unsigned char p[7] = { 1, 0x1D, g_cnt++ & 255, 1, 0, 0, k }; send_most(0xE5, 1, 0xC20, p, 7); usleep(150000);
-        p[2] = g_cnt++ & 255; p[3] = 0; send_most(0xE5, 1, 0xC20, p, 7); return;
+        unsigned char p[7] = { 1, 0x1D, cnt_next(), 1, 0, 0, k }; send_most(0xE5, 1, 0xC20, p, 7); usleep(150000);
+        p[2] = cnt_next(); p[3] = 0; send_most(0xE5, 1, 0xC20, p, 7); return;
     }
     if (!strcmp(w, "hudguide")) { char *t = strtok(NULL, " \t\r\n"); if (g_hud) hud_w(2852, t && *t == '1'); return; }
     if (!strcmp(w, "hex")) {
@@ -944,7 +947,7 @@ static void *thr_inj(void *arg)
         }
         usleep(INJ_POLL_MS * 1000);
         if (g_nmrp) mrp_due();
-        if (g_c06 && now_ms() - last06 >= 2000) { unsigned char p[4] = { 1, 0x0A, 0, 1 }; p[2] = g_cnt++ & 255; send_most(0xE5, 0x0F, 0xC06, p, 4); last06 = now_ms(); }
+        if (g_c06 && now_ms() - last06 >= 2000) { unsigned char p[4] = { 1, 0x0A, 0, 1 }; p[2] = cnt_next(); send_most(0xE5, 0x0F, 0xC06, p, 4); last06 = now_ms(); }
     }
     return NULL;
 }
@@ -967,6 +970,7 @@ int main(int argc, char **argv)
 {
     const char *qf = NULL, *lf = NULL, *rf[4] = { 0 }; int c, nrf = 0; char nin[32], nout[32];
     dispatch_context_t *cin, *cout; pthread_t t1, t2; sigset_t ss; int sig;
+    { static char b[1024]; setvbuf(stderr, b, _IOLBF, sizeof b); }       /* whole lines: stderr is unbuffered otherwise */
     g_log = stdout; clock_gettime(CLOCK_MONOTONIC, &g_t0);
     while ((c = getopt(argc, argv, "n:q:H:l:vAi:R:S:W:X:N:")) != -1) {
         switch (c) {

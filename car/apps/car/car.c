@@ -235,7 +235,7 @@ static void press(BdApp *app)
 int main(void)
 {
     const char *e = getenv("CICAPP_SLOT"); CicAppsShm *M; BdApp *app = 0; BdConfig cfg; HudFeed *f; int fd, slot = e ? atoi(e) : -1, noscreen = 0, n; unsigned was = 0, kept = 0, looked = 0, drawn = 0; int tab_sel[TABS] = { 0 };
-    setvbuf(stdout, 0, _IOLBF, 0);
+    { static char b[1024]; setvbuf(stdout, b, _IOLBF, sizeof b); }       /* whole lines: size 0 means unbuffered on QNX */
     signal(SIGTERM, on_term); signal(SIGHUP, SIG_IGN); signal(SIGPIPE, SIG_IGN);
     if (slot < 0 || slot >= CICAPPS_MAX || (fd = shm_open(CICAPPS_SHM, O_RDWR, 0)) < 0) { printf("CAR no slot: started by the supervisor only\n"); return 2; }
     M = mmap(0, sizeof *M, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0); close(fd);

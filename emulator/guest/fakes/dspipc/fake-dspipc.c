@@ -484,7 +484,7 @@ int main(int argc, char **argv)
 {
     dispatch_t *dpp; resmgr_attr_t ra; dispatch_context_t *ctp; void *m; pthread_t th;
     verbose = argc > 1 && !strcmp(argv[1], "-v");
-    setvbuf(stdout, 0, _IOLBF, 0);
+    { static char b[1024]; setvbuf(stdout, b, _IOLBF, sizeof b); }       /* whole lines: size 0 means unbuffered on QNX */
     m = mmap_device_memory(0, HP_SIZE, PROT_READ | PROT_WRITE | PROT_NOCACHE, 0, HP_PHYS);
     if (m != MAP_FAILED && *(volatile uint32_t *)m == 0x50495048) hp = m; else say("no video cic-hostpipe: nothing will decode");
     m = mmap_device_memory(0, 0x1000, PROT_READ | PROT_WRITE | PROT_NOCACHE, 0, QL_PHYS);

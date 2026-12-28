@@ -107,7 +107,7 @@ int main(int argc, char **argv)
     const char *e = getenv("CICAPP_SLOT"); CicAppsShm *P; AppSettings *st; AppSet *g; int fd, slot = e ? atoi(e) : -1, v; HudFeed *hud; HudScene hs;
     unsigned keys = 0, was = 0, err = 0, lastc = 0, lastd = 0, have = 0, dirty = 0; long t_re = 0; char t[CICAPPS_STATUS];
     int mode = argc > 1 ? (!strcmp(argv[1], "--settings") ? 1 : !strcmp(argv[1], "--set") ? 2 : 0) : 0;
-    setvbuf(stdout, 0, _IOLBF, 0);
+    { static char b[1024]; setvbuf(stdout, b, _IOLBF, sizeof b); }       /* whole lines: size 0 means unbuffered on QNX */
     signal(SIGTERM, on_sig); signal(SIGHUP, SIG_IGN);
     if (slot < 0 || slot >= CICAPPS_MAX || (fd = shm_open(CICAPPS_SHM, O_RDWR, 0)) < 0) { printf("EXAMPLE no slot / shared memory: started by the supervisor only\n"); return 2; }
     P = mmap(0, sizeof *P, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0); close(fd);

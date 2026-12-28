@@ -828,7 +828,7 @@ int main(int argc, char **argv)
     int f, loaded, fresh = 1, slot; long t_restart = 0, t_re = 0, t_shown = 0, backoff = 3000; unsigned last_sess = ~0u, was = 0; pthread_t vt; pthread_attr_t at; short at_geo[4];
     const char *e = getenv("CICAPP_SLOT");
     t0 = ms();
-    setvbuf(stdout, 0, _IOLBF, 0);
+    { static char b[1024]; setvbuf(stdout, b, _IOLBF, sizeof b); }       /* whole lines: size 0 means unbuffered on QNX */
     if (argc > 1 && !strcmp(argv[1], "--restore")) return restore();
     if (argc > 1 && !strcmp(argv[1], "--settings")) return settings_mode(0, 0);
     if (argc > 1 && !strcmp(argv[1], "--set")) return settings_mode(1, argc > 2 ? argv[2] : 0);
