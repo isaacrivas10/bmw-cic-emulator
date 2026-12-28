@@ -37,13 +37,13 @@ fi
 [ "$(sha256 "$TARBALL")" = "$SHA256" ] || { echo "ABORT: $TARBALL does not match the pinned sha256 $SHA256 (delete it to download again)" >&2; exit 1; }
 
 # ---- 2. source tree = pristine release + patches ----
-PATCHES=$(ls "$QEMU_PATCHES"/[0-9][0-9][0-9][0-9]-*.patch)
-STAMP=$( { echo "$VERSION $SHA256"; for p in $PATCHES; do sha256 "$p"; done; } | shasum -a 256 | cut -d' ' -f1)
+set -- "$QEMU_PATCHES"/[0-9][0-9][0-9][0-9]-*.patch   # not a string list: the path may contain spaces
+STAMP=$( { echo "$VERSION $SHA256"; for p; do sha256 "$p"; done; } | shasum -a 256 | cut -d' ' -f1)
 if [ "$(cat "$QEMU_SRC/.cic-patched" 2>/dev/null || true)" != "$STAMP" ]; then
     echo "extracting qemu-$VERSION to $QEMU_SRC and applying patches"
     rm -rf "$QEMU_SRC"; mkdir -p "$QEMU_SRC"
     tar -xJf "$TARBALL" -C "$QEMU_SRC" --strip-components=1
-    for p in $PATCHES; do
+    for p; do
         echo "  $(basename "$p")"
         (cd "$QEMU_SRC" && patch -p1 -N -F0 -s --no-backup-if-mismatch < "$p") || { echo "ABORT: $(basename "$p") does not apply to pristine qemu-$VERSION plus the earlier patches" >&2; exit 1; }
     done
