@@ -11,6 +11,7 @@ emulator/
   guest/           code that runs inside the emulated CIC: boot/ (cic.sh, the one boot script), drivers/, fakes/, startup/, tools/, unit/
   image/           mkifs.py (a clean-room QNX 6.3 image builder), mk-cic-spec.py, mkimg-*.sh, base/ specs
   aahost/          Mac side of native AA: phone relay, video sink, car video model
+  combox.py        the Combox's own software in the emulator (research, `docs/research/COMBOX-EMULATION.md`)
   paths.py/.sh     every location, from one root; cic.toml developer tuning; build.sh
 car/
   installer/       stage.py (the Mac side of `cic car`), payload/ (install, uninstall, verify on the unit), rehearse.py, build-sshd.sh
