@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Get the platform plugin out of a CIC whose HMI dies or restarts because of it.  Runs on the Mac, over telnet (CLAUDE.md P2, G2b rollback c).
+"""Get the platform plugin out of a CIC whose HMI dies or restarts because of it.  Runs on your computer, over telnet (CLAUDE.md P2, G2b rollback c).
 
   rescue.py --check [--restarts N]   READ-ONLY: waits for telnet, logs in, reports whether the plugin directory is there and the unit's running
                                      time, then stays logged in and says when the unit goes away; N restarts later it ends (default 0:

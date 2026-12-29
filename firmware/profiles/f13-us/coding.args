@@ -1,5 +1,6 @@
 # SYNTHETIC best-evidence US coding for this car (see docs/research/emulator/m4-notes/coding-experiments.md for the evidence table)
-# baseline (in generator): BAUREIHE=F13 (System_Adjustment[7]=0x0d), PRODUKTLINIE=l6_w
+# baseline (in generator): BAUREIHE=F13 (System_Adjustment[7]=0x0d)
+--set PRODUKTLINIE=pl6
 --set COUNTRY=us
 --set NAVI_VARIANTE=us
 --set LANGUAGE_1=english_us

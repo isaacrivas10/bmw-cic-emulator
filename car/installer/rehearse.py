@@ -151,7 +151,7 @@ class Rehearsal:
             s.P('ssh attempt %d timed out: %s' % (n, r.stderr.strip()[-120:])); time.sleep(10)
         return r.returncode, r.stdout + r.stderr
     def car(s, name, *args, answers=None, code=None):
-        """`cic car ARGS --target emu:<unit>` as the user types it, ANSWERS typed at its questions; CODE: Python run before it (a changed Mac side)"""
+        """`cic car ARGS --target emu:<unit>` as the user types it, ANSWERS typed at its questions; CODE: Python run before it (a changed side of the computer)"""
         cmd = [PY, '-c', code + '; import sys; from cic.cli import app; sys.argv[0] = "cic"; app()'] if code else [PY, '-m', 'cic']
         r = subprocess.run([*cmd, 'car', *args, '--target', 'emu:' + s.unit], input=answers or '', capture_output=True, text=True, timeout=1800)
         s.save(name, r.stdout + r.stderr); return r.returncode, r.stdout + r.stderr
@@ -191,11 +191,11 @@ def faults(r):
     rc, o = r.car('install-refused', 'install', answers='no\n'); ls = r.sh(NEW)
     r.C('cic car install, not confirmed: install.sh stops, no plugin directory and no platform on the hard disk (only the uploaded stage)',
         rc == 1 and 'ABORT: not confirmed' in o and 'window opens' not in o and ls.count('No such file') == 2, 'rc %d, %s' % (rc, ' '.join(ls.split())[:120]))
-    bm = re.search(r'Snapshot on the Mac: (\S+)\n +Plugins +(\d+) ', o)
+    bm = re.search(r'Snapshot on your computer: (\S+)\n +Plugins +(\d+) ', o)
     nb = sum(len(f) for _, _, f in os.walk(os.path.join(paths.ROOT, bm.group(1), 'Plugins'))) if bm else -1
-    r.C('before the upload the Plugins tree went to the Mac (FTP GET), read back and verified: file count = the unit\'s listing; a report lies next to it', bm and nb == int(bm.group(2)) > 0
-        and os.path.isfile(os.path.join(paths.ROOT, bm.group(1), 'report.txt')) and os.path.isfile(os.path.join(paths.ROOT, bm.group(1), 'unit.json')), '%s files on the Mac (%s)' % (nb, bm.group(1) if bm else 'no snapshot line'))
-    # ---- fault runs: no verified backup on the Mac -> install.sh refuses before any change (no EFS_RO window) ----
+    r.C('before the upload the Plugins tree went to your computer (FTP GET), read back and verified: file count = the unit\'s listing; a report lies next to it', bm and nb == int(bm.group(2)) > 0
+        and os.path.isfile(os.path.join(paths.ROOT, bm.group(1), 'report.txt')) and os.path.isfile(os.path.join(paths.ROOT, bm.group(1), 'unit.json')), '%s files on your computer (%s)' % (nb, bm.group(1) if bm else 'no snapshot line'))
+    # ---- fault runs: no verified backup on your computer -> install.sh refuses before any change (no EFS_RO window) ----
     R = STAGE + '/plugins-backup.txt'
     o = r.telnet(['/bin/mv %s %s.away' % (R, R), 'ksh %s/install.sh -y' % STAGE, '/bin/mv %s.away %s' % (R, R),
                   '/bin/cp %s %s.good' % (R, R), '/bin/echo "0123456789abcdef 1 NOPE/extra.so" >> %s' % R, 'ksh %s/install.sh -y' % STAGE,
@@ -231,10 +231,10 @@ def install(r):
     r.C('cic car install --dry-run: checks and plan with an installer id (P4: the id of this rehearsed installer), nothing written to the unit',
         rc == 0 and r.iid and 'Dry run: nothing was written' in o and ls.count('No such file') == 3, 'rc %d, installer id %s, %s' % (rc, r.iid, ' '.join(ls.split())[:120]))
     rc, o = r.car('install', 'install', answers='INSTALL\nPOWER\n')
-    r.C('cic car install, INSTALL and POWER typed: preflight, HDD part, G2 window, verify, all shown on the Mac', rc == 0 and 'flash verified' in o and 'ABORT' not in o and 'Restart the CIC yourself' in o,
+    r.C('cic car install, INSTALL and POWER typed: preflight, HDD part, G2 window, verify, all shown on your computer', rc == 0 and 'flash verified' in o and 'ABORT' not in o and 'Restart the CIC yourself' in o,
         'rc %d, ' % rc + ' | '.join(l.strip() for l in o.splitlines() if 'window' in l or 'HMI version:' in l or 'REMOTE_HMI' in l)[:400])
-    r.C('install: the Mac\'s backup matched the live tree right before the window; the status app installed with the platform',
-        o.count('Plugins backup on the Mac matches the live tree') == 2 and 'INFO  app status' in o, ' | '.join(l.strip() for l in o.splitlines() if 'backup on the Mac' in l or 'app      ' in l)[:300])
+    r.C('install: your computer\'s backup matched the live tree right before the window; the status app installed with the platform',
+        o.count('Plugins backup on your computer matches the live tree') == 2 and 'INFO  app status' in o, ' | '.join(l.strip() for l in o.splitlines() if 'backup on your computer' in l or 'app      ' in l)[:300])
     rep = re.search(r'Report: (\S+)', o); rep = open(os.path.join(paths.ROOT, rep.group(1))).read() if rep else ''
     r.C('the report holds the entry for CIC-CHANGES.md, dated', re.search(r'==== entry for CIC-CHANGES.md ====\n## \d{4}-\d\d-\d\d \d\d:\d\d - ', rep) and '- Rollback:' in rep, rep[-160:].replace('\n', ' | '))
     rc, o = r.car('install-again', 'install', '--yes')
@@ -248,7 +248,7 @@ def install(r):
         and re.search(r'^1\r?$', pr, re.M) and 'HmiMain' in pr, ' | '.join(l for l in pr.splitlines() if 'platform boot' in l or 'installer_id' in l)[:200])
     R = STAGE + '/plugins-backup.txt'          # the receipt as it was before the install: without the APP lines
     uo = r.telnet(['/mnt/EFS_RO/opt/bin/grep -v " APP/" %s > %s.old; /bin/mv %s.old %s; ksh %s/uninstall.sh -y' % (R, R, R, R, STAGE)])[0]; r.save('uninstall-oldbackup', uo)
-    r.C('fault run: uninstall with the Mac\'s backup from before the install (the live tree now holds APP) -> refused before any change',
+    r.C('fault run: uninstall with your computer\'s backup from before the install (the live tree now holds APP) -> refused before any change',
         'ABORT: no verified backup' in uo and 'window opens' not in uo and 'kill switch' not in uo,
         ' | '.join(l.strip() for l in uo.splitlines() if 'backup check' in l or 'ABORT' in l)[:200])
     rc, uo = r.car('uninstall-plan', 'uninstall', '--dry-run')

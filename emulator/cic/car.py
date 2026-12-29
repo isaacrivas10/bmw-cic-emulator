@@ -4,7 +4,7 @@ One path for the car and for an emulated unit (--target emu:NAME; car/tools/cict
 The work is done by the existing pieces: car/installer/stage.py (stage, backup, uploads, apps over ssh), its payload scripts on the unit,
 car/installer/rescue.py, car/tools/connect.py (transports and the guard), firmware.py (what a profile needs).  What is shown: console.py.
 
-Looking comes first and only reads (FTP).  Nothing is written before the snapshot is on the Mac and read back.  Two scripts open the flash
+Looking comes first and only reads (FTP).  Nothing is written before the snapshot is on your computer and read back.  Two scripts open the flash
 window, install.sh and uninstall.sh; they are the only commands sent past the guard (which refuses them from any tool), as fixed text,
 in a telnet session whose questions the user answers at the terminal.  The CIC is never restarted from here."""
 import contextlib
@@ -31,9 +31,9 @@ POOLS, POOLS_EMU, POOLS_LOW = 200, 20, 10      # one-use entropy pools brought; 
 CODING = '/dev/eeprom/Coding/Cod_Master/HMI'   # REMOTE_HMI = byte 19, bits 3-5 (car/platform/cicprobe.c)
 COD_MASTER = '/dev/eeprom/Coding/Cod_Master'   # the unit's live coding store; the six Cod_Master files HmiMain reads
 CODEWRITE = os.path.join(paths.CAR, 'coding', 'codewrite')     # writes coding, on an emulated unit and on the car (car/coding)
-SMALL = 1 << 20                                # a bigger settings file (a recording) is not copied to the Mac; app.sh keeps it on the unit
+SMALL = 1 << 20                                # a bigger settings file (a recording) is not copied to your computer; app.sh keeps it on the unit
 LATER = ('the running HMI is the version this installer was made for', 'EFS_RO is read-only and has room; 4 MB are free on the hard disk',
-         'the backup on the Mac equals the live Plugins tree, again right before the flash window')
+         'the backup on your computer equals the live Plugins tree, again right before the flash window')
 UNCHANGED = 'Nothing was changed.'
 
 
@@ -168,7 +168,7 @@ def layout_version() -> int:
 class Snapshot:
     """what is on the unit, read over FTP: the whole Plugins tree and what is ours on the hard disk.  An app is known by its VERSION file (what
     was shipped: apppkg.package); read of it are that, its app.conf and its settings, never its programs or data.  ONLY: the apps a command is
-    about; of the others only the names and switches are looked at.  KEEP: on the Mac under private/backups
+    about; of the others only the names and switches are looked at.  KEEP: on your computer under private/backups
     (an emulated unit: var/runs/installer/backups); else (a dry run) in a temporary directory that is deleted at the end."""
     def __init__(self, u: Unit, keep: bool, only: list[str] | None = None):
         head('Reading %s (nothing is written)' % u.name)
@@ -206,7 +206,7 @@ class Snapshot:
                 ['copies', len(self.copies), 'versions and settings' + (': ' + ', '.join(self.copies) if self.copies else '')]]
         if self.big:
             rows.append(['not copied', len(self.big), 'over 1 MB: %s (an update keeps them on the unit)' % ', '.join(self.big)])
-        table('Snapshot on the Mac: %s' % where, ['what', 'files', 'content'], rows)
+        table('Snapshot on your computer: %s' % where, ['what', 'files', 'content'], rows)
 
     def _hdd(self, st, f, only: list[str] | None):
         self.files, self.copies, self.big, self.shipped = {}, [], [], {}
@@ -461,7 +461,7 @@ def write_coding(u: 'Unit', old: dict, new: dict):
 
 
 def coding_unit(target: str) -> 'Unit':
-    """the unit named, never another one: no default, and an emulated unit is on this Mac (an exported CIC_HOST would win over its file)"""
+    """the unit named, never another one: no default, and an emulated unit is on this computer (an exported CIC_HOST would win over its file)"""
     if target != 'car' and not re.fullmatch(r'emu:[\w.-]+', target or ''):
         raise SystemExit('--target %r: name the unit, car or emu:NAME.  Nothing was reached.' % target)
     u = Unit(target)
@@ -471,7 +471,7 @@ def coding_unit(target: str) -> 'Unit':
 
 
 def backup_coding(u: 'Unit', files: dict) -> str:
-    """the coding as it was read, on the Mac, read back; where"""
+    """the coding as it was read, on your computer, read back; where"""
     d = os.path.join(paths.RUNS if u.emu else paths.PRIVATE, 'coding-backups', time.strftime('%Y%m%d-%H%M%S'))
     os.makedirs(d, mode=0o700)
     for b, data in files.items():
@@ -486,7 +486,7 @@ def log_coding(names: list[str], backup: str, path: str = os.path.join(paths.ROO
     """the entry of a change of the car (CLAUDE.md 9).  Names only: the car's coding itself stays in the backup, which is not published"""
     with open(path, 'a') as f:
         f.write('\n## %s - coding changed: %s\n- Target:      /dev/eeprom/Coding/Cod_Master (EEPROM)\n- Class:       PERSISTENT+ (gate G3)\n'
-                '- Action:      cic car coding --target car (car/coding/codewrite)\n- Backup:      on the Mac: %s (all six files, read back)\n'
+                '- Action:      cic car coding --target car (car/coding/codewrite)\n- Backup:      on your computer: %s (all six files, read back)\n'
                 '- Rollback:    set the old values again: cic car coding read --target car --vs %s shows them\n'
                 '- Verified:    read back from the EEPROM after the write; after the restart: \n'
                 % (time.strftime('%Y-%m-%d %H:%M'), ', '.join(names), _rel(backup), _rel(backup)))
@@ -560,7 +560,7 @@ def coding_session(target: str) -> int:
 
 def rehearsed(iid: str) -> str | None:
     """where a pass of this installer id is recorded (P4): the results shipped with the project (car/installer/tested.txt, one line per
-    version: ID DATE CHECKS), else the newest rehearsal on this Mac that passed every check (car/installer/rehearse.py)"""
+    version: ID DATE CHECKS), else the newest rehearsal on this computer that passed every check (car/installer/rehearse.py)"""
     shipped = os.path.join(paths.CAR_INSTALLER, 'tested.txt')
     if os.path.isfile(shipped) and any(l.split()[:1] == [iid] for l in _read(shipped).decode().splitlines() if not l.startswith('#')):
         return shipped
@@ -649,7 +649,7 @@ def _install_platform(u: Unit, snap: Snapshot, work: str, dry: bool, yes: bool) 
               [['differs' if r in snap.files else 'missing', '%s/%s' % (st.APPS, r)] for r in hdd])
     else:
         _show_first(st, d, missing + [st.HOST_KEY] * need_host + [st.AUTHORIZED] * need_auth, pools)
-    rows = [(True, 'the Plugins tree and our files are read and verified on the Mac'), (True, 'the audits of the shim and the binaries pass'),
+    rows = [(True, 'the Plugins tree and our files are read and verified on your computer'), (True, 'the audits of the shim and the binaries pass'),
             (bool(u.answers('CIC_TELNET_PORT')), 'telnet answers (install.sh runs in a telnet session)')]
     flash = first or bool(plug)
     kept, old = _apps_along(u, snap) if flash else ([], [])
@@ -692,7 +692,7 @@ def _install_platform(u: Unit, snap: Snapshot, work: str, dry: bool, yes: bool) 
         if not run_script(u, 'uninstall.sh', yes, ' --keep-hdd', agreed):
             console.error('The old plugin was not removed: see the last lines.  Do not restart the CIC before `cic car install --dry-run` shows what is there.')
             return 1
-        with u.ftp() as f:                                 # the Mac's copy of what is there now: the same verified files without our own
+        with u.ftp() as f:                                 # your computer's copy of what is there now: the same verified files without our own
             st.put_files(f, [('%s/%s' % (st.STAGE, st.RECEIPT), ''.join(l for l in snap.receipt.splitlines(True) if l.startswith('#') or not l.split(' ', 2)[2].startswith('APP/')).encode(), 0o644)])
     if flash and not (agreed and 'DISABLE' in snap.files):
         # uninstall.sh stopped the platform with the kill switch (also one of an update that stopped half way): off again before install.sh,

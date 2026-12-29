@@ -187,7 +187,7 @@ cic car uninstall aa      # app.sh uninstall over ssh
 
 Class PERSISTENT (CLAUDE.md §2): only `/mnt/hbuser/cicapps/apps/NAME`, `/mnt/hbuser/cicapps/swap` (gone at the end) and the stage directory. No mount,
 no `EFS_RO`, no `HBpersistence`, no boot flag, no reboot. Every remote command passes `car/tools/connect.py`'s guard; all of them go over one ssh
-connection. The installer on the Mac knows nothing about any app: it uploads the package and starts `app.sh`, which does the same for every app:
+connection. The installer on your computer knows nothing about any app: it uploads the package and starts `app.sh`, which does the same for every app:
 
 1. the new version is made in `swap/NAME.new`, beside the installed one (the supervisor only looks into `apps/`): copied, every file compared;
 2. the app's entry point runs there, if it has one;
@@ -219,7 +219,7 @@ made before.
 
 ### VERSION
 
-Written by the installer into every installed app (`apppkg.package`): `file SIZE SHA256 NAME` per shipped file as it was on the Mac, `keep SIZE - NAME` for the
+Written by the installer into every installed app (`apppkg.package`): `file SIZE SHA256 NAME` per shipped file as it was on your computer, `keep SIZE - NAME` for the
 first content of a settings file. A certificate or key has `-` for its checksum. `app.sh` compares the sizes with the upload before anything
 else. `cic car install` reads this file instead of the app, and compares the sizes with the unit's listing. An app without it was
 installed by an earlier version and counts as another version; its settings are kept all the same.
@@ -248,5 +248,5 @@ uses the video capture (`caplook.h`: two small reads of the car's `dev-videoctrl
 `cic test boot-apps` (boot hook once, supervisor, every app declared, settings published before any Open, sshd), `status` (the status app:
 its page, per-app off/on before and after Open, its screen, uninstall of an app from the page, the master kill switch and the next boot), `aa-route`, `aa-conf`,
 `aa-ui` (native AA as the platform's app), `apps` (all apps: settings before Open, uninstall/install, list, page, Open, setting, kill,
-uninstall), `apps-start` (`start=boot`, `can_open_itself`; it, `status` and `doom` also play the rear-view camera against the app's screen), `doom`, `installer` (backup to the Mac -> fault runs without a matching backup -> base install with the status app -> ssh ->
+uninstall), `apps-start` (`start=boot`, `can_open_itself`; it, `status` and `doom` also play the rear-view camera against the app's screen), `doom`, `installer` (backup to your computer -> fault runs without a matching backup -> base install with the status app -> ssh ->
 install aa -> Open -> settings -> kill -> uninstall aa -> base uninstall; guard reports per session), `aa --phone`.

@@ -107,8 +107,8 @@ install)
     valid "$name" || die "app name '$name': 1-15 characters a-z 0-9 _ -"
     [ -n "$src" ] && [ -f "$src/app.conf" ] || die "no $src/app.conf: upload the app's files first"
     for f in BOOT DISABLE; do [ ! -e "$src/$f" ] || die "the upload holds $f: only the user sets it, on the CIC"; done
-    # the upload is complete: VERSION lists every file with its size on the Mac ("file SIZE SHA256 NAME", "keep SIZE - NAME"; the unit has
-    # no sha256 tool: the checksums are for the Mac)
+    # the upload is complete: VERSION lists every file with its size on your computer ("file SIZE SHA256 NAME", "keep SIZE - NAME"; the unit has
+    # no sha256 tool: the checksums are for your computer)
     [ ! -f "$src/VERSION" ] || while read k size sum f; do
         case "$k" in file|keep) ;; *) continue;; esac
         [ "$($PROBE size "$src/$f")" = "$size" ] || die "the upload is not complete: $f"

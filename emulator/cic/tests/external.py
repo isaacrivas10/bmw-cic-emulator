@@ -28,7 +28,7 @@ def _run(t: Test, cmd: list[str], env: dict, pattern: str) -> int:
 
 
 def run_installer(t: Test) -> int:
-    """a fresh unit, the installer over FTP and telnet, reboot, ssh from the Mac, a new session of the same unit, uninstall, guard report"""
+    """a fresh unit, the installer over FTP and telnet, reboot, ssh from your computer, a new session of the same unit, uninstall, guard report"""
     return _run(t, [sys.executable, os.path.join(paths.CAR_INSTALLER, 'rehearse.py'), 'full', '--out', t.out], {}, r'full: (\d+)/(\d+)')
 
 

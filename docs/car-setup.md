@@ -55,13 +55,13 @@ Per use of G2: you present, an explicit go-ahead for that action, a written test
 
 | G2 says | the installer today |
 |---|---|
-| back up the whole `Plugins/` tree **to the Mac** over FTP, automatically, and refuse if that fails | `cic car install` and `cic car uninstall` first fetch every file to `private/backups/cic-<time>/` (FTP GET; read back and compared with the unit's listing) and stop if that fails. The same directory gets a record of what is ours on the hard disk (`unit.json`), copies of the apps' versions and settings (`hdd/`) and the report of the run (`report.txt`). `install.sh` and `uninstall.sh` refuse to open the window unless every live file matches the Mac's copy in size and FNV-1a 64 and no other file is there (checked in the preflight and right before `mount -uw`). Proven in the emulator (rehearsal fault runs), untested on a car |
+| back up the whole `Plugins/` tree **to your computer** over FTP, automatically, and refuse if that fails | `cic car install` and `cic car uninstall` first fetch every file to `private/backups/cic-<time>/` (FTP GET; read back and compared with the unit's listing) and stop if that fails. The same directory gets a record of what is ours on the hard disk (`unit.json`), copies of the apps' versions and settings (`hdd/`) and the report of the run (`report.txt`). `install.sh` and `uninstall.sh` refuse to open the window unless every live file matches your computer's copy in size and FNV-1a 64 and no other file is there (checked in the preflight and right before `mount -uw`). Proven in the emulator (rehearsal fault runs), untested on a car |
 | the first car install is the shim with **only the status app** | `cic car install` brings nothing else. Other apps later with `cic car install NAME` (ssh, no flash): refused until the platform is installed and has started once |
-| P4: the rehearsal "plus its fault runs" passed on that exact installer version | `cic test installer` (`rehearse.py full`) includes the backup fault runs (no receipt, a mismatching receipt, uninstall with the pre-install receipt) and the dropped session inside the window; the shim's fault runs are `cic test watchdog --mode crash` and `--mode late`. `cic car install` on the car refuses an installer id without a passed rehearsal recorded on this Mac (`var/runs`) |
+| P4: the rehearsal "plus its fault runs" passed on that exact installer version | `cic test installer` (`rehearse.py full`) includes the backup fault runs (no receipt, a mismatching receipt, uninstall with the pre-install receipt) and the dropped session inside the window; the shim's fault runs are `cic test watchdog --mode crash` and `--mode late`. `cic car install` on the car refuses an installer id without a passed rehearsal recorded on this computer (`var/runs`) |
 | P1: the running image is the analysed one | the preflight hashes HmiMain's text only; the framework libraries the shim depends on (`libAppFramework`, `libCoreFramework`) are not checked (review 2026-12-20, I4) |
 
 A plugin is loaded on every boot. If the shim crashed HmiMain, the inferred path is a reset loop. Recovery is
-`cic car rescue` on the Mac (P2): start it, let the unit restart; it waits for telnet, logs in and removes the `APP`
+`cic car rescue` on your computer (P2): start it, let the unit restart; it waits for telnet, logs in and removes the `APP`
 directory in one G2 window. `cic car rescue --check` changes nothing and measures, across one restart that you make, how long after it the login works. The
 time window inside such a loop is untested on a car. On this unit telnet starts about 41 s after power-on, 24 s after the HMI reports ready;
 whether it starts when the HMI never gets that far is unknown. A crash of the shim's boot hook itself, right after loading, comes before
@@ -106,7 +106,7 @@ Reading and changing the coding needs none of the installation below: see [codin
 .venv/bin/cic test installer
 ```
 
-Three sessions of one fresh unit, each with its own guard report, driven with the same `cic car` commands: the backup to the Mac and the base install with the status app
+Three sessions of one fresh unit, each with its own guard report, driven with the same `cic car` commands: the backup to your computer and the base install with the status app
 (including the refused installs without a matching backup and a telnet session dropped inside the G2 window, which the installer's trap
 closes), apps over ssh (`cic car install aa`, Open from the HMI, change a setting, kill the app and watch the restore hook, `cic car uninstall aa`;
 no flash window at all), base uninstall (refused with the pre-install backup, then with a fresh one). Results are in

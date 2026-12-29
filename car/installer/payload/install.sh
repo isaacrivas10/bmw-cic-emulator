@@ -7,7 +7,7 @@
 # --dry-run prints every action (the read-only preflight still runs: it changes nothing).  -y pre-answers the two confirmations.
 #
 # WHAT THIS DOES TO THE UNIT, classified per CLAUDE.md section 2 (every line below is in the code, nothing else is done):
-#   READ-ONLY   ls/cmp/cat of files; pidin; netstat; statvfs (cicprobe); the Plugins tree hashed (cicprobe fnv) against the Mac's
+#   READ-ONLY   ls/cmp/cat of files; pidin; netstat; statvfs (cicprobe); the Plugins tree hashed (cicprobe fnv) against your computer's
 #               backup (`cic car`, plugins-backup.txt); cp FROM /dev/eeprom/Coding/Cod_Master/HMI into /tmp
 #               (a device read, CLAUDE.md 2 "cp from a device to a file"); P1: read of three 1 MiB windows of the running
 #               HmiMain's text through /proc/PID/as opened O_RDONLY (cicprobe asfnv, the method of docs/research/CICROOT-LIVE.md), hashed and compared.
@@ -23,7 +23,7 @@
 #   NOT TOUCHED /dev/fs0* (any), /mnt/HBpersistence, /mnt/equalizing, starter.cfg, inetd.conf, any START_* flag, NO_HMI_WATCHDOG,
 #               HmiMain/CicHighEceUsaRoot/procnto (no slay, no kill of a system process), no reboot.
 # The user reboots afterwards (CLAUDE.md H8: never part of a script).
-. /mnt/hbuser/cicapps-stage/lib.sh || { echo "lib.sh missing: run  cic car install  on the Mac"; exit 1; }
+. /mnt/hbuser/cicapps-stage/lib.sh || { echo "lib.sh missing: run  cic car install  on your computer"; exit 1; }
 NO_G2=0; NO_SSHD=0; REPL_AK=0
 for a in "$@"; do case "$a" in
     --dry-run) DRY=1;; -y) YES=1;; --no-flash) NO_G2=1;; --no-sshd) NO_SSHD=1;; --replace-authorized-keys) REPL_AK=1;;
@@ -103,8 +103,8 @@ if [ $NO_SSHD = 0 ]; then
     [ -f $SSHD_DIR/etc/authorized_keys ] || [ -f $STAGE/keys/authorized_keys ] || die "sshd: no authorized_keys on the unit and none staged"
     set -- $STAGE/entropy/pool.*; [ -f "$1" ] || [ -n "$($LS $APPS/entropy 2>/dev/null)" ] || die "no entropy pool files staged"
 fi
-# 1f. the whole Plugins tree is backed up to the Mac (CLAUDE.md G2 "Before"; checked again right before the window)
-if [ $G2_NEEDED = 1 ]; then backup_check || die "no verified backup of $PLUGINS on the Mac: nothing was changed (on the Mac: cic car install takes a new one)"; fi
+# 1f. the whole Plugins tree is backed up to your computer (CLAUDE.md G2 "Before"; checked again right before the window)
+if [ $G2_NEEDED = 1 ]; then backup_check || die "no verified backup of $PLUGINS on your computer: nothing was changed (on your computer: cic car install takes a new one)"; fi
 [ -f $STAGE/VERSION ] || die "no $STAGE/VERSION"
 say "installer:" $($GREP -E '^(installer|installer_id|apps)=' $STAGE/VERSION)       # unquoted: one line (the unit has no printf)
 # 1g. the user's go-ahead
@@ -169,7 +169,7 @@ say "HDD part done ($(( $(ms) - T0 )) ms)"
 # ================= 3. G2: the plugin directory (PERSISTENT+, CLAUDE.md 1a) =================
 if [ $G2_NEEDED = 1 ]; then
     say "== 3. flash: one new directory $TARGET"
-    backup_check || die "the Plugins tree changed since the preflight or the Mac's backup no longer matches: nothing on the flash was changed"
+    backup_check || die "the Plugins tree changed since the preflight or your computer's backup no longer matches: nothing on the flash was changed"
     G2OK=1; G2_MADE=0
     g2_undo() { [ $G2_MADE = 1 ] || return 0; for f in $PLUGIN_FILES; do [ -f $TARGET/$f ] && $RM $TARGET/$f; done; [ -d $TARGET ] && $RM -r $TARGET; }
     G2_UNDO=g2_undo                     # run by the trap if the script is stopped inside the window (lib.sh g2_abort)
@@ -202,7 +202,7 @@ cat <<EOF | while read l; do say "$l"; done
 - Target:      $TARGET (fs0p3, new dir + CicApps.manifest/.xml/.so); $APPS, $SSHD_DIR (HDD)
 - Class:       PERSISTENT+ (flash) / PERSISTENT (hard disk)
 - Action:      cic car install: ksh $STAGE/install.sh  (log: $LOG)
-- Backup:      on the Mac: $($GREP '^# mac ' $RECEIPT | { read h m p rest; echo $p; }) (FTP GET of the whole Plugins tree; every live file's size + FNV-1a 64 equal to it right before the window)
+- Backup:      on your computer: $($GREP '^# mac ' $RECEIPT | { read h m p rest; echo $p; }) (FTP GET of the whole Plugins tree; every live file's size + FNV-1a 64 equal to it right before the window)
 - Rollback:    cic car uninstall  (flash window: mount -uw; rm the 3 files + the dir; sync; mount -ur); if the HMI does not come up: cic car rescue
 - Verified:    ksh $STAGE/verify.sh (static now; --runtime after the reboot: HMI up, cicsup up, sshd listening)
 EOF

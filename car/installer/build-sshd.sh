@@ -22,7 +22,7 @@ if [ ! -f "$TARBALL" ]; then
 fi
 if command -v shasum >/dev/null 2>&1; then SHA256_TOOL="shasum -a 256"; else SHA256_TOOL="sha256sum"; fi
 [ "$($SHA256_TOOL "$TARBALL" | cut -d' ' -f1)" = "$SHA" ] || { echo "openssh-10.6p1.tar.gz: SHA-256 mismatch"; exit 2; }
-# fresh tree every time: the patch is applied exactly once.  (extracted on the Mac: the container's python/tar lack filter=data)
+# fresh tree every time: the patch is applied exactly once.  (extracted on your computer: the container's python/tar lack filter=data)
 rm -rf "$W/src" "$W/package"; mkdir -p "$W/src"
 python3 -I -c "import tarfile,sys;tarfile.open(sys.argv[1]).extractall(sys.argv[2], filter='data')" "$TARBALL" "$W/src"
 # the container needs make and patch on top of the SDK image

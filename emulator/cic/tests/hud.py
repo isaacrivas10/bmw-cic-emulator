@@ -1,5 +1,5 @@
 """The head-up display app (car/apps/hud, docs/hud.md).  Every command the emulated gateway receives for the display is decoded into what
-the display would show, and compared with the pictures of the same code built for the Mac (tests/test_hud.py).  Android Auto's directions
+the display would show, and compared with the pictures of the same code built for your computer (tests/test_hud.py).  Android Auto's directions
 (put into its shared memory; no phone) and the example app are sources the hud app knows nothing about: they appear by themselves, the
 first in the order gets the display, order and on/off are set on the dashboard and kept.  BMW's own guidance wins, a killed and a
 switched-off app leave the connection up and the display empty, the rear-view camera gets the screen, and only "Disconnect" on the
@@ -210,7 +210,7 @@ def run(t: Test) -> int:
             seen.update(k)
             wrong += [] if k else [p]
         d = display()
-        t.C('test picture: the display shows exactly the pictures of the Mac build', len(seen) >= 5 and not wrong, '%d right, %d wrong %s' % (len(seen), len(wrong), str(wrong[:1])[:200]))
+        t.C('test picture: the display shows exactly the pictures of your computer build', len(seen) >= 5 and not wrong, '%d right, %d wrong %s' % (len(seen), len(wrong), str(wrong[:1])[:200]))
         t.C('every command within the rules; never emptied on show', not d.bad, '%d commands %s' % (d.n, d.bad[:2]))
         gaps = [b[0] - a[0] for a, b in zip(tl, tl[1:])]
         t.C('at least 24 ms between commands', gaps and min(gaps) >= 24, 'min %d ms' % min(gaps or [0]))

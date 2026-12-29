@@ -2,7 +2,7 @@
  * Started once per boot by the shim's boot hook (via /bin/ksh -> boot.sh), never by anything on the boot path.  Runs entirely
  * outside HmiMain; nothing HmiMain does waits for it.  It is the ONE supervisor of every app:
  *   1. kill switch: BASE/DISABLE present -> do nothing (at start) / stop every child and exit (while running), checked every second.
- *   2. entropy: one-use pool files BASE/entropy/pool.* (written by the Mac, never reused): the lowest-named one is handed to the
+ *   2. entropy: one-use pool files BASE/entropy/pool.* (written by your computer, never reused): the lowest-named one is handed to the
  *      car-proven entropy-pool helper (which unlinks it at start); when that helper exits (pool exhausted) the next one is used.
  *   3. sshd: once entropy is served and the listen address exists (en0 comes up late on the car): `sshd -t` before the first start
  *      (a missing binary or a failing test is retried with the backoff), then `sshd -D -e -f CONFIG`, respawned with exponential
@@ -92,15 +92,17 @@ static long start_ms;
 static long now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000L + t.tv_nsec / 1000000L; }
 static void cap(const char *p) { struct stat st; char o[300]; if (stat(p, &st) == 0 && st.st_size > LOG_MAX) { snprintf(o, sizeof o, "%s.1", p); rename(p, o); } }
 static void logf_(const char *fmt, ...) {
-    char b[700]; va_list ap; int n; long t = now_ms(); int fd;
+    static const char tag[] = "CICSUP ";            /* on the console only */
+    char line[708], *b = line + sizeof tag - 1; const int max = sizeof line - sizeof tag; va_list ap; int n; long t = now_ms(); int fd;
+    memcpy(line, tag, sizeof tag - 1);
     cap(LOGP);
-    n = snprintf(b, sizeof b, "%ld.%03ld ", t / 1000, t % 1000);
-    va_start(ap, fmt); n += vsnprintf(b + n, sizeof b - n - 2, fmt, ap); va_end(ap);
-    if (n > (int)sizeof b - 2) n = sizeof b - 2;
+    n = snprintf(b, max, "%ld.%03ld ", t / 1000, t % 1000);
+    va_start(ap, fmt); n += vsnprintf(b + n, max - n - 2, fmt, ap); va_end(ap);
+    if (n > max - 2) n = max - 2;
     b[n++] = '\n';
     fd = open(LOGP, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd >= 0) { write(fd, b, n); close(fd); }
-    if (CONSOLE[0] && (fd = open(CONSOLE, O_WRONLY | O_NOCTTY)) >= 0) { write(fd, "CICSUP ", 7); write(fd, b, n); close(fd); }
+    if (CONSOLE[0] && (fd = open(CONSOLE, O_WRONLY | O_NOCTTY)) >= 0) { write(fd, line, sizeof tag - 1 + n); close(fd); }      /* one write: other programs print there too */
 }
 static int exists(const char *p) { struct stat st; return stat(p, &st) == 0; }
 static int disabled(void) { char p[260]; snprintf(p, sizeof p, "%s/DISABLE", BASE); return exists(p); }
@@ -579,7 +581,7 @@ static void state_write(void) {
     static char last[512]; char b[512], sd[200]; int n, fd; long t = now_ms();
     if (!SSH_ON) snprintf(sd, sizeof sd, "off (ssh=off in cicsup.conf)");
     else if (s_sshd->pid > 0) snprintf(sd, sizeof sd, "running pid %d", (int)s_sshd->pid);
-    else if (!egd_ready && s_egd->pid <= 0 && pools_left == 0) snprintf(sd, sizeof sd, "not running: no entropy pool left (refill from the Mac)");
+    else if (!egd_ready && s_egd->pid <= 0 && pools_left == 0) snprintf(sd, sizeof sd, "not running: no entropy pool left (refill from your computer)");
     else if (!egd_ready) snprintf(sd, sizeof sd, "not running: waiting for entropy (entropy-pool)");
     else if (s_sshd->fails & 0x40) snprintf(sd, sizeof sd, "not running: waiting for the network (%s)", LISTEN);
     else if (sshd_tfail) snprintf(sd, sizeof sd, "not running: sshd -t failed (log/sshd.log), retry in %ld s", s_sshd->next_try > t ? (s_sshd->next_try - t) / 1000 : 0);
@@ -612,7 +614,7 @@ int main(int argc, char **argv) {
     s_egd = &svc[nsvc++]; memset(s_egd, 0, sizeof *s_egd); strcpy(s_egd->name, "egd"); s_egd->kind = 2;
     s_sshd = &svc[nsvc++]; memset(s_sshd, 0, sizeof *s_sshd); strcpy(s_sshd->name, "sshd"); s_sshd->kind = 1;
     snprintf(s_sshd->cmd, sizeof s_sshd->cmd, "%s -D -e -f %s", SSHD, SSHDCONF);
-    if (SSH_ON) { int n = next_pool(pool, sizeof pool); logf_("ENTROPY %d one-use pool file(s) in %s%s", n, POOLDIR, n < 5 ? " POOL-LOW: refill from the Mac" : ""); }
+    if (SSH_ON) { int n = next_pool(pool, sizeof pool); logf_("ENTROPY %d one-use pool file(s) in %s%s", n, POOLDIR, n < 5 ? " POOL-LOW: refill from your computer" : ""); }
     else logf_("ssh=off: no entropy-pool, no sshd");
     if (shm) {
         scan_apps(); t_scan = now_ms();
@@ -650,7 +652,7 @@ int main(int argc, char **argv) {
                     snprintf(s_egd->cmd, sizeof s_egd->cmd, "%s %s", EGD, pool);
                     if (start(s_egd, "egd.log") > 0) pools_used++; else s_egd->next_try = t + 30000;
                     logf_("ENTROPY pool %s handed over (one-use, the helper unlinks it); %d left after it", pool, n - 1);
-                } else { logf_("ENTROPY-EMPTY no pool file left: sshd cannot serve. Refill %s from the Mac (telnet/FTP still work)", POOLDIR); s_egd->next_try = t + 600000; }
+                } else { logf_("ENTROPY-EMPTY no pool file left: sshd cannot serve. Refill %s from your computer (telnet/FTP still work)", POOLDIR); s_egd->next_try = t + 600000; }
             }
             if (s_egd->pid > 0 && !egd_ready && tcp_probe("127.0.0.1", 708)) { egd_ready = 1; logf_("EGD ready (127.0.0.1:708)"); }
             /* sshd: needs entropy and the listen address */

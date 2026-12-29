@@ -1,8 +1,10 @@
 # Installer versions that passed the full emulator test (cic test installer), one line each: ID DATE CHECKS.
-# `cic car install` writes to the flash only with a version listed here or tested on the same Mac.  rehearse.py adds the line after a pass.
+# `cic car install` writes to the flash only with a version listed here or tested on the same computer.  rehearse.py adds the line after a pass.
 699484467a14 2026-12-23 28
 d1407ee7d9ad 2026-12-23 28
 db1273ac7124 2026-12-23 28
 1cd4cef2ded3 2026-12-24 28
 4eebc97bd23d 2026-12-28 28
 47d665c83b57 2026-12-28 28
+1869ecfee5ff 2026-12-28 28
+65492401ec3f 2026-12-28 28

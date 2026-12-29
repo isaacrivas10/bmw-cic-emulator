@@ -1,4 +1,4 @@
-"""stage.py -- the Mac side of the app platform's installer, used by `cic car` (emulator/cic/car.py); no command of its own.
+"""stage.py -- the computer's side of the app platform's installer, used by `cic car` (emulator/cic/car.py); no command of its own.
 Builds the stage directory (the platform: shim plugin, supervisor, app.sh, sshd, the status app), backs up the unit's Plugins tree, uploads
 over FTP exactly the car-verified way (car/tools/SSH-HANDOFF.md): active mode, MKD per level, STOR to final paths, SITE CHMOD, size check
 by LIST; and installs or removes one app over one ssh connection.  Credentials come from the target's env file at run time (car/tools/cictarget.py) and are
@@ -42,7 +42,7 @@ class FTP(ftplib.FTP):
         return sock
 
 def connect(a, attempts=6):
-    """an FTP session; a: host, ftp_port, advertise (the address sent in PORT; None: the Mac's own)"""
+    """an FTP session; a: host, ftp_port, advertise (the address sent in PORT; None: your computer's own)"""
     tc, why = cictarget.config(), ''
     for i in range(attempts):
         if i: time.sleep(4)
@@ -51,8 +51,8 @@ def connect(a, attempts=6):
             f.set_pasv(False); f.voidcmd('TYPE I'); return f          # ACTIVE: the unit's PASV address is unroutable
         except (OSError, EOFError, ftplib.Error) as e:
             why = e.strerror if isinstance(e, OSError) and e.strerror else type(e).__name__
-    raise SystemExit('no FTP connection to %s:%s (%s).  Is the cable in and the ignition on?  "No route to host" while other programs reach the unit: '
-                     'macOS keeps this terminal off the local network (System Settings, Privacy & Security, Local Network)' % (a.host, a.ftp_port, why))
+    raise SystemExit('no FTP connection to %s:%s (%s).  Is the cable in and the ignition on?%s' % (a.host, a.ftp_port, why, '' if sys.platform != 'darwin' else
+                     '  "No route to host" while other programs reach the unit: macOS keeps this terminal off the local network (System Settings, Privacy & Security, Local Network)'))
 
 def ftp(tc):
     if not tc.get('CIC_USER') or not tc.get('CIC_PASS'): raise SystemExit('no login configured (copy car/tools/cic.env.example to car/tools/cic.env and fill it in)')
@@ -108,7 +108,7 @@ def put_files(f, files, step=lambda n, name=None: None):
     bad = []
     for d in sorted({os.path.dirname(p) for p, _, _ in files}):
         got = {n: s for _, s, n in ls(f, d)}
-        bad += ['%s: %s B on the unit, %d on the Mac' % (p, got.get(os.path.basename(p)), len(b)) for p, b, _ in files
+        bad += ['%s: %s B on the unit, %d on your computer' % (p, got.get(os.path.basename(p)), len(b)) for p, b, _ in files
                 if os.path.dirname(p) == d and got.get(os.path.basename(p)) != len(b)]
     if bad: raise SystemExit('upload FAILED (sizes differ):\n  ' + '\n  '.join(bad))
 
@@ -126,14 +126,14 @@ def backup(f, d):
         p = os.path.join(d, 'Plugins', rel); os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, 'wb') as fh: f.retrbinary('RETR %s/%s' % (PLUGINS, rel), fh.write)
     rows, bad, sums, total = [], [], [], 0
-    for rel, sz in files:          # read back from the Mac's disk: the copy is readable and complete
+    for rel, sz in files:          # read back from your computer's disk: the copy is readable and complete
         with open(os.path.join(d, 'Plugins', rel), 'rb') as fh: data = fh.read()
         total += len(data)
-        if len(data) != sz: bad.append('%s: %d B on the Mac, %d B listed on the unit' % (rel, len(data), sz))
+        if len(data) != sz: bad.append('%s: %d B on your computer, %d B listed on the unit' % (rel, len(data), sz))
         rows.append('%s %d %s' % (fnv64(data), len(data), rel)); sums.append('%s  Plugins/%s\n' % (hashlib.sha256(data).hexdigest(), rel))
     if bad: raise SystemExit('backup FAILED, nothing was changed on the unit:\n  ' + '\n  '.join(bad))
     where = os.path.relpath(d, paths.ROOT)
-    receipt = ('# %s -- `cic car`: the Mac\'s copy of %s (FNV-1a 64, size, path), read back from the Mac\'s disk\n'
+    receipt = ('# %s -- `cic car`: your computer\'s copy of %s (FNV-1a 64, size, path), read back from your computer\'s disk\n'
                '# mac %s  %s  %d files %d B\n# count %d\n' % (RECEIPT, PLUGINS, where, time.strftime('%Y-%m-%d %H:%M:%S'), len(rows), total, len(rows))
                + '\n'.join(rows) + '\n')
     with open(os.path.join(d, RECEIPT), 'w') as fh: fh.write(receipt)
@@ -236,7 +236,7 @@ def complete(d, iid, tgt, receipt, sshd=(), host_key=None, pubkey=None, pools=0,
     for n in apps: put_app(d, n, tgt)
 
 def upload(f, d, step=lambda n, name=None: None):
-    """the stage directory D to the unit, sizes verified; the one-use pools and the private host key are then deleted on the Mac.
+    """the stage directory D to the unit, sizes verified; the one-use pools and the private host key are then deleted on your computer.
     Returns the number of files"""
     files = sorted((os.path.relpath(os.path.join(r, fn), d) for r, _, fs in os.walk(d) for fn in fs), key=lambda x: (x.startswith('entropy/'), x))
     dirs = {'/'.join(x.split('/')[:i]) for x in files for i in range(1, x.count('/') + 1)}

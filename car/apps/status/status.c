@@ -298,11 +298,11 @@ static void build(void) {
         line(L[i].disabled || (x && x->app_state == APP_DIED) ? C_WARN : C_TXT, "  %-7s %-15s %-23s %-13s %s", a, L[i].name, L[i].title,
              x ? state_name(x->app_state) : "no slot", L[i].disabled ? "OFF" : L[i].boot ? "on, at boot" : "on");
     }
-    if (!nl) line(C_DIM, "  no other app (add one from the Mac: cic car install NAME, no flash write)");
+    if (!nl) line(C_DIM, "  no other app (from your computer: cic car install NAME, no flash write)");
     line(C_TXT, "%s", "");
     line(C_HEAD, "Supervisor log (log/cicsup.log)");
     log_tail(NLINES - NT - 4 > 8 ? 8 : NLINES - NT - 4);
-    line(C_HEAD, "Remove the platform (it writes to the flash; not from here), from the Mac:");
+    line(C_HEAD, "Remove the platform (it writes to the flash), only from your computer:");
     line(C_TXT, "  cic car uninstall --dry-run       (shows what it would do)");
     line(C_TXT, "  cic car uninstall                 (type REMOVE, POWER); you reboot after");
 }

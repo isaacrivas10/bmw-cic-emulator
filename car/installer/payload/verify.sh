@@ -5,7 +5,7 @@
 #              the platform's app slots (cicprobe apps), the last supervisor log lines.
 # Classification (CLAUDE.md 2): READ-ONLY only (ls, cmp, cat, pidin, netstat, statvfs; reads /dev/shmem/cicsup.pid).
 # --dry-run is accepted for symmetry; this script never changes anything.
-. /mnt/hbuser/cicapps-stage/lib.sh 2>/dev/null || { echo "lib.sh missing (/mnt/hbuser/cicapps-stage): run  cic car install  on the Mac"; exit 1; }
+. /mnt/hbuser/cicapps-stage/lib.sh 2>/dev/null || { echo "lib.sh missing (/mnt/hbuser/cicapps-stage): run  cic car install  on your computer"; exit 1; }
 MODE=all
 for a in "$@"; do case "$a" in --static) MODE=static;; --runtime) MODE=runtime;; --dry-run) ;; *) echo "unknown option $a"; exit 2;; esac; done
 BAD=0
@@ -22,13 +22,13 @@ if [ $MODE != runtime ]; then
     for f in $APPS/boot.sh $APPS/bin/cicsup $APPS/bin/cicprobe $APPS/bin/app.sh $APPS/etc/cicsup.conf $APPS/etc/version; do [ -f $f ] && ok "$f" || bad "missing $f"; done
     [ -f $APPS/etc/version ] && echo "INFO  installed:" $($GREP -E '^(platform|installer|installer_id)=' $APPS/etc/version)
     for d in $APPS/apps/*; do [ -f $d/app.conf ] && echo "INFO  app ${d##*/}$([ -e $d/DISABLE ] && echo ' (its kill switch DISABLE is present)')"; done
-    [ -f $APPS/apps/status/app.conf ] || echo "NOTE  no status app (apps/status): the HMI shows no platform state (on the Mac: cic car install status)"
+    [ -f $APPS/apps/status/app.conf ] || echo "NOTE  no status app (apps/status): the HMI shows no platform state (on your computer: cic car install status)"
     [ -e $APPS/DISABLE ] && echo "NOTE  kill switch $APPS/DISABLE is present: the supervisor does nothing"
     for f in sbin/sshd libexec/sshd-session libexec/sshd-auth bin/entropy-pool etc/sshd_config etc/ssh_host_ed25519_key etc/authorized_keys; do
         [ -f $SSHD_DIR/$f ] && ok "$SSHD_DIR/$f ($(fsize $SSHD_DIR/$f) B)" || bad "missing $SSHD_DIR/$f"; done
     [ -d $SSHD_DIR/empty ] && ok "privsep dir" || bad "missing $SSHD_DIR/empty"
     n=0; for f in $APPS/entropy/pool.*; do [ -f "$f" ] && n=$((n + 1)); done
-    [ $n -gt 0 ] && ok "entropy: $n one-use pool file(s) left" || bad "entropy: no pool file left (sshd cannot serve after the next boot; refill from the Mac)"
+    [ $n -gt 0 ] && ok "entropy: $n one-use pool file(s) left" || bad "entropy: no pool file left (sshd cannot serve after the next boot; refill from your computer)"
     [ $n -gt 0 ] && [ $n -lt 5 ] && echo "NOTE  entropy pool stock is low ($n)"
 fi
 if [ $MODE != static ]; then

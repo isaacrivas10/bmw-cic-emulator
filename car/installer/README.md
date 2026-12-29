@@ -13,17 +13,17 @@ Status: proven in the emulator (`cic test installer`); **untested on a car**.
 |---|---|
 | PERSISTENT+ (G2) | one new directory `/mnt/EFS_RO/Hmi/data/ro/Plugins/APP/` with `CicApps.manifest`, `CicApps.xml`, `CicApps.so`, written in one `sync; mount -uw; mkdir; cp x3; sync; mount -ur` window. No existing EFS_RO file is touched; the installer refuses if `APP` exists and differs |
 | PERSISTENT (HDD) | `/mnt/hbuser/cicapps` (supervisor, `boot.sh`, `app.sh`, config, `etc/version`, logs, entropy pools, `apps/status`), missing files of `/mnt/hbuser/openssh`, the logs in `/mnt/hbuser/cicapps-stage` |
-| READ-ONLY (unit) | the whole `Plugins/` tree, fetched to the Mac over FTP and hashed on the unit (`cicprobe fnv`) before each window |
+| READ-ONLY (unit) | the whole `Plugins/` tree, fetched to your computer over FTP and hashed on the unit (`cicprobe fnv`) before each window |
 | boot effect (G2b) | HmiMain loads the shim at every boot; the shim then starts `ksh boot.sh`, which starts the supervisor (`cicsup`), which starts sshd and, when you open them, the apps |
 | never | `/dev/fs0*`, `/mnt/HBpersistence`, `/mnt/equalizing`, `starter.cfg`, `inetd.conf`, `START_*` flags, `NO_HMI_WATCHDOG`, signals to system processes, reboot |
 
 Kill switches: `touch /mnt/hbuser/cicapps/DISABLE` (the launcher and the supervisor do nothing), `apps/NAME/DISABLE` (one app). The
 status app sets both from the HMI; `DISABLE` is cleared only over telnet/FTP and takes effect at the next boot (`car/platform/README.md`).
 
-## The backup of `Plugins/` to the Mac (G2 "Before")
+## The backup of `Plugins/` to your computer (G2 "Before")
 
 `cic car install` and `cic car uninstall` start with a snapshot: every file of `/mnt/EFS_RO/Hmi/data/ro/Plugins` is fetched over FTP (`LIST` per
-directory, `RETR` per file; a link or an unreadable size refuses), read back from the Mac's disk and compared with the unit's listing
+directory, `RETR` per file; a link or an unreadable size refuses), read back from your computer's disk and compared with the unit's listing
 (count and size). The copy goes to `private/backups/cic-<time>/` (emulator: `var/runs/installer/backups/`) with `SHA256SUMS`, the
 receipt `plugins-backup.txt` (FNV-1a 64, size and path per file), and what is ours on the hard disk: `unit.json` (versions, the files with their sizes, checksums of those that were read, switches) and `hdd/` (copies of each app's `app.conf`, `VERSION` and
 settings). An app's programs and data are not read: its `VERSION` says what was shipped (`car/platform/README.md`). For `cic car install NAME` only NAME is read; of the
@@ -34,7 +34,7 @@ others only which exist. Settings files over 1 MB (long recordings) are named, n
 file of the receipt exists on the unit with the same size and FNV-1a 64 (`cicprobe fnv`), and the live tree holds no other file. If not,
 they refuse and change nothing. A backup is therefore of the tree as it is just before the window: after an install the tree also holds
 `APP`, so `cic car uninstall` takes a new one. The earlier copy of the tree to the unit's HDD (`cicapps-backup`) is gone: it
-was on the same unit, and the Mac copy checked against the live tree is strictly more.
+was on the same unit, and the copy on your computer checked against the live tree is strictly more.
 
 ## The first install: the platform with the status app only
 
@@ -43,7 +43,7 @@ survived a full boot on the car, add other apps with `cic car install NAME` (ssh
 
 `stage.py` also writes the stage's `VERSION` (`car/platform/VERSION` + `installer_id` + `shim_sha256` + `apps`), installed as
 `/mnt/hbuser/cicapps/etc/version`; the status app and `verify.sh` show it. The rehearsal records the installer id it rehearsed; `cic car install`
-writes to the flash only with an id listed in `tested.txt` (shipped with the project) or rehearsed on the same Mac (P4). An update that only touches the
+writes to the flash only with an id listed in `tested.txt` (shipped with the project) or rehearsed on the same computer (P4). An update that only touches the
 hard disk needs none.
 
 ## Files
@@ -51,13 +51,13 @@ hard disk needs none.
 | file | what |
 |---|---|
 | `emulator/cic/car.py` | the commands: `cic car install`, `uninstall`, `ssh`, `dump`, `rescue` (`docs/car-setup.md`) |
-| `stage.py` | what they use on the Mac: the stage directory (refuses if `audit_helpers.py` or `audit_shim.py` fails), the backup of `Plugins/` with its receipt, FTP uploads with sizes verified, entropy pools, one app over one ssh connection (through the guard) |
-| `payload/install.sh` | on the unit: preflight (P1 identity check of the running HmiMain, read-only; `REMOTE_HMI`; free space; the Mac's backup matches the live `Plugins/` tree), the HDD part (platform, `etc/version`, the staged apps), the backup check again, the G2 window, verify, the `CIC-CHANGES.md` entry to paste |
+| `stage.py` | what they use on your computer: the stage directory (refuses if `audit_helpers.py` or `audit_shim.py` fails), the backup of `Plugins/` with its receipt, FTP uploads with sizes verified, entropy pools, one app over one ssh connection (through the guard) |
+| `payload/install.sh` | on the unit: preflight (P1 identity check of the running HmiMain, read-only; `REMOTE_HMI`; free space; your computer's backup matches the live `Plugins/` tree), the HDD part (platform, `etc/version`, the staged apps), the backup check again, the G2 window, verify, the `CIC-CHANGES.md` entry to paste |
 | `payload/uninstall.sh` | the backup check, kill switch, the G2 removal of `Plugins/APP` (one window), the HDD tree (`--keep-hdd`, `--remove-sshd`) |
 | `payload/verify.sh` | the installed state (`--static` without the runtime checks) |
 | `payload/lib.sh` | shared helpers: fixed paths, `act` (every change goes through it, so `--dry-run` prints exactly what would run), the G2 window |
 | `build.sh`, `build-sshd.sh`, `sshd_config` | the platform build (SDK container) and the sshd bundle |
-| `rescue.py` | on the Mac (`cic car rescue`): removes the plugin over telnet when the HMI dies or keeps restarting because of it; `--check` only measures (`cic test rescue-crash rescue-freeze`) |
+| `rescue.py` | on your computer (`cic car rescue`): removes the plugin over telnet when the HMI dies or keeps restarting because of it; `--check` only measures (`cic test rescue-crash rescue-freeze`) |
 | `rehearse.py` | the emulator rehearsal (`cic test installer`) |
 
 ## Use
@@ -86,7 +86,7 @@ the directory is gone and the guard report shows nothing FORBIDDEN (proven in th
 
 ## Rehearsal
 
-`cic test installer` (`rehearse.py full`) uses the same `cic car` commands: one fresh emulated unit, three sessions with a guard report each: the backup to the Mac and
+`cic test installer` (`rehearse.py full`) uses the same `cic car` commands: one fresh emulated unit, three sessions with a guard report each: the backup to your computer and
 the base install over FTP and telnet (the platform + the status app; fault runs: no receipt and a receipt that does not match the live
 tree, both refused before any change; the dropped-session check above), reboot, the status app declared, ssh; apps over ssh with no flash
 window (the status app's rows follow the app list); uninstall (fault run: refused with the pre-install backup; then `cic car uninstall`). The fault cases of the
