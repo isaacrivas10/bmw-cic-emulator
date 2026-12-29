@@ -70,11 +70,66 @@ Most features are switched by vehicle coding, checked at runtime: **A2DP**, **HF
 So "what can be done" on a given car is the intersection of the firmware's abilities (above)
 and that car's coding.
 
+### Audio role — can Combox firmware improve audio quality? No (proven)
+
+The Combox is a MOST **source**, not the DSP/DAC, and it carries only **two** signals into the
+amplifier: **A2DP Bluetooth music** and **HFP phone-call voice**. Tuner, CD, USB/media, aux, nav
+prompts and chimes reach the amp by other paths and never pass through the Combox — so its
+firmware cannot affect their quality at all. Three findings fix the ceiling:
+
+- **The BT codec is not in this firmware.** `BMW_APPL`, `BMW_MAIN`, `bin/io-audio` and the libs
+  contain **no** SBC/AAC/aptX/mSBC/bitpool/AVDTP codec code; the application layer only manages
+  profile/connection state (`A2DP connected`, capability, device search, `CodingParameter.A2DP`).
+  The actual A2DP decode runs in the **Bluetooth controller chip's own firmware** (not in this
+  dump). So AAC/aptX cannot be "added" by editing the app firmware; the BT-music ceiling is the
+  chip — SBC on this generation. *(proven absence; chip-side decode inferred.)*
+- **There is no DSP/EQ engine in the Combox.** `io-audio` is a stock QNX software PCM mixer;
+  `lib/deva-ctrl-hb_fpga.so` and `lib/deva-ctrl-hb_siof.so` are hardware I/O drivers (FPGA + SH-4
+  SIOF serial-audio port). The only "equalizer" present is a **media-player SQLite table**
+  (`CREATE TABLE equalizers … bass … treble`, `settingEqualizerOn/Off`) storing iPod-style EQ
+  *preset metadata* — settings data, not signal processing. *(proven.)*
+- **Real tone/DSP/DAC is in the amplifier**, downstream on MOST — outside the Combox entirely.
+
+Implication: changing Combox firmware for audio would mean reflashing a second ECU (outside the
+safety rules, no rollback) for zero fidelity gain, since neither the codec nor the DSP lives in
+the part being edited. The real levers on this car are elsewhere — a wired source (USB/media)
+bypasses BT/SBC compression; EQ, speaker config and any Top-HiFi/DSP processing live in the
+amplifier's coding/variant, not here.
+
+### Internet for the head unit, and wireless Android Auto — feasibility (2026-12-28)
+
+Two questions that the dump settles.
+
+**Can the Combox be an internet connection for the CIC? In practice, no.** The plumbing exists —
+the Combox is a real QNX NAT router (`io-pkt-v4`, `npm-tcpip-v4.so`, `lsm-pf-v4.so`, `pppd`;
+`etc/ipnat.conf` `map ppp0 192.168.0.0/8 -> 0/32`; `etc/pf.conf` `carip="160.48.199.0/24"` with
+anchors `nat_NAD` / `nat_BT1` / `nat_BT2`), and the CIC shares the 160.48/16 IP-over-MOST net. But:
+
+- the uplink is **2G** (CSD + GPRS; UMTS/WLAN/Ethernet appear only as status-enum values, no
+  drivers) — ConnectedDrive telemetry speed, not a usable data link; *(proven config; 2G inferred.)*
+- it is **not a general gateway**: the NAT anchors are opened/torn down per session by the
+  ComMgr + NGTP state machines, the APN is VIN/coding-provisioned to BMW's backend, and
+  `ppp/options` ships with `defaultroute` commented out — no standing route to the open internet;
+- the CIC consumes **framed NGTP messages** (via 0xDD/0xDC over MOST), not a raw default route.
+
+Forcing a NAT path would mean rewriting the Combox's `ipnat`/`pf`/`pppd` or commandeering
+ComMgr — a reflash of a second ECU — for a 2G provisioned pipe. Not worth it, outside the rules.
+
+**Can it be repurposed for wireless Android Auto? No — physically impossible.** Wireless AA needs
+Bluetooth for the handshake **plus a Wi-Fi link** (Wi-Fi Direct / AP) to carry the projection
+video. The Combox has Bluetooth but **no Wi-Fi radio at all**: no `wlan`/`wifi`/`wpa_supplicant`/
+`hostapd`/`802.11` driver anywhere in the firmware. The `WLAN`/`802.11` strings are red herrings
+— from an embedded libpcap/tcpdump (DLT descriptions) and the NGTP bearer-status enum. *(proven.)*
+The Combox could only do the BT-discovery half; it has no radio for the data half. Wireless AA on
+this car would mean a **Wi-Fi radio on the CIC side** (e.g. a USB Wi-Fi adapter the CIC hosts),
+not the Combox.
+
 ## 2a. Proven provider interface (from BMW_APPL disassembly, 2026-12-25)
 
 Confirmed by disassembly (ELF PT_LOAD vaddr 0x8040000; dispatch tables located), not just
 strings. These are the FBlocks BMW_APPL **provides** (acts as server for), with the FktID
-dispatch found for each. Full per-function tables and addresses: `BMW_APPL-fblocks.md` (scratch).
+dispatch found for each. Full per-function tables and addresses:
+`archive/analysis/most/combox-fblocks.md`.
 
 | FBlock | Provider class(es) | FktIDs | Dispatch (addr) |
 |---|---|---|---|
@@ -121,10 +176,22 @@ issue HTTP/NGTP requests over the car's own cellular link, subject to ComMgr (0x
 control and the certificate/provisioning state. That is a real capability, and also why it is
 access-controlled — treat it as sensitive, not a toy.
 
-### OpType / payload (still open)
+### OpType / payload
 Dispatch is **FktID-only**; OpType (Set/Get/StartResult/Status) and payload are decided inside
-each handler (branch on the MoCCA reason at `[event+20]`), not in a static table. Per-FktID
-OpType masks and payload layouts are the remaining follow-up before any telegram is trusted.
+each handler (branch on the MoCCA reason at `[event+20]`), not in a static table. The per-FktID
+recovery has been done for **Bluetooth 0x54** and is proven by disassembly in
+`archive/analysis/most/combox-fblocks.md`:
+
+- the full 17-FktID OpType classification (Property / Method / Notification), from the 12-byte
+  PMF table @ 0x8c7307c and the `onCommand` dispatcher @ 0x811a90c (reason = `event[0]`);
+- **`BTDConnectAs`** (0x54 / FktID 0xC11) payload: `BD_ADDR[6] ‖ whichService[1]` (whichService
+  1 = HFP primary, 2 = HFP secondary, 3 = A2DP, 4 = DUN/PAN), 64-bit SessionHandle; ACK =
+  address(6) + errorcode;
+- the `BTDConnectAs` **errorcode** is **numeric, not symbolic** (computed `exts.w` value, no
+  compiled name table); the full error-condition semantics are recovered instead, and the only
+  way to pin the numeric code↔meaning map is a live `:7331` capture of real connect attempts.
+
+Other FBlocks' per-FktID OpType/payload remain the follow-up, done the same way when needed.
 
 ## 4. How to interact from where we sit (plan — untested)
 
@@ -145,7 +212,8 @@ telegrams, and our transports are:
 
 - Everything here is **static** (from the dump). No Combox behaviour has been confirmed on the
   car. The CIC-dict FBlock *names* are proven for the CIC; that the Combox hosts the same IDs is
-  proven from its strings, but exact per-function OpType/payload still needs the BMW_APPL
-  disassembly (next step) before any live telegram is trusted.
+  proven from its strings. Per-function OpType/payload has been recovered by disassembly for
+  Bluetooth 0x54 (see §2a and `archive/analysis/most/combox-fblocks.md`); other FBlocks are done
+  the same way when a live telegram to them is actually needed.
 - The uploaded zip is third-party firmware of unknown provenance — treat as a hypothesis about
   "a" Combox, confirmed against our own car only where it matches `:7331` traffic.
