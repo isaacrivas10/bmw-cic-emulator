@@ -39,9 +39,9 @@ SHARED = ('bin/ksh', 'bin/echo', 'bin/cat', 'bin/cp', 'bin/mkdir', 'bin/rm', 'bi
 MOUNTS = (('fs0p0/proc/boot', 'proc/boot'), ('fs0p0/usr/lib', 'usr/lib'), ('fs0p0/cfg', 'cfg'), ('fs0p0/etc', 'etc'), ('fs0p0/MoCCA', 'MoCCA'),
           ('fs0p0/scripts', 'scripts'), ('fs0p0/defaultdata', 'defaultdata'), ('fs0pB', 'HBRemBoard'))
 # not in the image: its directory has room for some 330 files before the kernel's fixed place
-LEFT_OUT = ('HBSpeech/', 'HBProvisioning/', 'HBMedia/db/', 'HBMedia/qnx/bin/', 'HBMedia/qnx/etc/', 'HBMedia/qnx/ipodlogo/', 'HBMedia/qnx/lib/dll/', 'HBPhone/PIM/',
+LEFT_OUT = (*('HBSpeech/Dialog/' + x for x in ('en_US', 'it_IT', 'en_UK', 'es_ES', 'fr_FR', 'nl_NL', 'ja_JP')), 'HBProvisioning/', 'HBMedia/db/', 'HBMedia/qnx/bin/', 'HBMedia/qnx/etc/', 'HBMedia/qnx/ipodlogo/', 'HBMedia/qnx/lib/dll/', 'HBMedia/qnx/lib/fs-', 'HBMedia/scripts/', 'HBPhone/PIM/',
             'HBTools/bin/', 'HBTools/sbin/', 'HBTools/usr/', 'HBTools/tm/certmgr/', 'HBTools/Scopes/', 'usr/lib/terminfo/')
-WRITABLE = ('HBPersistence', 'HBpersistence', 'HBHK', 'HBLog', 'HBProvisioningDyn', 'HBSWup')
+WRITABLE = ('HBPersistence', 'HBHK', 'HBLog', 'HBProvisioningDyn', 'HBSWup')
 # the coding, where it differs from BMW's default, in which every service is off.  Byte, bits (table in its CodingAgent, ACTIVE_FBLOCKS)
 CODING = ((42, 0x01),                                            # BT_EIN_AUS: starts Bluetooth, telephone, phone book, microphone
           (42, 0x04))                                            # A2DP_AVRCP_EIN_AUS: music over Bluetooth
@@ -90,6 +90,7 @@ def spec() -> dict:
             for n in names:
                 p = os.path.join(d, n)
                 path = '%s/%s' % (dst, os.path.relpath(p, top))
+                path = path.replace('HBSpeech/Dialog/de_DE/', 'Dialog/')   # the language of BMW's default coding, linked there on the Combox
                 if wanted(n) and n not in ('.script', 'procnto-instr') and not n.endswith('.a') and not path.startswith(LEFT_OUT):
                     add(path, p)
     for f in s['files']:
@@ -97,6 +98,7 @@ def spec() -> dict:
             files[f['path']] = f
     add('etc/combox.sh', os.path.join(paths.GUEST_BOOT, 'combox.sh'))
     add('usr/bin/fake-mlb', os.path.join(paths.GUEST_FAKES, 'mlb', 'build', 'fake-mlb'))
+    add('usr/bin/qidle', os.path.join(paths.GUEST_DRIVERS, 'build', 'qidle'))   # an idle Combox leaves the host's processor alone
     add('etc/inic.txt', os.path.join(paths.GUEST_FAKES, 'mlb', 'inic.txt'))
     # what the two programs trace (combox.sh, TRACE): per topic a byte of levels, 1, the byte again; 22 = errors and notes, 62 = also what they do
     for n in ('BMW_MAIN', 'BMW_APPL'):
@@ -118,7 +120,9 @@ def spec() -> dict:
                   # libpal_core asks for this name; the dump has the library, with the same function, under the other one only
                   {'path': 'proc/boot/libhbsystime_posix_1_0.so', 'target': '/proc/boot/libhbsystime_shm_1_0.so'},
                   # where the phone subsystem's configuration has the character tables; the files are in the tools partition
-                  {'path': 'HBRemBoard/tm', 'target': '/HBTools/tm'}]
+                  {'path': 'HBRemBoard/tm', 'target': '/HBTools/tm'},
+                  # BMW_APPL writes the name both ways; HBPersistence.dir has the folders of both in one partition
+                  {'path': 'HBpersistence', 'target': '/ram/HBPersistence'}]
     s['links'] += [{'path': n, 'target': '/ram/' + n} for n in WRITABLE]
     s['bootstrap'][0]['src'] = os.path.join(FILES, 'fs0p0/proc/boot/procnto-instr')
     for step in s['script']:
@@ -131,7 +135,7 @@ def spec() -> dict:
 def build():
     if not os.path.isdir(FILES) or not os.path.isdir(PARTS):
         raise SystemExit('no Combox files in %s: python3 emulator/combox.py import ZIP SWEDIR' % HOME)
-    for d in (paths.GUEST_STARTUP, os.path.join(paths.GUEST_FAKES, 'mlb')):
+    for d in (paths.GUEST_STARTUP, paths.GUEST_DRIVERS, os.path.join(paths.GUEST_FAKES, 'mlb')):
         subprocess.run(['sh', os.path.join(d, 'build.sh')], check=True, stdout=subprocess.DEVNULL)
     if os.path.exists(IMAGE):
         os.remove(IMAGE)                                         # a failed build leaves none
@@ -190,26 +194,29 @@ def run(cmds: list[str], trace: bool) -> int:
 
 def test() -> int:
     """does the Combox boot: its programs, its services on the network, an answer to the CIC, the Bluetooth chip's line"""
-    services = {'5100': 'phone book', '2600': 'microphone', '240E': 'music over Bluetooth', 'DC02': 'online connections', 'DD02': 'online data', 'DD03': 'online data, provisioning'}
-    # not yet: 50 telephone and 54 Bluetooth, which wait for the speech subsystem
-    ask = ' '.join('%02x' % x for x in (0, 12, 7, 5, 2, 0x10, 1, 0, 0x51, 0, 0, 1, 0, 0))   # from the CIC (0100) to the phone book (51): which functions do you have
+    services = {'5400': 'Bluetooth', '5001': 'telephone, built in', '5002': 'telephone over Bluetooth', '5100': 'phone book', '2600': 'microphone',
+                '240E': 'music over Bluetooth', 'DC02': 'online connections', 'DD02': 'online data', 'DD03': 'online data, provisioning'}
+    asked = {'54 00': 'Bluetooth', '50 02': 'telephone', '51 00': 'phone book'}
+    # from the CIC (0100): which functions do you have
+    ask = '; '.join('echo "00 0c 07 05 02 10 01 00 %s 00 01 00 00" > /dev/mlb/say; sleep 1' % who for who in asked)
     pids = 'pidin -F "PIDS %a %N"'
-    text = session([pids, 'echo "%s" > /dev/mlb/say; sleep 1' % ask, 'echo "CALL test:3 BSS_GAP_Open;" > /dev/scp_pss; sleep 15', pids, 'cat mlb.txt', 'sloginfo'], wait=15)
+    text = session([pids, 'echo "CALL test:3 BSS_GAP_Open;" > /dev/scp_pss; sleep 15', ask, pids, 'cat mlb.txt', 'sloginfo'], wait=15)
     if not text:
         return 1
     part = [text[text.find('END-""%d' % i):text.find('\nEND-%d' % i)] for i in range(6)]
 
     def alive(t):
-        return {n: set(re.findall(r'PIDS +(\d+) \S*%s\s' % n, t)) for n in ('BMW_MAIN', 'BMW_APPL', 'scp')}
+        return {n: sorted(re.findall(r'PIDS +(\d+) \S*%s\s' % n, t)) for n in ('BMW_MAIN', 'BMW_APPL', 'servicebroker', 'scp')}
     first, last = alive(part[0]), alive(part[3])
     with open(os.path.join(paths.RUNS, 'combox', 'bt.bin'), 'rb') as f:
         bt = f.read()
     log = part[5]
-    checks = [('BMW_MAIN, BMW_APPL and scp run, and the same ones 15 s later', all(len(p) == 1 for p in first.values()) and first == last, '%s %s' % (first, last)),
+    checks = [('BMW_MAIN, BMW_APPL, servicebroker and two scp (phone, speech) run, and the same ones 18 s later',
+               [len(p) for p in first.values()] == [1, 1, 1, 2] and first == last, '%s %s' % (first, last)),
               ('no network error, no restart', not re.search('NetServiceError|terminating application|WatchDogReset', log), ' '.join(re.findall('NetServiceError.*', log)))]
     checks += [('registered on the network: %s (%s)' % (what, key), 'FBlock %s registered' % key in log, '') for key, what in services.items()]
-    checks += [('the phone book answers the CIC with its list of functions', bool(re.search(r'WRITE mod1 \d+: .. .. 05 04 01 00 51 00 00 0c', part[4])), ''),
-               ('Bluetooth switched on: HCI Reset on the line to the chip', b'\x01\x03\x0c\x00' in bt, bt.hex())]
+    checks += [('%s answers the CIC with its list of functions' % what, bool(re.search(r'WRITE mod1 \d+: .. .. 05 04 01 00 %s 00 0c' % who, part[4])), '') for who, what in asked.items()]
+    checks += [('Bluetooth switched on: HCI Reset on the line to the chip', b'\x01\x03\x0c\x00' in bt, bt.hex())]
     for what, ok, seen in checks:
         console.good(what) if ok else console.bad('%s: %s' % (what, seen or 'no'))
     return 0 if all(ok for _, ok, _ in checks) else 1

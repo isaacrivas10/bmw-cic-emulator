@@ -1,4 +1,4 @@
-# The Combox's own software in the emulator (2026-12-28)
+# The Combox's own software in the emulator (2026-12-28, speech and `servicebroker` 2026-12-29)
 
 Goal: run the Combox's programs as we run the CIC's, and fake only the hardware around them; first with a simulated phone, later with a real one.
 Nothing here touches a car. Source of the programs: the dump `COMBOX-FS.md` describes and BMW's PSdZ data. Keys, certificates and accounts are not imported.
@@ -7,15 +7,22 @@ Run it: `python3 emulator/combox.py import ZIP SWEDIR`, then `build`, then `run`
 
 ## What runs
 
-`python3 emulator/combox.py test` checks all of this (35 s).
+`python3 emulator/combox.py test` checks all of this (40 s).
 
 - **PROVEN-EMU: the Combox's kernel, C library and small programs boot** on our QEMU with our startup program; QEMU is unchanged.
 - **PROVEN-EMU: `BMW_MAIN` runs**, attaches to our network chip, goes on the network, and **starts `BMW_APPL` itself**, as in the car. Both stay up.
 - **PROVEN-EMU: it announces its services to the network master** (the CIC's role, played by the fake): 06.36, 26.00 microphone, 51.00 phone book, 24.0E
-  Bluetooth music, D4.36 software update, DC.02, DD.02 and DD.03 online data. **It answers the CIC**: 51.00 asked for its functions sends the list.
+  Bluetooth music, D4.36 software update, DC.02, DD.02 and DD.03 online data, 50.01 and 50.02 telephone (built in, over Bluetooth), 54.00 Bluetooth.
+  **It answers the CIC**: 54.00, 50.02 and 51.00 asked for their functions send the list.
 - **PROVEN-EMU: the phone and Bluetooth subsystem runs** (`/HBPhone/exe/scp`, 67 threads, all 12 services), and switches Bluetooth on when told to.
-- **Next:** 50 (telephone) and 54 (Bluetooth) are loaded but not announced. Bluetooth reports "InitState: 0" and the log says "speech subsystem not yet
-  available" (PROVEN); that this is the reason is INFERRED. The speech subsystem is a second `scp` (`sss.cfg` in `APPL_Startup.cfg`) and needs the speech partition.
+- **PROVEN-EMU: the speech subsystem runs**, a second `scp` (`sss.cfg`, 11 services, `/dev/scp_sss`): its recognizer starts and `BMW_APPL` reports
+  "speech subsystem is now available". There is no audio hardware yet, so no microphone and no prompt (UNTESTED).
+- **It is a background process** (measured 2026-12-29, of one host core): no window, 100 % for the first 10 s, then 9 to 18 %, 530 MB. That needs `qidle`
+  and `/HBpersistence/NormalPersistencyFiles`: without that folder a thread of `BMW_APPL` tries to read it without a pause.
+- **What the last services wait for** (PROVEN, runs with and without): the telephone (50) for the speech subsystem; Bluetooth (54) for `servicebroker`, through
+  which `BMW_APPL` finds the services of `scp`. Correction: on 2026-12-28 this file took the speech subsystem to be the reason for both.
+- **Next:** a Bluetooth chip and phone (below), then the link to the emulated CIC. Decided (user, 2026-12-29): no flag; the emulator starts the Combox when
+  the CIC's coding says `PHONE_TYPE=combox` and its files are imported, and leaves it out otherwise.
 
 ## What `BMW_MAIN` needs before it starts `BMW_APPL`
 
@@ -95,7 +102,8 @@ Open: it repeats its list of services every 2.5 s, and logs the F answer as "not
 | 00000b88 | HBMedia | | 00000b8c | HBProvisioning |
 | 00000b89 | HBSpeech | | 00000b8d | HBVersion |
 
-- Not in the image yet: speech, media player, provisioning. An image has room for some 330 files; more needs a disk.
+- Not in the image yet: media player, provisioning, and the speech files of other languages than German, BMW's default coding (`SPRACHE` 1; the names are in
+  `CodingAgent`, `0x804c590`). An image has room for some 330 files, fewer with long names; more needs a disk.
 
 ## Tools
 
