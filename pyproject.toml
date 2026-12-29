@@ -13,6 +13,9 @@ dependencies = [
     "rich>=15,<16",
 ]
 
+[project.optional-dependencies]
+combox = ["bumble==0.0.236"]        # emulator/combox_bt.py: the simulated Bluetooth chip and phone
+
 [project.scripts]
 cic = "cic.cli:app"
 

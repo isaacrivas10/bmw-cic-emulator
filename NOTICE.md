@@ -21,6 +21,7 @@ any project named here. Product names and trademarks belong to their owners and 
 | `emulator/guest/startup/vendor-qnx650/` | QNX Software Systems | Apache-2.0, notices in the files ([text](LICENSES/Apache-2.0.txt)) | any change to them: Apache-2.0 |
 | `car/apps/aa/hd/c64avc-argb1555.patch` (a change to the c64avc video decoder, which `hd/build-decoder.sh` takes from the bmw-cic-androidauto submodule) | wdijahah (bmw-cic-mmi) and josemalm32 | GPL-3.0 ([text](LICENSES/GPL-3.0.txt)) | the patch: GPL-3.0 |
 | `third_party/qnx632-openssh` (submodule, not copied here) | chundla; OpenSSH: the OpenBSD project and others | BSD-2-Clause; OpenSSH's own licenses | the build recipe `car/installer/build-sshd.sh` |
+| [Bumble](https://github.com/google/bumble) (installed with pip, not copied here), used by `emulator/combox_bt.py` for the simulated Bluetooth chip and phone | Google LLC | Apache-2.0 ([text](LICENSES/Apache-2.0.txt)) | `combox_bt.py` |
 | `car/apps/car/font.h` (letters drawn from the font Barlow) | The Barlow Project Authors | SIL Open Font License 1.1 ([text](car/apps/car/font/OFL.txt)) | the conversion `font/make.swift` |
 
 ## Parts with a noncommercial license

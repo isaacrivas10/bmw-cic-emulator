@@ -30,4 +30,6 @@
 01.005 00
 01.007 0b06
 HAS 01000201
-HAS 01000501
+HAS 01000500
+# the CIC's vehicle service: terminal R (0800, PROVEN-EMU: "ClampR = ON") is on.  Without it the Combox lets a phone go after every call
+TELL 05 00 21f 080000

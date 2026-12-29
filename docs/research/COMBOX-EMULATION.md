@@ -1,4 +1,4 @@
-# The Combox's own software in the emulator (2026-12-28, speech and `servicebroker` 2026-12-29)
+# The Combox's own software in the emulator (2026-12-28, speech, `servicebroker`, Bluetooth chip and phone 2026-12-29)
 
 Goal: run the Combox's programs as we run the CIC's, and fake only the hardware around them; first with a simulated phone, later with a real one.
 Nothing here touches a car. Source of the programs: the dump `COMBOX-FS.md` describes and BMW's PSdZ data. Keys, certificates and accounts are not imported.
@@ -7,7 +7,7 @@ Run it: `python3 emulator/combox.py import ZIP SWEDIR`, then `build`, then `run`
 
 ## What runs
 
-`python3 emulator/combox.py test` checks all of this (40 s).
+`python3 emulator/combox.py test` checks all of this (80 s).
 
 - **PROVEN-EMU: the Combox's kernel, C library and small programs boot** on our QEMU with our startup program; QEMU is unchanged.
 - **PROVEN-EMU: `BMW_MAIN` runs**, attaches to our network chip, goes on the network, and **starts `BMW_APPL` itself**, as in the car. Both stay up.
@@ -21,8 +21,41 @@ Run it: `python3 emulator/combox.py import ZIP SWEDIR`, then `build`, then `run`
   and `/HBpersistence/NormalPersistencyFiles`: without that folder a thread of `BMW_APPL` tries to read it without a pause.
 - **What the last services wait for** (PROVEN, runs with and without): the telephone (50) for the speech subsystem; Bluetooth (54) for `servicebroker`, through
   which `BMW_APPL` finds the services of `scp`. Correction: on 2026-12-28 this file took the speech subsystem to be the reason for both.
-- **Next:** a Bluetooth chip and phone (below), then the link to the emulated CIC. Decided (user, 2026-12-29): no flag; the emulator starts the Combox when
-  the CIC's coding says `PHONE_TYPE=combox` and its files are imported, and leaves it out otherwise.
+- **PROVEN-EMU: a simulated phone works with it as with the car** (next section): search, pairing with a PIN, phone book, calls in both directions.
+- **Next:** the link to the emulated CIC. Decided (user, 2026-12-29): no flag; the emulator starts the Combox when the CIC's coding says
+  `PHONE_TYPE=combox` and its files are imported, and leaves it out otherwise. After that Bluetooth music and the sound.
+
+## A phone (`emulator/combox_bt.py`)
+
+The Combox's own software is unchanged; behind its serial line are a simulated chip and a phone, made with Google's Bumble (`pip install 'bumble==0.0.236'`).
+
+**The chip** (all PROVEN-EMU). The line must be raw (`-E` in `APPL_Startup.cfg`; our `devc-sersci` had it in text mode and changed 0A to 0D 0A).
+
+- Start: CSR commands (0xFC00: `C2`, type16, length16 in words, number16, variable16, status16, data), answered with event 0xFF, type 1, status 0. The Combox writes 13
+  settings (variable 0x7003), the address among them, then restarts the chip (0x4002). **It goes on only after a Command Status for command 0** (`04 0F 04 00 01 00 00`).
+  That rule is in `libpal_bt.so`: `StarRec_PAL_BT_GetStartupCommandList` makes a list of 16 bytes per command: opcode16, length8, data, check of the answer, timeout.
+- Bluetooth 2.0, no secure simple pairing, "authentication" on: the two chips pair while the connection is made, before it is complete.
+- The sound of a call does not go over this line; only the channel for it is made. Where it goes in the hardware is not emulated.
+
+**What the CIC sends and gets** (group.instance function operation data; operations 0 set, 2 start with result, C status, B "still working", F error):
+
+| Step | CIC to Combox | Combox to CIC |
+|---|---|---|
+| subscribe to everything | `001` 0 `00 01 00` | every value once, then each change |
+| Bluetooth on, visible, open for pairing | 54.00 `200`, `420`, `421` 0 `01` | C `01` |
+| a phone wants to pair | | 54.00 `423` C `01`, phone's address |
+| passkey | 54.00 `224` 0: `01` text `00`, address, `00` (01 = refuse) | `423` C `00`, address |
+| connected, some 20 s later, by itself | | 54.00 `221` device list with the name; 50.02 `700` C `01` |
+| ringing | | 50.02 `253` C `00 00 01 00`; `25A` with the number |
+| accept / hang up | 50.02 `255` / `251` 2 `00 01` (call number, 16 bits) | B, then `253` with 2 / 0, C; `254` counts the seconds |
+| dial | 50.02 `250` 2: `01` number `00` | `253` with 3, then 2; `25A` with number and name |
+
+- The call messages are those of the car recording of 2026-12-22 (`COMBOX-MOST.md`): same functions, order and states (PROVEN).
+- A command sent while the one before still works is refused with F `40` (busy).
+- **Ignition:** 05.00 `21F` (TerminalStatus) with `08 00 00` is terminal R on, `00 00 00` off (the other bits: not found). With R off or unknown the Combox ends the phone's
+  connection after each call; that is its own rule. `BMW_MAIN` subscribes to 21 functions of 05.00; `fake-mlb` answers this one (`TELL` in `inic.txt`).
+  Correction: until 2026-12-29 our `inic.txt` had the vehicle service as 05.01, an assumption; the Combox then never subscribed.
+- The phone book comes over the hands-free channel (`AT+CPBS`, `AT+CPBR`), some 20 s after the phone has connected. Not made yet: Bluetooth music, messages, a second phone.
 
 ## What `BMW_MAIN` needs before it starts `BMW_APPL`
 
@@ -83,10 +116,8 @@ Open: it repeats its list of services every 2.5 s, and logs the F answer as "not
 - `scp` is started with the original's command line (`/HBTools/StartUp/APPL_Startup.cfg`). It needs its data folders in `/HBPersistence`, TCP/IP, and
   `/HBRemBoard/tm` pointing to the tools partition (character tables).
 - **The Bluetooth chip** is a CSR chip on a serial line, `/dev/serfpga1` (PROVEN: `pssbss_default.cfg`). Here that is QEMU's first serial line, a socket on
-  the host. After `BSS_GAP_Open` the software writes ordinary HCI over UART (H4), PROVEN-EMU: three CSR commands (opcode 0xFC00), then HCI Reset
-  (`01 03 0c 00`). Nothing answers yet.
-- So the place for a phone is this line: a simulated chip and phone, or a real USB Bluetooth adapter. An adapter with a CSR chip knows the 0xFC00 commands
-  too (INFERRED; none tried).
+  the host, with ordinary HCI over UART (H4). A real USB Bluetooth adapter could take the place of the simulated chip; one with a CSR chip knows the
+  0xFC00 commands too (INFERRED; none tried).
 
 ## Where the partitions come from
 

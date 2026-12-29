@@ -7,16 +7,18 @@
   python3 emulator/combox.py build               fake-mlb and the boot image, var/combox/combox.ifs
   python3 emulator/combox.py run [--trace] [CMD ...]
                                                  boots it, runs the commands at its shell, prints the console and ends.  Default: what the MOST
-                                                 driver was asked, and the system log.  What the phone software writes to the Bluetooth
-                                                 chip is kept in var/runs/combox/bt.bin.  --trace: BMW_MAIN's and BMW_APPL's own
+                                                 driver was asked, and the system log.  Its Bluetooth chip and a phone are simulated
+                                                 (combox_bt.py, needs Bumble); bt.log and bt.bin in var/runs/combox have what they said.  --trace: BMW_MAIN's and BMW_APPL's own
                                                  trace is written too, in the Combox's /hbsystem/multicore/navi/multi
-  python3 emulator/combox.py test                does the Combox boot and answer the CIC
+  python3 emulator/combox.py test                does the Combox boot, answer the CIC, and work with a phone (about 80 s)
 """
+import asyncio
 import glob
+import importlib.util
 import json
+import logging
 import os
 import re
-import socket
 import subprocess
 import sys
 import threading
@@ -45,6 +47,7 @@ WRITABLE = ('HBPersistence', 'HBHK', 'HBLog', 'HBProvisioningDyn', 'HBSWup')
 # the coding, where it differs from BMW's default, in which every service is off.  Byte, bits (table in its CodingAgent, ACTIVE_FBLOCKS)
 CODING = ((42, 0x01),                                            # BT_EIN_AUS: starts Bluetooth, telephone, phone book, microphone
           (42, 0x04))                                            # A2DP_AVRCP_EIN_AUS: music over Bluetooth
+ADDRESS = '02:00:00:C0:4B:01'                                    # the Combox's Bluetooth address, a made-up one (combox.sh)
 ENV = ['PATH=/proc/boot:/bin:/usr/bin:/sbin:/HBMedia/qnx/bin:/HBRemBoard/bin:/HBRemBoard/qnx/tools:/HBPhone/exe:/HBRemBoard/MoCCA:/HBTools/bin:/HBTools/sbin',
        # the Combox's own order (its boot script)
        'LD_LIBRARY_PATH=/proc/boot:/usr/lib:/HBRemBoard/lib:/HBPhone/exe:/HBMedia/qnx/lib:/lib:/lib/dll:/HBMedia/qnx/lib/dll/mmedia:/HBMedia/qnx/lib/dll:/HBTools/lib']
@@ -126,6 +129,8 @@ def spec() -> dict:
     s['links'] += [{'path': n, 'target': '/ram/' + n} for n in WRITABLE]
     s['bootstrap'][0]['src'] = os.path.join(FILES, 'fs0p0/proc/boot/procnto-instr')
     for step in s['script']:
+        if step.get('path') == '/proc/boot/devc-sersci':          # the second line is the Bluetooth chip's: raw, as APPL_Startup.cfg has it
+            step['argv'] = [{'-e': '-E'}.get(x, x) if i > step['argv'].index('scif1') else x for i, x in enumerate(step['argv'])]
         if 'env' in step:
             step['env'] = ENV + ['TERM=vt100', 'HOME=/']
     s['_comment'] = 'made by emulator/combox.py'
@@ -145,28 +150,48 @@ def build():
     subprocess.run([sys.executable, '-I', os.path.join(paths.IMAGE_BUILDER, 'mkifs.py'), out, IMAGE], check=True)
 
 
-def bluetooth(q: Qemu, log: str):
-    """the serial line to the Bluetooth chip: no chip yet, what comes is kept"""
-    c = socket.socket(socket.AF_UNIX)
-    while True:
+class Bluetooth(threading.Thread):
+    """the Bluetooth chip on its serial line, and a phone.  bt.bin: what the Combox sends the chip, bt.log: both directions, in words"""
+    def __init__(self, q: Qemu, out: str):
+        super().__init__(daemon=True)
+        if not importlib.util.find_spec('bumble'):
+            raise SystemExit("the simulated Bluetooth chip needs Bumble: pip install 'bumble==0.0.236' (or this project with [combox])")
+        self.q, self.out, self.phone = q, out, None
+        self.start()
+
+    def run(self):
+        import combox_bt
+        handler = logging.FileHandler(os.path.join(self.out, 'bt.log'), 'w')
+        handler.setFormatter(logging.Formatter('%(relativeCreated)7d %(message)s'))
+        logging.getLogger().addHandler(handler)
+        combox_bt.log.setLevel(logging.INFO)
+        with open(os.path.join(self.out, 'bt.bin'), 'wb', buffering=0) as f:
+            asyncio.run(self.serve(combox_bt, f))
+
+    async def serve(self, combox_bt, copy):
+        self.loop = asyncio.get_running_loop()
+        await combox_bt.serve(self.q.key_path, ADDRESS, copy, lambda phone: setattr(self, 'phone', phone))
+
+    def do(self, what, timeout: float = 40):
+        """what(phone), in the phone's thread; its result, or the error"""
+        async def call():
+            r = what(self.phone)
+            return await r if asyncio.iscoroutine(r) else r
         try:
-            c.connect(q.key_path)
-            break
-        except OSError:
-            time.sleep(0.1)
-    with open(log, 'wb', buffering=0) as f:
-        while data := c.recv(4096):
-            f.write(data)
+            return asyncio.run_coroutine_threadsafe(call(), self.loop).result(timeout)
+        except Exception as e:
+            return e
 
 
-def session(cmds: list[str], trace: bool = False, wait: float = 10) -> str:
-    """boots the image, runs the commands `wait` seconds later (BMW_APPL is up some 5 s after BMW_MAIN); the console from the start on, '' if it did not start"""
+def session(cmds: list, trace: bool = False, wait: float = 10) -> str:
+    """boots the image, runs the commands `wait` seconds later (BMW_APPL is up some 5 s after BMW_MAIN); the console from the start on, '' if it did not start.
+    A command can also be a function: it gets the Bluetooth object"""
     if running_machines() >= 4:
         raise SystemExit('four emulators are running already')
     out = os.path.join(paths.RUNS, 'combox')
     os.makedirs(out, exist_ok=True)
     q = Qemu(paths.QEMU_BIN, IMAGE, out, False, [])
-    threading.Thread(target=bluetooth, args=(q, os.path.join(out, 'bt.bin')), daemon=True).start()
+    bt = Bluetooth(q, out)
     try:
         up = q.wait_for('starting ksh', 30)
         time.sleep(0.5)
@@ -175,6 +200,9 @@ def session(cmds: list[str], trace: bool = False, wait: float = 10) -> str:
         if up:
             time.sleep(wait)
             for i, c in enumerate(cmds):
+                if callable(c):
+                    c(bt)
+                    continue
                 q.type('( %s ) ; echo END-""%d' % (c, i))
                 q.wait_for('END-%d' % i, 30)
     finally:
@@ -192,33 +220,82 @@ def run(cmds: list[str], trace: bool) -> int:
     return 0 if text else 1
 
 
+def most(*messages) -> str:
+    """shell text: MOST messages from the CIC (0100) to the Combox, each (group, instance, function, operation, data).  Operations: 0 set, 1 get, 2 start"""
+    out = []
+    for group, instance, function, op, data in messages:
+        m = bytes((7, 5, 2, 0x10, 1, 0, group, instance)) + (function << 4 | op).to_bytes(2, 'big') + len(data).to_bytes(2, 'big') + data
+        out.append('echo "%s" > /dev/mlb/say; sleep 1' % (len(m).to_bytes(2, 'big') + m).hex(' '))
+    return '; '.join(out)
+
+
 def test() -> int:
-    """does the Combox boot: its programs, its services on the network, an answer to the CIC, the Bluetooth chip's line"""
+    """does the Combox boot, are its services on the network, and does a phone work with it as the CIC would use it: search, pair with a PIN, calls"""
     services = {'5400': 'Bluetooth', '5001': 'telephone, built in', '5002': 'telephone over Bluetooth', '5100': 'phone book', '2600': 'microphone',
                 '240E': 'music over Bluetooth', 'DC02': 'online connections', 'DD02': 'online data', 'DD03': 'online data, provisioning'}
-    asked = {'54 00': 'Bluetooth', '50 02': 'telephone', '51 00': 'phone book'}
-    # from the CIC (0100): which functions do you have
-    ask = '; '.join('echo "00 0c 07 05 02 10 01 00 %s 00 01 00 00" > /dev/mlb/say; sleep 1' % who for who in asked)
-    pids = 'pidin -F "PIDS %a %N"'
-    text = session([pids, 'echo "CALL test:3 BSS_GAP_Open;" > /dev/scp_pss; sleep 15', ask, pids, 'cat mlb.txt', 'sloginfo'], wait=15)
+    pids, seen, caller, contact = 'pidin -F "PIDS %a %N"', {}, '+493023125009', '+493023125002'
+    first_call = b'\0\1'
+
+    def wait(bt, event, seconds):
+        end = time.time() + seconds
+        while time.time() < end and not (bt.phone and event in bt.phone.events):
+            time.sleep(0.2)
+
+    def pair(bt):
+        seen['found'] = bt.do(lambda phone: phone.search())
+        threading.Thread(target=bt.do, args=(lambda phone: phone.connect(ADDRESS, '1234'),), daemon=True).start()
+        time.sleep(2)
+
+    def ring(bt):
+        wait(bt, 'hands-free', 30)
+        time.sleep(4)
+        bt.do(lambda phone: phone.ring(caller))
+        time.sleep(3)
+
+    def look(bt):
+        wait(bt, 'call ended', 5)
+        time.sleep(3)                                            # it reads the phone book after the call
+
+    def end(bt):
+        time.sleep(4)
+        seen['phone'] = bt.phone.events
+    text = session([pids,
+                    # subscribe to Bluetooth and telephone, ask each for its functions; Bluetooth on, visible, open for pairing
+                    most((0x54, 0, 1, 0, b'\0\1\0'), (0x50, 2, 1, 0, b'\0\1\0'), (0x54, 0, 0, 1, b''), (0x50, 2, 0, 1, b''), (0x51, 0, 0, 1, b''), (0x54, 0, 0x200, 0, b'\1')), 'sleep 2',
+                    most((0x54, 0, 0x420, 0, b'\1'), (0x54, 0, 0x421, 0, b'\1')), pair,
+                    most((0x54, 0, 0x224, 0, b'\x011234\0' + bytes.fromhex('020000000f01') + b'\0')), ring,
+                    most((0x50, 2, 0x255, 2, first_call)), 'sleep 4', most((0x50, 2, 0x251, 2, first_call)), look,
+                    most((0x50, 2, 0x250, 2, b'\1' + contact.encode() + b'\0')), end, pids, 'cat mlb.txt', 'sloginfo'], wait=9)
     if not text:
         return 1
-    part = [text[text.find('END-""%d' % i):text.find('\nEND-%d' % i)] for i in range(6)]
 
     def alive(t):
         return {n: sorted(re.findall(r'PIDS +(\d+) \S*%s\s' % n, t)) for n in ('BMW_MAIN', 'BMW_APPL', 'servicebroker', 'scp')}
-    first, last = alive(part[0]), alive(part[3])
-    with open(os.path.join(paths.RUNS, 'combox', 'bt.bin'), 'rb') as f:
-        bt = f.read()
-    log = part[5]
-    checks = [('BMW_MAIN, BMW_APPL, servicebroker and two scp (phone, speech) run, and the same ones 18 s later',
+    half = text.find('PIDS', text.find('/dev/mlb/say'))
+    first, last = alive(text[:half]), alive(text[half:])
+    said = [bytes.fromhex(m) for m in re.findall(r'WRITE mod1 \d+: ((?:[0-9a-f]{2} ?)+)', text)]
+    to_cic = [(b[6], b[7], b[8] << 4 | b[9] >> 4, b[9] & 15, b[12:]) for b in said if len(b) >= 12 and b[2:6] == b'\5\4\1\0']
+
+    def cic(group, instance, function, op, has=b''):
+        """did the CIC get this message, with these bytes in it"""
+        return any(m[:4] == (group, instance, function, op) and has in m[4] for m in to_cic)
+    states = [m[4][2] for m in to_cic if m[:4] == (0x50, 2, 0x253, 12) and len(m[4]) > 2]
+    events = seen.get('phone', [])
+    checks = [('BMW_MAIN, BMW_APPL, servicebroker and two scp (phone, speech) run, and the same ones at the end',
                [len(p) for p in first.values()] == [1, 1, 1, 2] and first == last, '%s %s' % (first, last)),
-              ('no network error, no restart', not re.search('NetServiceError|terminating application|WatchDogReset', log), ' '.join(re.findall('NetServiceError.*', log)))]
-    checks += [('registered on the network: %s (%s)' % (what, key), 'FBlock %s registered' % key in log, '') for key, what in services.items()]
-    checks += [('%s answers the CIC with its list of functions' % what, bool(re.search(r'WRITE mod1 \d+: .. .. 05 04 01 00 %s 00 0c' % who, part[4])), '') for who, what in asked.items()]
-    checks += [('Bluetooth switched on: HCI Reset on the line to the chip', b'\x01\x03\x0c\x00' in bt, bt.hex())]
-    for what, ok, seen in checks:
-        console.good(what) if ok else console.bad('%s: %s' % (what, seen or 'no'))
+              ('no network error, no restart', not re.search('NetServiceError|terminating application|WatchDogReset', text), ' '.join(re.findall('NetServiceError.*', text)))]
+    checks += [('registered on the network: %s (%s)' % (what, key), 'FBlock %s registered' % key in text, '') for key, what in services.items()]
+    checks += [('%s answers the CIC with its list of functions' % what, cic(group, instance, 0, 12), '') for group, instance, what in ((0x54, 0, 'Bluetooth'), (0x50, 2, 'telephone'), (0x51, 0, 'phone book'))]
+    checks += [('the CIC switches Bluetooth on; the phone finds the car by its name', str(seen.get('found', '')).startswith("{'%s': 'BMW " % ADDRESS), str(seen.get('found'))),
+               ('the Combox asks the CIC for the passkey; with it the two pair and connect', cic(0x54, 0, 0x423, 12, b'\1\2\0\0\0\x0f\1') and events[:2] == ['paired', 'connected'], str(events)),
+               ('it connects hands-free by itself and tells the CIC the phone\'s name', 'hands-free' in events and cic(0x54, 0, 0x221, 12, b'Emulator phone'), str(events)),
+               ('the phone rings: the CIC gets the number', cic(0x50, 2, 0x25A, 12, caller.encode()), ''),
+               ('the CIC accepts, talks, hangs up', events[3:6] == ['ringing: ' + caller, 'call', 'call ended'], str(events)),
+               ('the phone stays connected; the CIC dials, the Combox knows the name from the phone\'s phone book',
+                events[6:] == ['dialled: ' + contact, 'call'] and cic(0x50, 2, 0x25A, 12, b'Ben Example'), str(events)),
+               ('call states as in the car: ringing 1, call 2, none 0, dialling 3, call 2', [x for i, x in enumerate(states) if i == 0 or x != states[i - 1]] == [0, 1, 2, 0, 3, 2], str(states))]
+    for what, ok, got in checks:
+        console.good(what) if ok else console.bad('%s: %s' % (what, got or 'no'))
     return 0 if all(ok for _, ok, _ in checks) else 1
 
 

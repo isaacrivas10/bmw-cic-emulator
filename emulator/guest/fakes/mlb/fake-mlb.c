@@ -7,8 +7,9 @@
  * and all of them are reported when BMW_MAIN begins to attach to the chip (function 300 set to 1; 2 = attached): BMW_MAIN waits until it has seen each once.
  * The MOST standard's functions of every device, its NetBlock (group 01), go through queue 0; the chip has some of them itself.
  * The other devices, by the network master (in the car the CIC): 1 s after BMW_MAIN has attached it says that the network is complete, and it
- * answers who has a group (the MOST standard's registry).
- * Start values: the VALUES file, per line "FKT HEX", "01.FKT HEX" for the NetBlock, "HAS HEX" for a device's address, group and instance.  Everything that passes is printed on stdout.
+ * answers who has a group (the MOST standard's registry).  A function of the CIC with a value (TELL) is reported to who subscribes to it or asks for it.
+ * Start values: the VALUES file, per line "FKT HEX", "01.FKT HEX" for the NetBlock, "HAS HEX" for a device's address, group and instance,
+ * "TELL GROUP INSTANCE FKT HEX" for a value of the CIC's.  Everything that passes is printed on stdout.
  * To try a message: echo "HEX" > /dev/mlb/say gives BMW_MAIN these bytes.
  * usage: fake-mlb VALUES */
 #include <stdio.h>
@@ -68,6 +69,8 @@ static void registry(int group)                                                 
     if (!n) { v[0] = 7; v[1] = group; most(0x100, 2, 1, 0xa01, 15, v, 2); return; }        /* not available */
     most(0x100, 2, 1, 0xa01, 12, v, n);
 }
+static struct { int group, inst, fkt, n; unsigned char v[64]; } T[32]; static int nt;                    /* what the CIC reports: TELL */
+static void tell(int group, int inst, int fkt) { int i; for (i = 0; i < nt; i++) if (T[i].group == group && T[i].inst == inst && T[i].fkt == fkt) most(0x100, group, inst, fkt, 12, T[i].v, T[i].n); }
 static void own(const unsigned char *v, int n)                                   /* the groups the Combox says it has: group, instance; at address 0101 (inic.txt) */
 {
     int i, j;
@@ -84,6 +87,7 @@ static void values(const char *file)
     char l[256], hex[200]; int k, nb; unsigned f; FILE *p = file ? fopen(file, "r") : 0;
     while (p && fgets(l, sizeof l, p)) {
         if (!strncmp(l, "HAS ", 4)) { if (ng < 64 && unhex(l + 4, G[ng].v) == 4) ng++; continue; }
+        if (!strncmp(l, "TELL ", 5)) { if (nt < 32 && sscanf(l + 5, "%x %x %x %199s", &T[nt].group, &T[nt].inst, &T[nt].fkt, hex) == 4) { T[nt].n = unhex(hex, T[nt].v); nt++; } continue; }
         nb = strncmp(l, "01.", 3) ? 0 : 3;
         if (*l != '#' && sscanf(l + nb, "%x %199s", &f, hex) == 2 && (k = function(f + (nb ? NETBLOCK : 0), 1)) >= 0) F[k].n = unhex(hex, F[k].v);
     }
@@ -100,6 +104,8 @@ static void inic(const unsigned char *b, int n)
     if (queue == 0 && b[2] >= 5 && n >= 4 && m[-4] == 1 && m[-3] == 0) {         /* to the network master: the header ends with address, group, instance */
         if (m[-2] == 2 && m[0] == 0xa0 && m[1] == 0x11 && n >= 5) registry(m[4]);                        /* its registry, asked for one group */
         if (m[-2] == 1 && m[0] == 0 && m[1] == 0x0c) own(m + 4, n - 4);                                  /* the Combox's groups */
+        if (m[0] == 0 && m[1] == 0x10 && n >= 9 && m[4] == 1) for (k = 7; k + 1 < n; k += 2) tell(m[-2], m[-1], m[k] << 8 | m[k + 1]);          /* subscribes: 1, its address, functions */
+        if (n >= 4 && (m[1] & 15) == 1) tell(m[-2], m[-1], m[0] << 4 | m[1] >> 4);                       /* asks */
         return;
     }
     if (n < 4 || (queue != 2 && !(queue == 0 && b[2] == 5 && b[4] == 1 && b[5] == 0x10 && b[6] == 1))) return;

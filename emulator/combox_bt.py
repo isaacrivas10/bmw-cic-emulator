@@ -1,0 +1,504 @@
+"""The hardware on the Combox's Bluetooth line: the chip it was built with (a CSR on a serial line, HCI over UART), simulated with
+Google's Bumble (Apache-2.0, https://github.com/google/bumble).  docs/research/COMBOX-EMULATION.md
+
+The Combox's own software is on one side of the chip.  The other side is the air: a Bumble LocalLink, with a phone on it."""
+import asyncio
+import logging
+import os
+import struct
+from types import SimpleNamespace
+
+from bumble import core, hci, hfp, lmp, rfcomm
+from bumble.controller import Controller
+from bumble.device import Device, DeviceConfiguration
+from bumble.hci import HCI_ErrorCode as Err
+from bumble.hci import LmpFeatureMask as F
+from bumble.host import Host
+from bumble.link import LocalLink
+from bumble.transport.common import AsyncPipeSink
+
+log = logging.getLogger('combox.bt')
+BCCMD = 0xFC00                                                   # CSR's own command: 0xC2, then type, length, number, variable, status (16 bits each), data
+WARM_RESET = 0x4002
+# settings that are only kept and read back: command to read, to write, value after the start; True: one per connection (the handle comes first)
+SETTINGS = [(0x0C15, 0x0C16, 'a01f', False),                     # connection accept timeout
+            (0x0C17, 0x0C18, '0020', False),                     # page timeout
+            (0x0C1B, 0x0C1C, '00081200', False),                 # page scan
+            (0x0C1D, 0x0C1E, '00101200', False),                 # inquiry scan
+            (0x0C1F, 0x0C20, '00', False),                       # authentication
+            (0x0C21, 0x0C22, '00', False),                       # encryption
+            (0x0C25, 0x0C26, '6000', False),                     # voice
+            (0x0C27, 0x0C28, '0000', True),                      # flush timeout
+            (0x0C36, 0x0C37, '007d', True),                      # link supervision timeout
+            (0x0C39, 0x0C3A, '01338b9e', False),                 # access codes
+            (0x0C42, 0x0C43, '00', False),                       # inquiry scan type
+            (0x0C44, 0x0C45, '00', False),                       # inquiry mode: 1 = results with the signal strength
+            (0x0C46, 0x0C47, '00', False),                       # page scan type
+            (0x080C, 0x080D, '0000', True),                      # link policy
+            (0x080E, 0x080F, '0000', False)]                     # link policy of new connections
+READ, WRITE = {r: (w, v, c) for r, w, v, c in SETTINGS}, {w: (r, v, c) for r, w, v, c in SETTINGS}
+
+
+class Pairing:
+    """one authentication on the air, between two chips: with the key both have, else with a PIN"""
+    def __init__(self, first, second, then=None):
+        self.chips, self.pins, self.then = (first, second), {}, then
+        first.pairings[second.public_address] = second.pairings[first.public_address] = self
+        first.event(0x17, bytes(second.public_address))                              # Link Key Request
+
+    def other(self, chip):
+        return self.chips[chip is self.chips[0]]
+
+    def end(self, status):
+        first, second = self.chips
+        for c in self.chips:
+            c.pairings.pop(self.other(c).public_address, None)
+        if self.then:
+            self.then(status)
+        elif handle := first.handle_of(second.public_address):
+            first.event(0x06, struct.pack('<BH', status, handle))                    # Authentication Complete
+
+    def key(self, chip, key):
+        """`chip`'s host has this key (None: none)"""
+        first, second = self.chips
+        if chip is first:
+            self.first_key = key
+            if key:
+                second.event(0x17, bytes(first.public_address))                      # Link Key Request
+            else:
+                for c in self.chips:
+                    c.event(0x16, bytes(self.other(c).public_address))               # PIN Code Request
+        else:
+            self.end(Err.SUCCESS if key == self.first_key else Err.PIN_OR_KEY_MISSING_ERROR)
+
+    def pin(self, chip, pin):
+        self.pins[chip] = pin
+        if pin is None:
+            self.end(Err.PIN_OR_KEY_MISSING_ERROR)
+        elif len(self.pins) == 2:
+            if len(set(self.pins.values())) == 1:
+                key = os.urandom(16)
+                for c in self.chips:
+                    c.event(0x18, bytes(self.other(c).public_address) + key + b'\0')   # Link Key Notification, combination key
+                self.end(Err.SUCCESS)
+            else:
+                self.end(Err.AUTHENTICATION_FAILURE_ERROR)
+
+
+class Chip(Controller):
+    """a classic-only chip of 2007: Bluetooth 2.0, no secure simple pairing.  Bumble's Controller has the connections; here is what it lacks"""
+    hci_version = lmp_version = hci.HCI_VERSION_BLUETOOTH_CORE_2_0_EDR
+    manufacturer_company_identifier = 10                         # Cambridge Silicon Radio
+    lmp_features = (F.LMP_3_SLOT_PACKETS | F.LMP_5_SLOT_PACKETS | F.ENCRYPTION | F.ROLE_SWITCH | F.SNIFF_MODE | F.SCO_LINK | F.HV2_PACKETS | F.HV3_PACKETS
+                    | F.EXTENDED_SCO_LINK_EV3_PACKETS)
+    lmp_features_max_page_number = 0
+    acl_data_packet_length = 310
+    total_num_acl_data_packets = 10
+
+    def __init__(self, *args, **kw):
+        super().__init__(*args, **kw)
+        self.settings, self.pairings, self.device_class = {}, {}, 0
+
+    # -- to the host --------------------------------------------------------------------------------------------------------------------------
+    def send_hci_packet(self, packet):
+        if isinstance(packet, hci.HCI_Connection_Request_Event) and (peer := self.peer(packet.bd_addr)):
+            packet = hci.HCI_Connection_Request_Event(bd_addr=packet.bd_addr, class_of_device=peer.device_class, link_type=packet.link_type)
+        if not isinstance(packet, hci.HCI_AclDataPacket):
+            log.info('%s -> %s', self.name, ' '.join(str(packet).split()))
+        super().send_hci_packet(packet)
+
+    def event(self, code, parameters: bytes):
+        self.send_hci_packet(hci.HCI_Event.from_bytes(bytes((hci.HCI_EVENT_PACKET, code, len(parameters))) + parameters))
+
+    def complete(self, op, data=b''):
+        """Command Complete, success"""
+        log.info('%s -> %04x done %s', self.name, op, data.hex())
+        p = struct.pack('<BHB', 1, op, 0) + data
+        asyncio.get_running_loop().call_soon(self.host.on_packet, bytes((hci.HCI_EVENT_PACKET, 0x0E, len(p))) + p)
+
+    def status(self, op, status=Err.SUCCESS):
+        self._send_hci_command_status(status, op)
+
+    # -- the air -----------------------------------------------------------------------------------------------------------------------------
+    def peer(self, address):
+        return self.link.find_classic_controller(address)
+
+    def handle_of(self, address):
+        c = self.classic_connections.get(address)
+        return c and c.handle
+
+    # -- from the host -----------------------------------------------------------------------------------------------------------------------
+    def on_hci_command(self, command):
+        log.warning('%s: command %04x is not known here', self.name, command.op_code)
+        self.status(command.op_code, Err.UNKNOWN_HCI_COMMAND_ERROR)
+
+    def on_hci_command_packet(self, command):
+        op, p = command.op_code, command.parameters
+        log.info('%s <- %s', self.name, ' '.join(str(command).split()))
+        if op == hci.HCI_RESET_COMMAND:
+            self.settings, self.pairings = {}, {}
+        elif op == hci.HCI_WRITE_CLASS_OF_DEVICE_COMMAND:
+            self.device_class = int.from_bytes(p[:3], 'little')
+        if op in WRITE:
+            _, _, of_connection = WRITE[op]
+            key = (op, p[:2]) if of_connection else op
+            self.settings[key] = p[2:] if of_connection else p
+            self.complete(op, p[:2] if of_connection else b'')
+        elif op in READ:
+            w, value, of_connection = READ[op]
+            key = (w, p[:2]) if of_connection else w
+            self.complete(op, (p[:2] if of_connection else b'') + self.settings.get(key, bytes.fromhex(value)))
+        elif handler := getattr(self, 'do_%04x' % op, None):
+            handler(op, p)
+        else:
+            super().on_hci_command_packet(command)
+
+    def do_fc00(self, op, p):                                    # BCCMD
+        kind, words, number, variable, _ = struct.unpack_from('<5H', p, 1)
+        if variable == WARM_RESET:
+            # the chip starts again: no answer, then a Command Status for no command, which libpal_bt waits for (0x1506)
+            asyncio.get_running_loop().call_later(0.2, self.status, 0)
+        else:                                                    # GETRESP, all done; what was asked for: as it came
+            self.event(0xFF, b'\xc2' + struct.pack('<5H', 1, words, number, variable, 0) + p[11:])
+
+    def do_0c35(self, op, p):                                    # Host Number Of Completed Packets: has no answer
+        pass
+
+    def do_0c05(self, op, p):                                    # event filter
+        self.complete(op)
+
+    def do_0c0d(self, op, p):                                    # keys kept in the chip: none
+        self.complete(op, struct.pack('<HH', 0, 0))
+
+    def do_0c11(self, op, p):
+        self.complete(op, b'\0')
+
+    def do_0c12(self, op, p):
+        self.complete(op, struct.pack('<H', 0))
+
+    def do_0c19(self, op, p):                                    # scan enable
+        self.complete(op, bytes((self.classic_scan_enable,)))
+
+    def do_0c2d(self, op, p):                                    # transmit power
+        self.complete(op, p[:2] + b'\0')
+
+    def do_0c38(self, op, p):                                    # number of access codes
+        self.complete(op, b'\x02')
+
+    def do_0809(self, op, p):                                    # role
+        c = self.find_classic_connection_by_handle(*struct.unpack('<H', p[:2]))
+        self.complete(op, p[:2] + bytes((c.role if c else 0,)))
+
+    def do_1403(self, op, p):                                    # link quality
+        self.complete(op, p[:2] + b'\xff')
+
+    def do_1405(self, op, p):                                    # signal strength
+        self.complete(op, p[:2] + b'\0')
+
+    def do_0401(self, op, p):                                    # search devices
+        self.status(op)
+        self.search = asyncio.get_running_loop().create_task(self.searching())
+
+    async def searching(self):
+        await asyncio.sleep(1)
+        for c in self.link.controllers:
+            if c is not self and c.classic_scan_enable & 1:
+                rssi = self.settings.get(0x0C45, b'\0')[0]
+                self.event(0x22 if rssi else 0x02, b'\1' + bytes(c.public_address) + (b'\1\0' if rssi else b'\1\0\0') + c.device_class.to_bytes(3, 'little') + b'\0\0' + (b'\xd0' if rssi else b''))
+        await asyncio.sleep(2)
+        self.event(0x01, b'\0')
+
+    def do_0402(self, op, p):                                    # end the search
+        self.search.cancel()
+        self.complete(op)
+
+    def on_hci_create_connection_command(self, command):
+        if (peer := self.peer(command.bd_addr)) and peer.classic_scan_enable & 2:
+            return super().on_hci_create_connection_command(command)
+        self.status(command.op_code)
+        asyncio.get_running_loop().call_later(5, self.on_classic_connection_complete, command.bd_addr, Err.PAGE_TIMEOUT_ERROR)
+
+    def on_hci_accept_connection_request_command(self, command):
+        """with "authentication" set in one of the chips, the two pair before the connection is complete"""
+        peer = self.peer(command.bd_addr)
+        first = next((c for c in (self, peer) if c.settings.get(0x0C20) == b'\1'), None)
+        if not first or peer.public_address not in self.classic_connections:
+            return super().on_hci_accept_connection_request_command(command)
+
+        def then(status):
+            if status == Err.SUCCESS:
+                self._send_hci_command_status = lambda *_: None  # said already
+                Controller.on_hci_accept_connection_request_command(self, command)
+                del self._send_hci_command_status
+            else:
+                self.refuse(peer.public_address, status)
+        self.status(command.op_code)
+        Pairing(first, self if first is peer else peer, then)
+
+    def refuse(self, address, reason):
+        self.classic_connections.pop(address, None)
+        self.send_lmp_packet(address, lmp.LmpNotAccepted(lmp.Opcode.LMP_HOST_CONNECTION_REQ, reason))
+        self.on_classic_connection_complete(address, reason)
+
+    def do_040a(self, op, p):                                    # refuse a connection
+        self.status(op)
+        self.refuse(hci.Address(p[:6], hci.Address.PUBLIC_DEVICE_ADDRESS), p[6])
+
+    def on_hci_remote_name_request_command(self, command):
+        if self.peer(command.bd_addr):
+            return super().on_hci_remote_name_request_command(command)
+        self.status(command.op_code)
+        asyncio.get_running_loop().call_later(5, self.event, 0x07, bytes((Err.PAGE_TIMEOUT_ERROR,)) + bytes(command.bd_addr) + bytes(248))
+
+    def do_040f(self, op, p):                                    # packet types
+        self.status(op)
+        self.event(0x1D, b'\0' + p[:4])
+
+    def do_041d(self, op, p):                                    # the other chip's version
+        c = self.find_classic_connection_by_handle(*struct.unpack('<H', p[:2]))
+        peer = self.peer(c.peer_address)
+        self.status(op)
+        self.event(0x0C, b'\0' + p[:2] + struct.pack('<BHH', peer.lmp_version, peer.manufacturer_company_identifier, peer.lmp_subversion))
+
+    def do_041f(self, op, p):                                    # clock offset
+        self.status(op)
+        self.event(0x1C, b'\0' + p[:2] + b'\0\0')
+
+    def do_0807(self, op, p):                                    # quality of service
+        self.status(op)
+        self.event(0x0D, b'\0' + p)
+
+    # -- pairing ------------------------------------------------------------------------------------------------------------------------------
+    def do_0411(self, op, p):                                    # Authentication Requested
+        self.status(op)
+        Pairing(self, self.peer(self.find_classic_connection_by_handle(*struct.unpack('<H', p[:2])).peer_address))
+
+    def pairing(self, op, p):
+        self.complete(op, p[:6])
+        return self.pairings.get(hci.Address(p[:6], hci.Address.PUBLIC_DEVICE_ADDRESS))
+
+    def do_040b(self, op, p):                                    # the key
+        if a := self.pairing(op, p):
+            a.key(self, p[6:22])
+
+    def do_040c(self, op, p):                                    # no key
+        if a := self.pairing(op, p):
+            a.key(self, None)
+
+    def do_040d(self, op, p):                                    # the PIN
+        if a := self.pairing(op, p):
+            a.pin(self, p[7:7 + p[6]])
+
+    def do_040e(self, op, p):                                    # no PIN
+        if a := self.pairing(op, p):
+            a.pin(self, None)
+
+    def do_0413(self, op, p):                                    # encryption
+        c = self.find_classic_connection_by_handle(*struct.unpack('<H', p[:2]))
+        peer = self.peer(c.peer_address)
+        self.status(op)
+        self.event(0x08, b'\0' + p[:3])
+        peer.event(0x08, struct.pack('<BHB', 0, peer.handle_of(self.public_address), p[2]))
+
+    # -- the sound of a call: only that the channel is there; the sound itself goes from the chip to the audio hardware, not over this line -----
+    def do_0428(self, op, p):
+        self.on_hci_enhanced_setup_synchronous_connection_command(SimpleNamespace(op_code=op, connection_handle=struct.unpack('<H', p[:2])[0]))
+
+    def do_0429(self, op, p):
+        self.on_hci_enhanced_accept_synchronous_connection_request_command(SimpleNamespace(op_code=op, bd_addr=hci.Address(p[:6], hci.Address.PUBLIC_DEVICE_ADDRESS)))
+
+
+
+CONTACTS = [('Anna Example', '+493023125001'), ('Ben Example', '+493023125002'), ('Clara Example', '+493023125003')]   # numbers reserved for films
+
+
+class HandsFree(hfp.AgProtocol):
+    """Bumble's phone side of a hands-free connection, with what a car of 2009 asks for besides: maker and model, the phone book"""
+    ANSWERS = {'ATE0': '', '+CGMI': 'Emulator', '+CGMM': 'Emulator phone', '+CGMR': '1', '+CGSN': '000000000000000', '+GMI': 'Emulator', '+GMM': 'Emulator phone', '+GMR': '1', '+CIMI': '001010000000001',
+               '+CSCS=?': '+CSCS: ("UTF-8","GSM")', '+CSCS?': '+CSCS: "UTF-8"',
+               '+CSCS="UTF-8"': '', '+COPS=3,0': '', '+COPS?': '+COPS: 0,0,"Emulator"', '+CREG?': '+CREG: 0,1', '+CREG=1': '', '+CSQ': '+CSQ: 25,99', '+CBC': '+CBC: 0,100',
+               '+CPIN?': '+CPIN: READY', '+CNUM': '+CNUM: ,"+493023125000",145,,4', '+NREC=0': '', '+CPBS=?': '+CPBS: ("ME")', '+CPBS?': '+CPBS: "ME",%d,100' % len(CONTACTS),
+               '+CPBS="ME"': '', '+CPBR=?': '+CPBR: (1-%d),40,30' % len(CONTACTS)}
+
+    def _read_at(self, data: bytes):
+        self.read_buffer.extend(data)
+        while (end := self.read_buffer.find(b'\r')) >= 0:
+            line, self.read_buffer = self.read_buffer[:end].decode(errors='replace').strip(), self.read_buffer[end + 1:]
+            log.info('PHONE is asked %s', line)
+            command = line.removeprefix('AT') if line.startswith('AT+') else line
+            if command in self.ANSWERS:
+                if self.ANSWERS[command]:
+                    self.send_response(self.ANSWERS[command])
+                self.send_ok()
+            elif command.startswith('+CPBR='):
+                first, _, last = command[6:].partition(',')
+                for i, (name, number) in list(enumerate(CONTACTS, 1))[int(first) - 1:int(last or first)]:
+                    self.send_response('+CPBR: %d,"%s",145,"%s"' % (i, number, name))
+                self.send_ok()
+            else:                                                # Bumble's own; it takes one line at a time and does not answer what it cannot read
+                rest, self.read_buffer = self.read_buffer, bytearray()
+                try:
+                    super()._read_at(line.encode() + b'\r')
+                except (hfp.HfpProtocolError, TypeError, ValueError):
+                    self.send_error()
+                self.read_buffer = rest
+
+
+class PhoneDevice(Device):
+    """a Bumble device that knows its PIN: the car asks for it before there is a connection"""
+    pin = '0000'
+
+    def on_pin_code_request(self, address):
+        pin = self.pin.encode()
+        asyncio.get_running_loop().create_task(self.host.send_sync_command(
+            hci.HCI_PIN_Code_Request_Reply_Command(bd_addr=address, pin_code_length=len(pin), pin_code=pin.ljust(16, b'\0'))))
+
+
+class Phone:
+    """a phone with hands-free calls.  `calls`: what happened, in words"""
+    def __init__(self, link, address='02:00:00:00:0F:01', name='Emulator phone'):
+        self.name, self.keys, self.events, self.ag, self.connection, self.call, self.ringing = name, {}, [], None, None, None, None
+        chip = Chip('phone', link=link, public_address=address)
+        self.device = PhoneDevice(host=Host(chip, AsyncPipeSink(chip)), config=DeviceConfiguration(
+            name=name, address=hci.Address(address), class_of_device=0x5A020C, le_enabled=False, classic_enabled=True, classic_ssp_enabled=False, classic_sc_enabled=False))
+        f, i = hfp.AgFeature, hfp.AgIndicatorState
+        self.config = hfp.AgConfiguration(
+            supported_ag_features=[f.REJECT_CALL, f.ENHANCED_CALL_STATUS, f.THREE_WAY_CALLING],
+            supported_ag_indicators=[i.service(), i.call(), i.callsetup(), i.callheld(), i.signal(), i.roam(), i.battchg()],
+            supported_hf_indicators=[], supported_audio_codecs=[hfp.AudioCodec.CVSD],
+            supported_ag_call_hold_operations=[hfp.CallHoldOperation.RELEASE_ALL_HELD_CALLS, hfp.CallHoldOperation.RELEASE_ALL_ACTIVE_CALLS,
+                                               hfp.CallHoldOperation.HOLD_ALL_ACTIVE_CALLS])
+
+    def note(self, what):
+        log.info('PHONE %s', what)
+        self.events.append(what)
+
+    async def start(self):
+        async def key(address):
+            return self.keys.get(address)
+        self.device.host.link_key_provider = key
+        self.device.host.on('link_key', lambda address, key, kind: (self.keys.__setitem__(address, key), self.note('paired')))
+        self.device.on('connection', self.connected)
+        await self.device.power_on()
+        channel = rfcomm.Server(self.device).listen(self.hands_free)
+        self.device.sdp_service_records = {0x10001: hfp.make_ag_sdp_records(0x10001, channel, self.config, hfp.ProfileVersion.V1_5)}
+
+    def connected(self, connection):
+        self.connection = connection
+        self.note('connected')
+        connection.on('disconnection', lambda reason: self.note('disconnected'))
+
+    async def search(self) -> dict:
+        """the visible devices: address -> name"""
+        found, done = [], asyncio.Event()
+        self.device.on('inquiry_result', lambda address, *_: found.append(address))
+        self.device.host.on('inquiry_complete', done.set)
+        await self.device.start_discovery(auto_restart=False)
+        await asyncio.wait_for(done.wait(), 10)
+        return {str(a).removesuffix('/P'): await self.device.request_remote_name(a) for a in found}
+
+    async def connect(self, address: str, pin: str):
+        self.device.pin = pin
+        return await self.device.connect(hci.Address(address, hci.Address.PUBLIC_DEVICE_ADDRESS), transport=core.PhysicalTransport.BR_EDR, timeout=30)
+
+    # -- hands-free ---------------------------------------------------------------------------------------------------------------------------
+    def hands_free(self, dlc):
+        self.ag = ag = HandsFree(dlc, self.config)
+        ag.on('slc_complete', lambda: 'hands-free' in self.events or self.note('hands-free'))
+        ag.on('dial', self.dial)
+        ag.on('answer', self.answer)
+        ag.on('hang_up', self.hang_up)
+        for indicator, value in ((hfp.AgIndicator.SERVICE, 1), (hfp.AgIndicator.SIGNAL, 4), (hfp.AgIndicator.BATTERY_CHARGE, 5)):
+            next(s for s in ag.ag_indicators if s.indicator == indicator).current_status = value
+
+    def show(self, status, direction=None, number=None):
+        """the call as the car sees it; None: no call"""
+        setup = {hfp.CallInfoStatus.INCOMING: 1, hfp.CallInfoStatus.DIALING: 2, hfp.CallInfoStatus.ALERTING: 3}.get(status, 0)
+        if self.ringing:
+            self.ringing.cancel()
+            self.ringing = None
+        if status is None:
+            self.call, self.ag.calls = None, []
+        else:
+            if not self.call:
+                self.call = hfp.CallInfo(index=1, direction=direction, status=status, mode=hfp.CallInfoMode.VOICE, multi_party=hfp.CallInfoMultiParty.NOT_IN_CONFERENCE, number=number, type=129)
+            self.call.status, self.ag.calls = status, [self.call]
+        self.ag.update_ag_indicator(hfp.AgIndicator.CALL, int(status == hfp.CallInfoStatus.ACTIVE))
+        self.ag.update_ag_indicator(hfp.AgIndicator.CALL_SETUP, setup)
+
+    def ring(self, number: str):
+        """somebody calls the phone"""
+        self.note('ringing: ' + number)
+        self.show(hfp.CallInfoStatus.INCOMING, hfp.CallInfoDirection.MOBILE_TERMINATED_CALL, number)
+
+        async def ringing():
+            while True:
+                self.ag.send_ring()
+                if self.ag.cli_notification_enabled:
+                    self.ag.send_cli_notification(hfp.CallLineIdentification(number=number, type=129))
+                await asyncio.sleep(3)
+        self.ringing = asyncio.get_running_loop().create_task(ringing())
+
+    def dial(self, number: str):
+        """the car dials: it rings at the other end for 2 s, then somebody answers"""
+        number = number.rstrip(';')
+        self.note('dialled: ' + number)
+        self.show(hfp.CallInfoStatus.DIALING, hfp.CallInfoDirection.MOBILE_ORIGINATED_CALL, number)
+        loop = asyncio.get_running_loop()
+        loop.call_later(1, lambda: self.call and self.show(hfp.CallInfoStatus.ALERTING))
+        loop.call_later(3, lambda: self.call and self.answer())
+
+    def answer(self):
+        self.note('call')
+        self.show(hfp.CallInfoStatus.ACTIVE)
+        asyncio.get_running_loop().create_task(self.sound())
+
+    def hang_up(self):
+        self.note('call ended')
+        self.show(None)
+
+    async def sound(self):
+        """the channel for the voices"""
+        await self.device.send_async_command(hci.HCI_Enhanced_Setup_Synchronous_Connection_Command(
+            connection_handle=self.connection.handle, **hfp.ESCO_PARAMETERS[hfp.DefaultCodecParameters.SCO_CVSD_D1].asdict()))
+
+
+class Uart:
+    """the serial line: H4 packets, a type byte before each"""
+    def __init__(self, reader, writer):
+        self.reader, self.writer = reader, writer
+
+    def on_packet(self, packet: bytes):                          # from the chip
+        self.writer.write(packet)
+
+    async def run(self, chip: Chip, copy):
+        try:
+            while True:
+                kind = await self.reader.readexactly(1)
+                if kind[0] not in (hci.HCI_COMMAND_PACKET, hci.HCI_ACL_DATA_PACKET, hci.HCI_SYNCHRONOUS_DATA_PACKET):
+                    copy.write(kind)                             # the line opens with a stray byte
+                    continue
+                head = await self.reader.readexactly(4 if kind[0] == hci.HCI_ACL_DATA_PACKET else 3)
+                body = await self.reader.readexactly(struct.unpack_from('<H', head, 2)[0] if kind[0] == hci.HCI_ACL_DATA_PACKET else head[2])
+                copy.write(kind + head + body)
+                if kind[0] != hci.HCI_SYNCHRONOUS_DATA_PACKET:
+                    chip.on_packet(kind + head + body)
+        except (asyncio.IncompleteReadError, ConnectionError):
+            pass                                                 # the emulator ended
+
+
+async def serve(path: str, address: str, copy, ready):
+    """the chip on the serial line of the emulator, the socket `path`; what the Combox sends also goes to the file `copy`; ready(phone) when it runs"""
+    while True:
+        try:
+            reader, writer = await asyncio.open_unix_connection(path)
+            break
+        except OSError:
+            await asyncio.sleep(0.1)
+    uart, link = Uart(reader, writer), LocalLink()
+    chip = Chip('chip', link=link, public_address=address)
+    chip.host = uart
+    phone = Phone(link)
+    await phone.start()
+    ready(phone)
+    await uart.run(chip, copy)
