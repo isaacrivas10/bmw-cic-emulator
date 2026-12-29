@@ -35,7 +35,8 @@ class Emu:
             cmd.append('--ephemeral')
         if fresh:
             cmd.append('--fresh')
-        self.cmd, self.env, self.wait_ready, self.slots = cmd, dict(os.environ, **(env or {})), wait_ready, slots
+        env = dict({'CIC_COMBOX_START': '0'}, **(env or {}))              # a second emulator only for the tests of the Combox
+        self.cmd, self.env, self.wait_ready, self.slots = cmd, dict(os.environ, **env), wait_ready, slots
         self.log_path = os.path.join(self.out, 'cic-run.log')
         self.proc = None
         self.ctl: control.Client = None

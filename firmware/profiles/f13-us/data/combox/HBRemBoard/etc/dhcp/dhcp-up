@@ -1,0 +1,4 @@
+#!/bin/sh
+FNAME=/tmp/dhcp_$INTERFACE.txt.tmp
+echo -e "interface-name:$INTERFACE\nlocal-IP-address:$IPADDRESS\nremote-IP-address:$GATEWAY" > $FNAME
+/HBTools/bin/cp $FNAME /tmp/dhcp_$INTERFACE.txt

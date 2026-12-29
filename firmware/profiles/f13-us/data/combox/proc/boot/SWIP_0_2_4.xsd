@@ -1,0 +1,361 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- edited with XMLSPY v5 rel. 2 U (http://www.xmlspy.com) by BMW AG (BMW Leasing GmbH) -->
+<!-- 
+	***********************************************************************************************************
+	V00.02.04:
+			- "vinallow" contains a list of allowed VINs, at least one VIN must be defined (* for all VINs,? fo any character in the VIN) 
+			- "resReqs" defines the required minimum resources for the installation of the package (in kilobytes or megabytes)
+			- "installTime" defines the installation duration (in seconds or minutes) of a SWUP 
+			- "supportedDevices" defines a list of mobile devices that are supported after the update 
+			- "device" defines the type of mobile devices such as "Phone" or "Mediaplayer"
+			- "brand" defines the name of the manufacturer, the mobile devices have been produced by
+			- "model" defines the model of a mobile device
+			- "softwareRelease" defines the software version of a mobile device, supported by the update
+			- updateDescription contains additional information about the update to be shown to the customer
+	***********************************************************************************************************
+	V00.02.00: 
+			- NameSpace definition swip specified for "http://bmw.com/2008/spc.data.swip"
+			- NameSpace definition for the signature defined with ds
+			- external schema "xmldsig-core-schema.xsd" instead of "signature.xsd"
+			- any elemente with namespace ##any out commented, because they are not accepted from XML processor 	
+			- "version" attribut in schema root definition added
+			- attribut in root element "FormatVersion" renamed into "version" 
+    ***********************************************************************************************************
+	-->
+<xsd:schema targetNamespace="http://bmw.com/2008/spc.data.swip" xmlns:swip="http://bmw.com/2008/spc.data.swip" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:ds="http://www.w3.org/2000/09/xmldsig#" elementFormDefault="qualified" attributeFormDefault="unqualified" version="00.02.04">
+	<xsd:import namespace="http://www.w3.org/2000/09/xmldsig#" schemaLocation="xmldsig-core-schema.xsd"/>
+	<xsd:simpleType name="processClassSWIP">
+		<xsd:restriction base="xsd:string">
+			<xsd:enumeration value="SWIP"/>
+		</xsd:restriction>
+	</xsd:simpleType>
+	<xsd:simpleType name="processClassSWUP">
+		<xsd:restriction base="xsd:string">
+			<xsd:enumeration value="SWUP"/>
+		</xsd:restriction>
+	</xsd:simpleType>
+	<xsd:simpleType name="processClassGeneric">
+		<xsd:restriction base="xsd:string">
+			<xsd:length value="4"/>
+			<xsd:pattern value="([A-Z])*"/>
+		</xsd:restriction>
+	</xsd:simpleType>
+	<xsd:element name="id">
+		<xsd:simpleType>
+			<xsd:restriction base="xsd:string">
+				<xsd:length value="8"/>
+				<xsd:pattern value="([A-F0-9])*"/>
+			</xsd:restriction>
+		</xsd:simpleType>
+	</xsd:element>
+	<xsd:element name="mainVersion">
+		<xsd:simpleType>
+			<xsd:restriction base="xsd:string">
+				<xsd:maxLength value="3"/>
+				<xsd:pattern value="([0-9])*"/>
+			</xsd:restriction>
+		</xsd:simpleType>
+	</xsd:element>
+	<xsd:element name="subVersion">
+		<xsd:simpleType>
+			<xsd:restriction base="xsd:string">
+				<xsd:maxLength value="3"/>
+				<xsd:pattern value="([0-9])*"/>
+			</xsd:restriction>
+		</xsd:simpleType>
+	</xsd:element>
+	<xsd:element name="patchVersion">
+		<xsd:simpleType>
+			<xsd:restriction base="xsd:string">
+				<xsd:maxLength value="3"/>
+				<xsd:pattern value="([0-9])*"/>
+			</xsd:restriction>
+		</xsd:simpleType>
+	</xsd:element>
+	<xsd:element name="resReqs">
+		<xsd:simpleType>
+			<xsd:restriction base="xsd:token">
+				<xsd:pattern value="[1-9]+[0-9]*([M|K]B)?"/>
+			</xsd:restriction>
+		</xsd:simpleType>
+	</xsd:element>
+	<xsd:element name="installTime">
+		<xsd:simpleType>
+			<xsd:restriction base="xsd:token">
+				<xsd:pattern value="[1-9][0-9]{0,2}(s|min)?"/>
+			</xsd:restriction>
+		</xsd:simpleType>
+	</xsd:element>
+	<xsd:element name="swipIdent">
+		<xsd:complexType>
+			<xsd:sequence>
+				<xsd:element name="processClass" type="swip:processClassSWIP"/>
+				<xsd:element ref="swip:id"/>
+				<xsd:element ref="swip:mainVersion"/>
+				<xsd:element ref="swip:subVersion"/>
+				<xsd:element ref="swip:patchVersion"/>
+			</xsd:sequence>
+		</xsd:complexType>
+	</xsd:element>
+	<xsd:element name="minVersion">
+		<xsd:complexType>
+			<xsd:sequence>
+				<xsd:element ref="swip:mainVersion"/>
+				<xsd:element ref="swip:subVersion"/>
+				<xsd:element ref="swip:patchVersion"/>
+			</xsd:sequence>
+		</xsd:complexType>
+	</xsd:element>
+	<xsd:element name="maxVersion">
+		<xsd:complexType>
+			<xsd:sequence>
+				<xsd:element ref="swip:mainVersion"/>
+				<xsd:element ref="swip:subVersion"/>
+				<xsd:element ref="swip:patchVersion"/>
+			</xsd:sequence>
+		</xsd:complexType>
+	</xsd:element>
+	<xsd:element name="releasestatus">
+		<xsd:simpleType>
+			<xsd:restriction base="xsd:string">
+				<xsd:enumeration value="released"/>
+				<xsd:enumeration value="engineering"/>
+			</xsd:restriction>
+		</xsd:simpleType>
+	</xsd:element>
+	<xsd:element name="ctrlcommand">
+		<xsd:simpleType>
+			<xsd:restriction base="xsd:string">
+				<xsd:enumeration value="install"/>
+				<xsd:enumeration value="undo"/>
+				<xsd:enumeration value="reset"/>
+				<xsd:enumeration value=""/>
+			</xsd:restriction>
+		</xsd:simpleType>
+	</xsd:element>
+	<xsd:element name="FunctionsNotAvailable">
+		<xsd:complexType>
+			<xsd:sequence>
+				<xsd:element name="FunctionID" type="xsd:string" maxOccurs="unbounded"/>
+			</xsd:sequence>
+		</xsd:complexType>
+	</xsd:element>
+	<xsd:element name="ECU">
+		<xsd:complexType>
+			<xsd:attribute name="address" type="xsd:string"/>
+			<xsd:attribute name="name" type="xsd:string"/>
+		</xsd:complexType>
+	</xsd:element>
+	<xsd:element name="dependedSWE">
+		<xsd:complexType>
+			<xsd:sequence>
+				<xsd:element name="processClass" type="swip:processClassGeneric"/>
+				<xsd:element ref="swip:id"/>
+				<xsd:element ref="swip:minVersion"/>
+				<xsd:element ref="swip:maxVersion"/>
+			</xsd:sequence>
+		</xsd:complexType>
+	</xsd:element>
+	<!-- An "And" or an "Or" operator contains a list of arbitary lenght of operands which are
+	"dependedSWE" or "And" or "Or" operator itself.	-->
+	<xsd:group name="DepOperand">
+		<xsd:choice>
+			<xsd:element ref="swip:dependedSWE"/>
+			<xsd:element ref="swip:And"/>
+			<xsd:element ref="swip:Or"/>
+		</xsd:choice>
+	</xsd:group>
+	<xsd:element name="And">
+		<xsd:complexType>
+			<xsd:group ref="swip:DepOperand" minOccurs="2" maxOccurs="unbounded"/>
+		</xsd:complexType>
+	</xsd:element>
+	<xsd:element name="Or">
+		<xsd:complexType>
+			<xsd:group ref="swip:DepOperand" minOccurs="2" maxOccurs="unbounded"/>
+		</xsd:complexType>
+	</xsd:element>
+	<xsd:element name="depends">
+		<xsd:complexType>
+			<xsd:choice>
+				<xsd:element ref="swip:dependedSWE"/>
+				<xsd:element ref="swip:And"/>
+				<xsd:element ref="swip:Or"/>
+			</xsd:choice>
+		</xsd:complexType>
+	</xsd:element>
+	<xsd:element name="conflicts">
+		<xsd:complexType>
+			<xsd:choice>
+				<xsd:element ref="swip:dependedSWE" maxOccurs="unbounded"/>
+				<xsd:element ref="swip:And" maxOccurs="unbounded"/>
+				<xsd:element ref="swip:Or" maxOccurs="unbounded"/>
+			</xsd:choice>
+		</xsd:complexType>
+	</xsd:element>
+	<xsd:element name="replaces">
+		<xsd:complexType>
+			<xsd:choice>
+				<xsd:element ref="swip:dependedSWE" maxOccurs="unbounded"/>
+				<xsd:element ref="swip:And" maxOccurs="unbounded"/>
+				<xsd:element ref="swip:Or" maxOccurs="unbounded"/>
+			</xsd:choice>
+		</xsd:complexType>
+	</xsd:element>
+	<xsd:element name="compatibilitytable">
+		<xsd:complexType>
+			<xsd:sequence>
+				<xsd:element ref="swip:depends" minOccurs="0"/>
+				<xsd:element ref="swip:conflicts" minOccurs="0"/>
+				<xsd:element ref="swip:replaces" minOccurs="0"/>
+			</xsd:sequence>
+		</xsd:complexType>
+	</xsd:element>
+	<xsd:element name="SWUP">
+		<xsd:complexType>
+			<xsd:sequence>
+				<xsd:element name="processClass" type="swip:processClassSWUP"/>
+				<xsd:element ref="swip:id"/>
+				<xsd:element ref="swip:mainVersion"/>
+				<xsd:element ref="swip:subVersion"/>
+				<xsd:element ref="swip:patchVersion"/>
+				<xsd:element ref="swip:FunctionsNotAvailable" minOccurs="0"/>
+				<xsd:element ref="swip:ECU" minOccurs="0"/>
+				<xsd:element ref="swip:resReqs"/>
+				<xsd:element ref="swip:installTime" minOccurs="0"/>
+				<xsd:element ref="swip:compatibilitytable" minOccurs="0"/>
+				<xsd:element ref="swip:supportedDevices" minOccurs="0"/>
+				<xsd:element ref="swip:updateDescription" minOccurs="0"/>
+			</xsd:sequence>
+			<xsd:attribute name="HashValue" type="xsd:base64Binary" use="required"/>
+			<xsd:attribute name="URI" type="xsd:anyURI"/>
+			<xsd:attribute name="subsystemID" use="optional">
+				<xsd:simpleType>
+					<xsd:restriction base="xsd:string">
+						<xsd:pattern value="\p{Lu}{2}"/>
+					</xsd:restriction>
+				</xsd:simpleType>
+			</xsd:attribute>
+		</xsd:complexType>
+	</xsd:element>
+	<xsd:element name="spindex">
+		<xsd:complexType>
+			<xsd:sequence>
+				<xsd:element ref="swip:SWUP" maxOccurs="unbounded"/>
+			</xsd:sequence>
+		</xsd:complexType>
+	</xsd:element>
+	<xsd:element name="sweHeader">
+		<xsd:complexType>
+			<xsd:sequence>
+				<xsd:element ref="swip:swipIdent"/>
+				<xsd:element ref="ds:Signature" minOccurs="0"/>
+			</xsd:sequence>
+			<xsd:attribute name="comment" type="xsd:string" use="required"/>
+			<xsd:attribute name="CreatedBy" type="xsd:string" use="required"/>
+			<xsd:attribute name="date" type="xsd:date" use="required"/>
+		</xsd:complexType>
+	</xsd:element>
+	<xsd:element name="spcData">
+		<xsd:complexType>
+			<xsd:sequence>
+				<xsd:element name="description" type="xsd:string"/>
+				<xsd:element name="creationdate" type="xsd:date"/>
+				<xsd:element name="expirationdate" type="xsd:date"/>
+				<xsd:element ref="swip:releasestatus"/>
+				<xsd:element name="targetECU" type="xsd:string"/>
+				<xsd:element name="vinallow" minOccurs="0">
+					<xsd:complexType>
+						<xsd:sequence>
+							<xsd:element ref="swip:vin" maxOccurs="unbounded"/>
+						</xsd:sequence>
+					</xsd:complexType>
+				</xsd:element>
+				<xsd:element ref="swip:ctrlcommand" minOccurs="0"/>
+				<xsd:element ref="swip:spindex"/>
+			</xsd:sequence>
+		</xsd:complexType>
+	</xsd:element>
+	<xsd:element name="SWIP">
+		<xsd:complexType>
+			<xsd:sequence>
+				<xsd:any namespace="##local" processContents="lax" minOccurs="0" maxOccurs="unbounded"/>
+				<xsd:any namespace="##other" processContents="lax" minOccurs="0" maxOccurs="unbounded"/>
+				<xsd:element ref="swip:sweHeader"/>
+				<xsd:any namespace="##local" processContents="lax" minOccurs="0" maxOccurs="unbounded"/>
+				<xsd:any namespace="##other" processContents="lax" minOccurs="0" maxOccurs="unbounded"/>
+				<xsd:element ref="swip:spcData"/>
+				<xsd:any namespace="##local" processContents="lax" minOccurs="0" maxOccurs="unbounded"/>
+				<xsd:any namespace="##other" processContents="lax" minOccurs="0" maxOccurs="unbounded"/>
+				<!--
+				<xsd:any namespace="##any" processContents="lax" minOccurs="0" maxOccurs="unbounded"/>			
+-->
+				<!--				
+				<xsd:any namespace="##any" processContents="lax" minOccurs="0" maxOccurs="unbounded"/>
+-->
+				<!--				
+				<xsd:any namespace="##any" processContents="lax" minOccurs="0" maxOccurs="unbounded"/>
+-->
+			</xsd:sequence>
+			<xsd:attribute name="version" type="xsd:string"/>
+		</xsd:complexType>
+	</xsd:element>
+	<xsd:element name="supportedDevices">
+		<xsd:complexType>
+			<xsd:sequence>
+				<xsd:element ref="swip:device" maxOccurs="unbounded"/>
+			</xsd:sequence>
+		</xsd:complexType>
+	</xsd:element>
+	<xsd:element name="device">
+		<xsd:complexType>
+			<xsd:sequence>
+				<xsd:element ref="swip:brand" maxOccurs="unbounded"/>
+			</xsd:sequence>
+			<xsd:attribute name="type" use="required">
+				<xsd:simpleType>
+					<xsd:restriction base="xsd:string">
+						<xsd:pattern value="(.)+"/>
+					</xsd:restriction>
+				</xsd:simpleType>
+			</xsd:attribute>
+		</xsd:complexType>
+	</xsd:element>
+	<xsd:element name="brand">
+		<xsd:complexType>
+			<xsd:sequence>
+				<xsd:element ref="swip:model" maxOccurs="unbounded"/>
+			</xsd:sequence>
+			<xsd:attribute name="name" use="required">
+				<xsd:simpleType>
+					<xsd:restriction base="xsd:string">
+						<xsd:pattern value="(.)+"/>
+					</xsd:restriction>
+				</xsd:simpleType>
+			</xsd:attribute>
+		</xsd:complexType>
+	</xsd:element>
+	<xsd:element name="model">
+		<xsd:complexType>
+			<xsd:sequence>
+				<xsd:element ref="swip:softwareRelease" minOccurs="0" maxOccurs="unbounded"/>
+			</xsd:sequence>
+			<xsd:attribute name="name" use="required">
+				<xsd:simpleType>
+					<xsd:restriction base="xsd:string">
+						<xsd:pattern value="(.)+"/>
+					</xsd:restriction>
+				</xsd:simpleType>
+			</xsd:attribute>
+		</xsd:complexType>
+	</xsd:element>
+	<xsd:element name="softwareRelease">
+		<xsd:simpleType>
+			<xsd:restriction base="xsd:string">
+				<xsd:pattern value="(.)+"/>
+			</xsd:restriction>
+		</xsd:simpleType>
+	</xsd:element>
+	<xsd:element name="vin" type="xsd:string"/>
+	<xsd:element name="updateDescription" type="xsd:string"/>
+</xsd:schema>

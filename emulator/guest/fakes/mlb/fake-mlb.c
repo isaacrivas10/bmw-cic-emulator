@@ -8,6 +8,8 @@
  * The MOST standard's functions of every device, its NetBlock (group 01), go through queue 0; the chip has some of them itself.
  * The other devices, by the network master (in the car the CIC): 1 s after BMW_MAIN has attached it says that the network is complete, and it
  * answers who has a group (the MOST standard's registry).  A function of the CIC with a value (TELL) is reported to who subscribes to it or asks for it.
+ * With an emulated CIC beside it (most-link.h) that one speaks for itself: what the Combox's own groups send to the CIC goes there, and its
+ * messages come to BMW_MAIN.
  * Start values: the VALUES file, per line "FKT HEX", "01.FKT HEX" for the NetBlock, "HAS HEX" for a device's address, group and instance,
  * "TELL GROUP INSTANCE FKT HEX" for a value of the CIC's.  Everything that passes is printed on stdout.
  * To try a message: echo "HEX" > /dev/mlb/say gives BMW_MAIN these bytes.
@@ -22,6 +24,7 @@
 #include <sys/iofunc.h>
 #include <sys/dispatch.h>
 #include <sys/neutrino.h>
+#include "../most-link.h"
 #define N 10
 #define QN 64
 #define MAX 2048
@@ -59,8 +62,10 @@ static struct { unsigned char v[4]; } G[64]; static int ng;                     
 static int coid, clockid;
 static void most(int from, int group, int inst, int fkt, int op, const unsigned char *v, int n)        /* another device's message to BMW_MAIN */
 {
-    unsigned char b[80] = { 0, 0, 7, 5, 2, 0x10 };
-    b[1] = 1 + 7 + 4 + n; b[6] = from >> 8; b[7] = from; b[8] = group; b[9] = inst; b[10] = fkt >> 4; b[11] = fkt << 4 | op; b[12] = 0; b[13] = n; memcpy(b + 14, v, n); deliver(RX, b, 14 + n);
+    static unsigned char b[MAX] = { 0, 0, 7, 5, 2, 0x10 };
+    if (n > MAX - 14) return;
+    b[0] = (12 + n) >> 8; b[1] = 12 + n; b[6] = from >> 8; b[7] = from; b[8] = group; b[9] = inst; b[10] = fkt >> 4; b[11] = fkt << 4 | op; b[12] = n >> 8; b[13] = n;
+    memcpy(b + 14, v, n); deliver(RX, b, 14 + n);
 }
 static void registry(int group)                                                  /* which devices have this group */
 {
@@ -71,13 +76,28 @@ static void registry(int group)                                                 
 }
 static struct { int group, inst, fkt, n; unsigned char v[64]; } T[32]; static int nt;                    /* what the CIC reports: TELL */
 static void tell(int group, int inst, int fkt) { int i; for (i = 0; i < nt; i++) if (T[i].group == group && T[i].inst == inst && T[i].fkt == fkt) most(0x100, group, inst, fkt, 12, T[i].v, T[i].n); }
+static int is_own(int group, int inst) { int i; for (i = 0; i < ng; i++) if (G[i].v[0] == 1 && G[i].v[1] == 1 && G[i].v[2] == group && G[i].v[3] == inst) return 1; return 0; }
+static void groups(void)                                                         /* tell the CIC which groups the Combox has */
+{
+    char l[2 + 5 * 64 + 1]; int i, k = sprintf(l, "G");
+    for (i = 0; i < ng; i++) if (G[i].v[0] == 1 && G[i].v[1] == 1) k += sprintf(l + k, " %02X%02X", G[i].v[2], G[i].v[3]);
+    l[k++] = '\n'; link_send(l, k);
+}
+static void from_cic(char *l)
+{
+    static unsigned char d[2048]; static char hex[4100]; unsigned fb, inst, fkt, op;
+    if (*l == 'H') groups();
+    else if (sscanf(l, "M %x %x %x %x %4099s", &fb, &inst, &fkt, &op, hex) == 5) most(0x100, fb, inst, fkt, op, d, link_hex(hex, d, sizeof d));
+}
+static int poll_link(message_context_t *c, int code, unsigned flags, void *h) { link_poll(from_cic, groups); return 0; }
 static void own(const unsigned char *v, int n)                                   /* the groups the Combox says it has: group, instance; at address 0101 (inic.txt) */
 {
-    int i, j;
+    int i, j, old = ng;
     for (i = 0; i + 1 < n; i += 2) {
         for (j = 0; j < ng && !(G[j].v[0] == 1 && G[j].v[1] == 1 && G[j].v[2] == v[i] && G[j].v[3] == v[i + 1]); j++) ;
         if (j == ng && ng < 64) { G[ng].v[0] = G[ng].v[1] = 1; G[ng].v[2] = v[i]; G[ng++].v[3] = v[i + 1]; }
     }
+    if (ng != old) groups();
 }
 static int ready(message_context_t *c, int code, unsigned flags, void *h) { static const unsigned char ok = 1; most(0x100, 2, 1, 0xa00, 12, &ok, 1); return 0; }   /* the network's configuration is complete */
 static void ready_in(int msec) { struct itimerspec t; memset(&t, 0, sizeof t); t.it_value.tv_sec = msec / 1000; t.it_value.tv_nsec = msec % 1000 * 1000000; timer_settime(clockid, 0, &t, 0); }
@@ -104,6 +124,9 @@ static void inic(const unsigned char *b, int n)
     if (queue == 0 && b[2] >= 5 && n >= 4 && m[-4] == 1 && m[-3] == 0) {         /* to the network master: the header ends with address, group, instance */
         if (m[-2] == 2 && m[0] == 0xa0 && m[1] == 0x11 && n >= 5) registry(m[4]);                        /* its registry, asked for one group */
         if (m[-2] == 1 && m[0] == 0 && m[1] == 0x0c) own(m + 4, n - 4);                                  /* the Combox's groups */
+        if (n >= 4 && is_own(m[-2], m[-1])) {
+            len = (m[2] & 15) << 8 | m[3]; link_message(m[-2], m[-1], m[0] << 4 | m[1] >> 4, m[1] & 15, m + 4, len > n - 4 ? n - 4 : len); return;
+        }
         if (m[0] == 0 && m[1] == 0x10 && n >= 9 && m[4] == 1) for (k = 7; k + 1 < n; k += 2) tell(m[-2], m[-1], m[k] << 8 | m[k + 1]);          /* subscribes: 1, its address, functions */
         if (n >= 4 && (m[1] & 15) == 1) tell(m[-2], m[-1], m[0] << 4 | m[1] >> 4);                       /* asks */
         return;
@@ -169,6 +192,10 @@ int main(int argc, char **argv)
         if (resmgr_attach(dp, &ra, p, _FTYPE_ANY, 0, &cf, &io, &D[i].at) < 0) { perror(p); return 1; }
     }
     { struct sigevent e; coid = message_connect(dp, MSG_FLAG_SIDE_CHANNEL); SIGEV_PULSE_INIT(&e, coid, 10, pulse_attach(dp, MSG_FLAG_ALLOC_PULSE, 0, ready, 0), 0); timer_create(CLOCK_MONOTONIC, &e, &clockid); }
+    if (!link_open()) {                                          /* a CIC beside it: look every 5 ms */
+        struct sigevent e; timer_t t; struct itimerspec every = { { 0, 5000000 }, { 0, 5000000 } };
+        SIGEV_PULSE_INIT(&e, coid, 10, pulse_attach(dp, MSG_FLAG_ALLOC_PULSE, 0, poll_link, 0), 0); timer_create(CLOCK_MONOTONIC, &e, &t); timer_settime(t, 0, &every, 0);
+    }
     printf("MLB up\n"); fflush(stdout);
     x = dispatch_context_alloc(dp);
     for (;;) if ((x = dispatch_block(x))) dispatch_handler(x);

@@ -13,6 +13,7 @@ Server (inside `cic run`): a unix socket, one command per line, reply lines ende
   reset                 IOC reset (reboot; disks keep their state), returns when the HMI menu is back
   shadow live|dump|stats|status      shadow-mode feeder (runs started with --shadow)
   aa disconnect         drop the phone connection as a USB unplug would (runs started with --enable-apps)
+  phone [ring NUMBER | hangup]       the simulated phone behind the Combox: somebody calls it, the caller hangs up; replies what it has seen so far
   status                JSON: readiness, unit, ports, boot timings, snapshot, resets, AA and shadow facts
   quit                  end the emulator
 Client: `Client` below, and the `cic ctl` command."""
@@ -166,12 +167,14 @@ class Server:
                 self.s.aa.disconnect_phone()
                 return 'ok'
             return 'ERR aa disconnect (needs a run started with --enable-apps)'
+        if cmd == 'phone':
+            return self.s.combox.phone(arg) if self.s.combox else 'ERR there is no Combox in this run'
         if cmd == 'status':
             return json.dumps(self.s.status(self.is_ready()))
         if cmd == 'quit':
             threading.Thread(target=self.s.quit, daemon=True).start()
             return 'bye'
-        return 'ERR unknown command %r (key, hold, rot, shot, wait-quiet, sh, logs, wait-line, inj, reset, shadow, aa, status, quit)' % cmd
+        return 'ERR unknown command %r (key, hold, rot, shot, wait-quiet, sh, logs, wait-line, inj, reset, shadow, aa, phone, status, quit)' % cmd
 
     def _logs(self, arg: str) -> str:
         w = arg.split()

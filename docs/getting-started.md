@@ -6,7 +6,7 @@ From a fresh clone to a booted emulator, on macOS or Linux (also in WSL2 on Wind
 
 | item | for | where it goes |
 |---|---|---|
-| Python 3.12+ | the `cic` command | a venv in the repo: `python3 -m venv .venv && .venv/bin/pip install -e .` |
+| Python 3.12+ | the `cic` command | a venv in the repo: `python3 -m venv .venv && .venv/bin/pip install -e '.[combox]'` (`[combox]`: the simulated Bluetooth chip and phone) |
 | QEMU build dependencies (macOS, Homebrew: ninja, pkg-config, glib, pixman, libpng; Linux: below), curl, tar, patch | the patched QEMU | `cic qemu build` downloads QEMU 11.1.4 (hash-pinned) and applies `emulator/qemu/patches/` |
 | Docker | the guest and car binaries are cross-built in a container | build the image once: `docker build --platform linux/386 -t bmw-cic-sh4-sdk:qnx632 sdk/` |
 | QNX Software Development Platform 6.3.2 (SH-4 target) | the cross compiler, mounted read-only into that container | unpacked at `third_party/downloads/qnx632-sdk` (you obtain it; it is not redistributable). Official source: QNX's Download Center lists "QNX Momentics 6.3.2 [EOL]" under Legacy Products, [QNX Momentics Development Suite 6.2 and 6.3](https://www.qnx.com/download/group.html?programid=9193) (end of life since 31 Dec 2022); its download page asks for a myQNX login (whether an account without a 6.3.2 licence may download it is not known). No other official source is known. To unpack, see below |
@@ -83,6 +83,18 @@ Without a window, `cic run --headless` and drive it from another terminal:
 127.0.0.1 (ftp, ssh, telnet, console). telnet is up on the default unit about 45 s after the HMI launches. ssh exists only on a unit
 where the app platform has been installed, as on the car (see [car-setup.md](car-setup.md)); the car tools reach a unit with
 `CIC_TARGET=emu` (or `emu:NAME`) and read its emulator-only login from `var/units/<name>/target.env`.
+
+## The Combox (telephone, Bluetooth)
+
+The example car has a Combox. Its own software runs in the background beside the CIC, with a simulated phone; `cic image build` and `cic run` do
+everything. To use it: Telephone, switch Bluetooth on, "Add new phone", and enter 1234 with the controller; the
+simulated phone pairs by itself. To have it called, from a second terminal (`phone hangup` ends the call, `phone` alone lists what the phone has seen):
+
+```sh
+printf 'phone ring +493023125009\n' | nc -U -w 2 var/ctl/car-*.sock
+```
+
+`cic test combox` does all of this by itself. A profile imported before 2026-12-29 has to be imported again: its coding does not name the telephone yet.
 
 ## Checking your setup
 

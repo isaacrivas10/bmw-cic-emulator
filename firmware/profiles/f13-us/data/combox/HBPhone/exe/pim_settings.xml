@@ -1,0 +1,79 @@
+<PIMSettings>
+   <fullSyncOrder>
+      <GroupObjects><eCallstacks/>
+      </GroupObjects>
+      <GroupObjects><eContacts/>
+      </GroupObjects>
+      <GroupObjects><eCalendar/><eTasks/><eNotes/><eReminder/>
+      </GroupObjects>
+      <GroupObjects><eEmails/>
+      </GroupObjects>
+     <GroupObjects><eMMS/><eSMS/>
+      </GroupObjects>
+   </fullSyncOrder>
+   <deltaSyncOrder>
+      <GroupObjects><eCallstacks/>
+      </GroupObjects>
+      <GroupObjects><eCalendar/><eTasks/><eNotes/><eReminder/>
+      </GroupObjects>
+      <GroupObjects><eEmails/>
+      </GroupObjects>
+      <GroupObjects><eMMS/><eSMS/>
+      </GroupObjects>
+      <GroupObjects><eContacts/>
+      </GroupObjects>
+   </deltaSyncOrder>
+
+   <syncTimeOut>2000000000</syncTimeOut>
+
+   <mOSTMaxLength>60000</mOSTMaxLength>
+   <useAsynchChannel>1</useAsynchChannel>
+   <maxQueueLength>64</maxQueueLength>
+
+   <calendarMaxQueryNumberOfElements>2000</calendarMaxQueryNumberOfElements>
+   <contactsMaxQueryNumberOfElements>2000</contactsMaxQueryNumberOfElements>
+   <tasksMaxQueryNumberOfElements>2000</tasksMaxQueryNumberOfElements>
+   <messagesMaxQueryNumberOfElements>2000</messagesMaxQueryNumberOfElements>
+   <notesMaxQueryNumberOfElements>2000</notesMaxQueryNumberOfElements>
+   <reminderMaxQueryNumberOfElements>2000</reminderMaxQueryNumberOfElements>
+   <callstacksMaxQueryNumberOfElements>2000</callstacksMaxQueryNumberOfElements>
+   <simucallstacksMaxQueryNumberOfElements>2000</simucallstacksMaxQueryNumberOfElements>
+
+   <calendarTimeFrameStart>-20</calendarTimeFrameStart>
+   <calendarTimeFrameEnd>50</calendarTimeFrameEnd>
+   <calendarTimeFrameBuffer>30</calendarTimeFrameBuffer>
+   <tasksTimeFrameStart>-3650</tasksTimeFrameStart>
+   <tasksTimeFrameEnd>90</tasksTimeFrameEnd>
+   <tasksTimeFrameBuffer>60</tasksTimeFrameBuffer>
+   <calendarSmallTimeFrameStart>-10</calendarSmallTimeFrameStart>
+   <calendarSmallTimeFrameEnd>20</calendarSmallTimeFrameEnd>
+   <calendarSmallTimeFrameBuffer>10</calendarSmallTimeFrameBuffer>
+   <tasksSmallTimeFrameStart>-60</tasksSmallTimeFrameStart>
+   <tasksSmallTimeFrameEnd>30</tasksSmallTimeFrameEnd>
+   <tasksSmallTimeFrameBuffer>20</tasksSmallTimeFrameBuffer>
+
+   <contactsDbMaxSize>8200</contactsDbMaxSize>
+   <contactsMaxCount>3300</contactsMaxCount>
+   <photoMaxCount>200</photoMaxCount>
+   
+   <calendarDbMaxSize>2500</calendarDbMaxSize>
+   
+   <tasksDbMaxSize>310</tasksDbMaxSize>
+   
+   <notesDbMaxSize>100</notesDbMaxSize>
+   
+   <emailsDbMaxSize>1350</emailsDbMaxSize>
+   <emailsMaxMostRecent>70</emailsMaxMostRecent>
+   <emailsIncomingLimit>70</emailsIncomingLimit>
+   <mmsDbMaxSize>512</mmsDbMaxSize>
+   <smsDbMaxSize>600</smsDbMaxSize>
+   <smsMaxMostRecent>70</smsMaxMostRecent>
+   <smsMaxMostRecentSMSAT>1300</smsMaxMostRecentSMSAT>
+   
+   <callstacksDbMaxSize>512</callstacksDbMaxSize>
+
+   <syncTimeoutAfterSynchError>5000</syncTimeoutAfterSynchError>
+   <emailsDeleteCountWhenLimitReached>5</emailsDeleteCountWhenLimitReached>
+   <smsDeleteCountWhenLimitReached>5</smsDeleteCountWhenLimitReached>
+</PIMSettings>
+

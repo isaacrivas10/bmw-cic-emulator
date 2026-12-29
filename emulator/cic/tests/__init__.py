@@ -20,6 +20,7 @@ REGISTRY = {
     'status': ('status', 'run', 'test'),
     'gfxmem': ('gfxmem', 'run', 'test'),
     'wheel': ('wheel', 'run', 'test'),
+    'combox': ('combox', 'run', 'test'),
     'doom': ('doom', 'run', 'test'),
     'hud': ('hud', 'run', 'test'),
     'car': ('car', 'run', 'test'),

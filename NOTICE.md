@@ -44,7 +44,7 @@ removed, open an issue.
 
 | Part | Owner |
 |---|---|
-| `firmware/profiles/*/data/`: programs, libraries, images and data of the head unit | BMW, Harman, QNX and their suppliers |
+| `firmware/profiles/*/data/`: programs, libraries, images and data of the head unit and of the Combox | BMW, Harman, QNX and their suppliers |
 | `emulator/guest/startup/callouts_sh7785.S` (copied bytes of the head unit's startup code) and the excerpts of configuration files, strings and disassembly in `archive/` and `docs/research/`, the symbol lists in `car/platform/car-symbols/`, and what screenshots show of the HMI | the same |
 | the startup code (`crt1.o`, `crti.o`, `crtn.o` and the like) that the QNX 6.3.2 compiler links into `car/coding/codewrite`; the rest of that program is ours (`codewrite.c`) | QNX |
 | `car/apps/doom/pixels.c`, `pixels.h`, and parts of `qnx_backend.c`, `qnx_backend.h`, `lmgr.c` (also built into the example and status apps) | josemalm32, from `cic-plugin-framework`, which has no license |

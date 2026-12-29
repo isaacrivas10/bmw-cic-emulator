@@ -127,7 +127,7 @@ echo CIC-START
 /usr/bin/waitfor /dev/layermanager 40
 echo M4-LM-RC=$?
 [ -n "$OTF" ] && { /usr/bin/fake-otf & /usr/bin/waitfor /dev/BMWOTFagent 10; }
-/usr/bin/fake-mtp $MTPARGS -l /dev/shmem/mtp.log &
+/usr/bin/fake-mtp $MTPARGS -C ${EEPDIR:-/etc/coding}/Telefon_Telematik_Online -l /dev/shmem/mtp.log &
 /usr/bin/waitfor /dev/name/local/mtp00-out 10
 /usr/bin/waitfor /dev/name/local/mtp00-in 10
 echo M4-MTP-UP

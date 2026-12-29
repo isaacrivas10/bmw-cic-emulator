@@ -309,6 +309,7 @@ class Chip(Controller):
 
 
 
+PASSKEY = '1234'
 CONTACTS = [('Anna Example', '+493023125001'), ('Ben Example', '+493023125002'), ('Clara Example', '+493023125003')]   # numbers reserved for films
 
 
@@ -358,6 +359,7 @@ class Phone:
     """a phone with hands-free calls.  `calls`: what happened, in words"""
     def __init__(self, link, address='02:00:00:00:0F:01', name='Emulator phone'):
         self.name, self.keys, self.events, self.ag, self.connection, self.call, self.ringing = name, {}, [], None, None, None, None
+        self.link = link
         chip = Chip('phone', link=link, public_address=address)
         self.device = PhoneDevice(host=Host(chip, AsyncPipeSink(chip)), config=DeviceConfiguration(
             name=name, address=hci.Address(address), class_of_device=0x5A020C, le_enabled=False, classic_enabled=True, classic_ssp_enabled=False, classic_sc_enabled=False))
@@ -396,6 +398,20 @@ class Phone:
         await self.device.start_discovery(auto_restart=False)
         await asyncio.wait_for(done.wait(), 10)
         return {str(a).removesuffix('/P'): await self.device.request_remote_name(a) for a in found}
+
+    async def visit(self):
+        """as a phone whose owner adds it to the car: as soon as a car is open for pairing, it asks for a connection, with the passkey PASSKEY"""
+        while not self.keys:
+            await asyncio.sleep(3)
+            if not any(c.classic_scan_enable & 1 for c in self.link.controllers if c.name == 'chip'):
+                continue
+            for address, name in (await self.search()).items():
+                self.note('wants to pair with "%s", passkey %s' % (name, PASSKEY))
+                try:
+                    await self.connect(address, PASSKEY)
+                except Exception as e:
+                    self.note('not paired: %s' % (str(e) or type(e).__name__))
+                    await asyncio.sleep(10)
 
     async def connect(self, address: str, pin: str):
         self.device.pin = pin

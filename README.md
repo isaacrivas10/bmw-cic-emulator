@@ -37,7 +37,7 @@ redistributable; the getting-started table has the download link).
 ```sh
 git clone --recurse-submodules https://github.com/isaacrivas10/bmw-cic-emulator && cd bmw-cic-emulator
 docker build --platform linux/386 -t bmw-cic-sh4-sdk:qnx632 sdk/     # once: the cross-build container
-python3 -m venv .venv && .venv/bin/pip install -e .   # the `cic` command (Python 3.12+, Typer, Rich)
+python3 -m venv .venv && .venv/bin/pip install -e '.[combox]'   # the `cic` command (Python 3.12+, Typer, Rich) and the simulated phone (Bumble)
 .venv/bin/cic qemu build                               # patched QEMU 11.1.4 into var/qemu
 .venv/bin/cic image build                              # the stock boot image into var/images
 .venv/bin/cic run                                      # the stock car, window + keyboard; the first boot is cold and saves a boot snapshot

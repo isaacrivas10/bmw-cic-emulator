@@ -1,0 +1,13 @@
+# Directory structure of writable EFS
+# (created if EFS is generated automatically)
+# Format:
+# The filename has to be: Mountpoint.dir
+# DIR Hallo/Welt           => will generate directory Hallo/Welt in EFS
+# FILE sourceFile destFile => will copy sourceFile to DestFile in EFS
+#
+# Note Mountpoint of EFS is added automatically
+
+DIR /logs
+DIR /error
+
+

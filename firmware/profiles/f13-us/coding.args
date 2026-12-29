@@ -17,3 +17,6 @@
 --set ADRESSBOOK=-           # gates the "Kontakte" entry (proven alone, kA run)
 --set CONNECTED_DRIVE=-      # with ONLINE_BROWSER_LIVE gates the "ConnectedDrive" entry (ddmin, proven)
 --set ONLINE_BROWSER_LIVE=-
+# --- the telephone instances the HMI listens to: with 0 (default) it finds none and the phone pages stay at "Please wait"
+--set BT_PHONE_INSTANCE_ID=wert_2    # hands-free, the Combox's 50.02
+--set NAD_PHONE_INSTANCE_ID=wert_1   # its built-in telephone, 50.01

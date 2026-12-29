@@ -90,8 +90,8 @@ startup queue (`carfs/hmi/mtp-queue.txt`). The image builder takes every car fil
 The default profile's data (`firmware/profiles/f13-us/data/`) is the author's car with the personal data replaced by made-up values of the
 same shape and size. It was checked against every personal text value of the original dump before it was published.
 
-The emulator shows little of it: the FM page lists only "Manual" and the Telephone pages stay at "Please wait...", for the original data
-too. Nothing in the emulator answers the HMI's phone and tuner requests, and the FM station list (a 1268-byte message) never reaches the
+The emulator shows little of it: the FM page lists only "Manual", for the original data too. The Telephone pages need the Combox
+([getting-started.md](getting-started.md)); its phone book and call lists do not reach the CIC yet. Nothing in the emulator answers the HMI's tuner requests, and the FM station list (a 1268-byte message) never reaches the
 HMI because fake-mtp reads queue lines into a 1024-byte buffer (`load_queue` in `emulator/guest/fakes/mtp/fake-mtp.c`).
 
 | item | in the example set |
@@ -106,6 +106,7 @@ HMI because fake-mtp reads queue lines into a 1024-byte buffer (`load_queue` in 
 | `hmi-rw/` | the HMI rw store: the author's strings replaced in place (today: one station-type name, UTF-16, in the registry files) |
 | `flash/fs0p5.img` (HBpersistence) | the author's strings replaced in place, same length, in live and stale extents alike (the flash file system's metadata is not touched). **Not touched: FSC certificates, coding values, and binary values** (map position, trip and error memory). The persistence files carry a checksum we do not know, so an edited file would likely be reset by its owner process on a car (inferred); in the emulator no process reads them |
 | `flash/fs0p6.img`, `hbdata/logisticsdata` | the car's SVK (software versions): unchanged |
+| `combox/` | the Combox's programs and data, not from the author's car; every profile uses them. Its keys, accounts and access data for online services are left out (`emulator/combox.py import`) |
 | `fs0p1`, `fs0p2`, `fs0p3`, `EFS_RO`, rest of `hbdata` | unchanged (stock firmware and EQ presets) |
 
 ## Device names: car and emulator

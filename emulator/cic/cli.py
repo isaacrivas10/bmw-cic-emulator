@@ -218,11 +218,16 @@ def unit_delete(name: Annotated[str, typer.Argument(help='unit name')]):
 @image_app.command('build')
 def image_build(profile: Annotated[Optional[str], typer.Option(help='profile of the images (an imported one: cic firmware list)')] = None,
                 enable_apps: Annotated[bool, typer.Option('--enable-apps', help='also the apps image: the app platform and every app (an app that fails to build or lacks an input is left out with a warning)')] = False):
-    """Build the stock unit image (and with --enable-apps the apps image) from the tracked sources plus your profile's firmware inputs."""
+    """Build the stock unit image (and with --enable-apps the apps image) from the tracked sources plus your profile's firmware inputs,
+    and the Combox's."""
+    import combox
     from . import unit
     unit.emu_creds(quiet=True)          # the emulator-only login the unit image carries (emulator/emu.env), created when missing
     script = ['sh', paths.EMULATOR + '/build.sh'] + (['--enable-apps'] if enable_apps else []) + ([profile] if profile else [])
-    raise typer.Exit(subprocess.run(script).returncode)
+    code = subprocess.run(script).returncode
+    if not code:
+        combox.build()
+    raise typer.Exit(code)
 
 
 @qemu_app.command('build')

@@ -1,0 +1,9 @@
+#!/bin/sh
+echo -e "interface-name:$1\ntty-device:$2\nspeed:$3\nlocal-IP-address:$4\nremote-IP-address:$5\n" >/tmp/pppd.tmp
+/HBTools/bin/cp /tmp/pppd.tmp /tmp/pppd.txt
+
+#/HBRemBoard/qnx/tools/mount -Ttcpip /HBRemBoard/qnx/tools/lsm-ipfilter-v4.so
+
+#/HBRemBoard/qnx/tools/ipf -v -y 
+
+#/HBRemBoard/qnx/tools/ipnat -C -v -f /HBRemBoard/etc/ipnat.conf 

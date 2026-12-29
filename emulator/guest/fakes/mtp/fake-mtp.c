@@ -22,6 +22,8 @@
  *             A decided reset is printed on stderr (console) as 'CIC-IOC-RESET reason=2 (MtpHmi)'; the host (cic) performs it.
  *             See the '-W' section below and docs/research/emulator/m4-notes/watchdog-model.md.
  *   -X ms     -W: CMtpStateFSM WDTimer (car 0xea60 = 60000)
+ *   -C file   the coding block Telefon_Telematik_Online.  PHONE_TYPE combox in it: the Combox is part of this car; 'CIC-COMBOX coded' on the
+ *             console asks the host for it, and what its function blocks and HmiMain say to each other passes through here ("the Combox")
  *   -N path   -W: the NO_HMI_WATCHDOG flag file (car: /mnt/HBpersistence/NO_HMI_WATCHDOG, absent on this car)
  * SIGUSR1 prints counters; SIGTERM/SIGINT print counters and exit.
  *
@@ -769,6 +771,77 @@ static void mirror_cmd(const char *w)                    /* w = mst | mss | mdum
     if (k == 4) { send_tel(v[0] & 255, v[1] & 255, v[2] & 0xFFFF, v[3] & 15, p, n); g_mst_fwd++; }
 }
 
+/* ---- the Combox (-C): another emulated unit on the network, running its own software (docs/research/COMBOX-EMULATION.md), reached through
+ * most-link.h.  Its function blocks (it says which) get HmiMain's messages, and no rule here answers for them; what they send goes to HmiMain.
+ * HmiMain only asks who is in the registry (02.00 0xA01): the last one given to it (inject `hex`) is kept, and given again with the Combox's
+ * blocks each time they change, as the car's NetworkMaster does when a device comes or goes.  The network driver's own message about it
+ * (type 7: new and gone blocks) makes HmiMain subscribe again, without which it stays deaf to a Combox that has started anew. ---- */
+#include "../most-link.h"
+#define CBX_DEV 0x60                                              /* its place in the registry's device numbers (01 60), free there */
+static pthread_mutex_t g_cbxmx = PTHREAD_MUTEX_INITIALIZER;
+static int g_combox, g_ncbx, g_nreg; static unsigned char g_cbx[64][2], g_reg[2048];
+static int cbx_has(unsigned fb, unsigned inst)
+{
+    int i, r = 0;
+    pthread_mutex_lock(&g_cbxmx);
+    for (i = 0; i < g_ncbx; i++) if (g_cbx[i][0] == fb && g_cbx[i][1] == inst) r = 1;
+    pthread_mutex_unlock(&g_cbxmx);
+    return r;
+}
+static void cbx_registry(void)                                   /* the registry and the Combox's blocks */
+{
+    unsigned char o[2048]; int n = 0, i;
+    pthread_mutex_lock(&g_cbxmx);
+    for (i = 0; i + 3 < g_nreg; i += 4) if (g_reg[i + 2] != 0x50) { memcpy(o + n, g_reg + i, 4); n += 4; }       /* 50.02 in it stands in for a phone module in runs without a Combox */
+    for (i = 0; i < g_ncbx && n + 4 <= (int)sizeof o; i++) { o[n++] = 1; o[n++] = CBX_DEV; o[n++] = g_cbx[i][0]; o[n++] = g_cbx[i][1]; }
+    pthread_mutex_unlock(&g_cbxmx);
+    send_tel(2, 0, 0xA01, 0xC, o, n);
+}
+static void cbx_changed(unsigned char (*was)[2], int nwas)       /* type 7: length16, 7, DB, new16, gone16, number16, block */
+{
+    int i, k, turn;
+    for (turn = 0; turn < 2; turn++) {                           /* the new ones, then the gone ones; one telegram each */
+        unsigned char (*x)[2] = turn ? was : g_cbx, (*y)[2] = turn ? g_cbx : was; int nx = turn ? nwas : g_ncbx, ny = turn ? g_ncbx : nwas;
+        for (i = 0; i < nx; i++) {
+            unsigned char b[12] = { 0, 12, 7, 0xDB, 0, !turn, 0, turn, 1, CBX_DEV + i, x[i][0], x[i][1] };
+            for (k = 0; k < ny && memcmp(x[i], y[k], 2); k++) ;
+            if (k == ny) q_push(b, sizeof b, 0);
+        }
+    }
+}
+static void cbx_line(char *l)
+{
+    static unsigned char d[2048], was[64][2]; static char hex[4100]; unsigned fb, inst, fkt, op, g; int n = 0, nwas = g_ncbx; char *t;
+    if (*l == 'M' && sscanf(l, "M %x %x %x %x %4099s", &fb, &inst, &fkt, &op, hex) == 5) { send_tel(fb, inst, fkt, op, d, link_hex(hex, d, sizeof d)); return; }
+    if (*l != 'G') return;
+    memcpy(was, g_cbx, sizeof was);
+    pthread_mutex_lock(&g_cbxmx);
+    for (t = strtok(l + 1, " "); t && n < 64; t = strtok(NULL, " ")) if (sscanf(t, "%x", &g) == 1) { g_cbx[n][0] = g >> 8; g_cbx[n++][1] = g; }
+    g_ncbx = n;
+    pthread_mutex_unlock(&g_cbxmx);
+    logf_("MTP info combox: %d function blocks t=%ld\n", n, now_ms());
+    if (g_nreg) { static const unsigned char ok = 2; cbx_changed(was, nwas); cbx_registry(); send_tel(2, 0, 0xA00, 0xC, &ok, 1); }
+}
+static void cbx_up(void) { link_send("H\n", 2); }
+static void *thr_cbx(void *arg)
+{
+    int was = 0; (void)arg;
+    for (;; usleep(5000)) {
+        link_poll(cbx_line, cbx_up);
+        if (was && !link_up()) { char none[] = "G"; cbx_line(none); }      /* it is gone */
+        was = link_up();
+    }
+    return NULL;
+}
+static void cbx_start(const char *coding)                        /* byte 0 of the block = PHONE_TYPE, 6 = combox (coding-review.md) */
+{
+    FILE *f = fopen(coding, "rb"); int v = f ? fgetc(f) : -1; pthread_t t;
+    if (f) fclose(f);
+    g_combox = v == 6 && !link_open();
+    fprintf(stderr, "CIC-COMBOX %s\n", g_combox ? "coded" : v == 6 ? "coded, but this machine has no link" : "not coded");
+    if (g_combox) pthread_create(&t, NULL, thr_cbx, NULL);
+}
+
 static unsigned g_pos = 0x8000;   /* knob position; replaced by the start position of each C30 config */
 static void send_most(unsigned fb, unsigned inst, unsigned fkt, const unsigned char *pl, unsigned pn);
 static void *thr_in(void *arg)
@@ -789,7 +862,8 @@ static void *thr_in(void *arg)
         log_tel("in", d, n);
         wd_on_in(d, n);                                                         /* -W only */
         if (d[2] == 1 && d[3] == 9 && n == 4 && g_all_fb && !g_regsent) post_registration();
-        if ((g_nrules || g_nmrp) && d[2] == 2 && n >= 12) { pthread_mutex_lock(&g_mstmx); if (!mrp_in(d, n)) rules_in(d, n); pthread_mutex_unlock(&g_mstmx); }
+        if (g_combox && d[2] == 2 && n >= 12 && cbx_has(d[6], d[7])) link_message(d[6], d[7], (d[8] << 8) | d[9], d[10] & 15, d + 12, n - 12);
+        else if ((g_nrules || g_nmrp) && d[2] == 2 && n >= 12) { pthread_mutex_lock(&g_mstmx); if (!mrp_in(d, n)) rules_in(d, n); pthread_mutex_unlock(&g_mstmx); }
         if (g_nmst && d[2] == 2 && n >= 12) mirror_in(d, n);                   /* mirror state (shadow mode) */
         if (g_injfile && d[2] == 2 && n >= 21 && d[6] == 0xE5 && d[7] == 1 && (d[10] & 15) == 0 &&
             (((d[8] << 8) | d[9]) == 0xC30 || ((d[8] << 8) | d[9]) == 0xC31)) {
@@ -921,7 +995,12 @@ static void inj_cmd(char *l)
     if (!strcmp(w, "hex")) {
         unsigned char b[MAXTEL]; unsigned n = 0; char *t;
         while ((t = strtok(NULL, " \t\r\n")) && n < sizeof b) b[n++] = (unsigned char)strtoul(t, NULL, 16);
-        if (!validate(b, n, "inject")) q_push(b, n, 0);
+        if (validate(b, n, "inject")) return;
+        if (g_combox && n >= 12 && b[2] == 2 && b[6] == 2 && b[8] == 0x0A && b[9] == 1 && n - 12 <= sizeof g_reg) {
+            pthread_mutex_lock(&g_cbxmx); g_nreg = n - 12; memcpy(g_reg, b + 12, g_nreg); pthread_mutex_unlock(&g_cbxmx);
+            cbx_registry(); return;
+        }
+        q_push(b, n, 0);
         return;
     }
     if (!strcmp(w, "mst") || !strcmp(w, "mss") || !strcmp(w, "mdump")) { mirror_cmd(w); return; }   /* mirror state */
@@ -968,11 +1047,11 @@ static dispatch_context_t *attach(const char *nm)
 
 int main(int argc, char **argv)
 {
-    const char *qf = NULL, *lf = NULL, *rf[4] = { 0 }; int c, nrf = 0; char nin[32], nout[32];
+    const char *qf = NULL, *lf = NULL, *coding = NULL, *rf[4] = { 0 }; int c, nrf = 0; char nin[32], nout[32];
     dispatch_context_t *cin, *cout; pthread_t t1, t2; sigset_t ss; int sig;
     { static char b[1024]; setvbuf(stderr, b, _IOLBF, sizeof b); }       /* whole lines: stderr is unbuffered otherwise */
     g_log = stdout; clock_gettime(CLOCK_MONOTONIC, &g_t0);
-    while ((c = getopt(argc, argv, "n:q:H:l:vAi:R:S:W:X:N:")) != -1) {
+    while ((c = getopt(argc, argv, "n:q:H:l:vAi:R:S:W:X:N:C:")) != -1) {
         switch (c) {
         case 'n': g_port = atoi(optarg); break;
         case 'q': qf = optarg; break;
@@ -986,7 +1065,8 @@ int main(int argc, char **argv)
         case 'W': g_wd_tick = (unsigned)atoi(optarg); break;
         case 'X': g_wd_grace = (unsigned)atoi(optarg); break;
         case 'N': g_wd_flag = optarg; break;
-        default: fprintf(stderr, "usage: fake-mtp [-n port] [-q file] [-H ms] [-l file] [-v] [-i file] [-R rules].. [-S statefile] [-W ms [-X ms] [-N flagfile]]\n"); return 2;
+        case 'C': coding = optarg; break;
+        default: fprintf(stderr, "usage: fake-mtp [-n port] [-q file] [-H ms] [-l file] [-v] [-i file] [-R rules].. [-S statefile] [-W ms [-X ms] [-N flagfile]] [-C codingblock]\n"); return 2;
         }
     }
     if (lf) { g_log = fopen(lf, "w"); if (!g_log) { perror(lf); return 1; } }
@@ -1000,6 +1080,7 @@ int main(int argc, char **argv)
     if (!(cin = attach(nin)) || !(cout = attach(nout))) return 1;
     if (pthread_create(&t1, NULL, thr_in, cin) || pthread_create(&t2, NULL, thr_out, cout)) { logf_("MTP err pthread_create\n"); return 1; }
     if (g_injfile) { pthread_t t3; pthread_create(&t3, NULL, thr_inj, NULL); logf_("MTP cfg inject file %s\n", g_injfile); }
+    if (coding) cbx_start(coding);
     if (g_wd_tick) {                                                           /* -W: HMI watchdog model */
         pthread_t t4;
         logf_("MTP cfg watchdog model: tick %u ms, WDTimer %u ms, flag %s\n", g_wd_tick, g_wd_grace, g_wd_flag);

@@ -1,9 +1,10 @@
-# The Combox's own software in the emulator (2026-12-28, speech, `servicebroker`, Bluetooth chip and phone 2026-12-29)
+# The Combox's own software in the emulator (2026-12-28; speech, Bluetooth chip, phone and the link to the CIC 2026-12-29)
 
 Goal: run the Combox's programs as we run the CIC's, and fake only the hardware around them; first with a simulated phone, later with a real one.
-Nothing here touches a car. Source of the programs: the dump `COMBOX-FS.md` describes and BMW's PSdZ data. Keys, certificates and accounts are not imported.
+Nothing here touches a car. Source of the programs: the dump `COMBOX-FS.md` describes and BMW's PSdZ data. Keys, certificates and accounts are left out; it runs without them.
 
-Run it: `python3 emulator/combox.py import ZIP SWEDIR`, then `build`, then `run`. The firmware and the image stay in `var/combox` (never in git).
+Its files ship with the example car (`firmware/profiles/f13-us/data/combox`) and serve every profile. `cic image build` makes its image, and `cic run` starts it beside every CIC that is coded for a Combox.
+`combox.py run` starts it alone. `python3 emulator/combox.py import DUMP SWEDIR` made the files from the two sources below: 303 files at their places on the Combox, only what the image needs.
 
 ## What runs
 
@@ -12,7 +13,7 @@ Run it: `python3 emulator/combox.py import ZIP SWEDIR`, then `build`, then `run`
 - **PROVEN-EMU: the Combox's kernel, C library and small programs boot** on our QEMU with our startup program; QEMU is unchanged.
 - **PROVEN-EMU: `BMW_MAIN` runs**, attaches to our network chip, goes on the network, and **starts `BMW_APPL` itself**, as in the car. Both stay up.
 - **PROVEN-EMU: it announces its services to the network master** (the CIC's role, played by the fake): 06.36, 26.00 microphone, 51.00 phone book, 24.0E
-  Bluetooth music, D4.36 software update, DC.02, DD.02 and DD.03 online data, 50.01 and 50.02 telephone (built in, over Bluetooth), 54.00 Bluetooth.
+  Bluetooth music, D4.36 software update, DC.02, DD.02 and DD.03 online data, 50.01, 50.02 and 50.03 telephone (built in, over Bluetooth, second phone), 54.00 Bluetooth.
   **It answers the CIC**: 54.00, 50.02 and 51.00 asked for their functions send the list.
 - **PROVEN-EMU: the phone and Bluetooth subsystem runs** (`/HBPhone/exe/scp`, 67 threads, all 12 services), and switches Bluetooth on when told to.
 - **PROVEN-EMU: the speech subsystem runs**, a second `scp` (`sss.cfg`, 11 services, `/dev/scp_sss`): its recognizer starts and `BMW_APPL` reports
@@ -22,8 +23,28 @@ Run it: `python3 emulator/combox.py import ZIP SWEDIR`, then `build`, then `run`
 - **What the last services wait for** (PROVEN, runs with and without): the telephone (50) for the speech subsystem; Bluetooth (54) for `servicebroker`, through
   which `BMW_APPL` finds the services of `scp`. Correction: on 2026-12-28 this file took the speech subsystem to be the reason for both.
 - **PROVEN-EMU: a simulated phone works with it as with the car** (next section): search, pairing with a PIN, phone book, calls in both directions.
-- **Next:** the link to the emulated CIC. Decided (user, 2026-12-29): no flag; the emulator starts the Combox when the CIC's coding says
-  `PHONE_TYPE=combox` and its files are imported, and leaves it out otherwise. After that Bluetooth music and the sound.
+- **PROVEN-EMU: the CIC uses it** (next section).
+- **Next:** the phone book on the CIC, then the sound and Bluetooth music.
+
+## Beside the CIC
+
+`cic test combox` checks this, with nothing but the controller in BMW's own menus: Bluetooth switched on, a phone paired with the passkey entered on the CIC, a call
+taken and ended, a number dialled.
+
+- **When it starts** (user decision 2026-12-29: no flag): the CIC's coding decides, `PHONE_TYPE=combox`. `fake-mtp` reads the unit's coding and says so on
+  the console; `cic run` then starts the Combox in the background (`emulator/cic/features/combox.py`). Without its files, or without Bumble, the CIC starts alone and says why.
+  `[combox] start = false` in `cic.toml` leaves it out, and the tests do so except its own.
+- **How they are joined:** each side's fake of the MOST network has a QEMU byte pipe; `emulator/guest/fakes/most-link.h` has the few lines of text that go over it.
+  `fake-mtp` adds the Combox's services to the network's registry when they come and takes them out when they go; what the HMI sends them goes over the pipe.
+- **A Combox that starts anew** (each time the CIC comes from a snapshot) knows nothing of what the HMI had subscribed to. The HMI subscribes again when the network driver says that a service
+  is gone and then new again (`mtp-protocol.md`, type 7) and the network master's registry agrees; `fake-mtp` does both (PROVEN-EMU).
+- **Cost:** the CIC's menu is there after 47 s with the Combox beside it, 47 to 49 s without.
+- **The CIC's coding must name the telephone** (PROVEN-EMU): `BT_PHONE_INSTANCE_ID=2` and `NAD_PHONE_INSTANCE_ID=1`, the instances of 50 in the Combox. With 0 the HMI looks for
+  50.00, finds nothing, and every telephone page stays at "Please wait". The example car (`firmware/profiles/f13-us/coding.args`) has them since 2026-12-29.
+- **The phone:** it pairs by itself as soon as the car is visible, passkey 1234. `cic ctl`'s socket command `phone` says what it has seen; `phone ring NUMBER` and `phone hangup` are the caller.
+- **Not there yet: phone book, call lists and names on the CIC.** They wait at "Updating phone book" and "Loading data". The HMI does not read them from the
+  Combox but from 51.01 and ED.01 (PROVEN, car recording), and these are the CIC's own: its main program copies the phone's book from the Combox and keeps it
+  (`CGFSMPIMPhonebookActionHandler` in `CicHighEceUsaRoot`; HmiMain names the instances after the CIC, `CHAMP2`). That program does not run in the emulator, so its part is to be made in `fake-mtp`.
 
 ## A phone (`emulator/combox_bt.py`)
 
@@ -68,7 +89,8 @@ The Combox's own software is unchanged; behind its serial line are a simulated c
 
 **Coding decides which services start.** BMW's default (`/HBTools/coding/CodingValues.def`: version32, then 227 bytes) has them all off. `CodingAgent`
 has a table of all parameters (`0x804ce3c`; per entry name, byte16, length8, bits8, number32). `BT_EIN_AUS`, byte 42 bit 0, starts Bluetooth, telephone,
-phone book and microphone. Ours is the default with that and `A2DP_AVRCP_EIN_AUS` on, and a made-up Bluetooth address in `/HBPersistence/hk/phone/btda.dat`.
+phone book and microphone. `HANDSFREE_SECONDARY` (42, `40`) adds 50.03, a second phone, which the car has too. Ours is the default with these
+and `A2DP_AVRCP_EIN_AUS` on, and a made-up Bluetooth address in `/HBPersistence/hk/phone/btda.dat`. `FBLOCK_PHONEBOOK_EIN_AUS`, `SMS_EIN_AUS` and `CONTACTS_EIN_AUS` (byte 22) add no service by themselves.
 
 ## Looking inside: its own trace
 
@@ -124,6 +146,7 @@ Open: it repeats its list of services every 2.5 s, and logs the F answer as "not
 - The dump has two of the partitions. The others are in BMW's PSdZ data, which calls the Combox `CMB_MEDIA` (address 0x36) and `CMB_ECALL` (0x61); 4.40.21
   and 4.51.11 have the same files.
 - PROVEN: the same release. The dump's `cfg/version.cfg` names 0b86 004.004.031 and its `Version/version.cfg` 0b8a 003.004.031, as in PSdZ.
+- PROVEN: these files give the same image, file by file, as the dump and the PSdZ data did (2026-12-29).
 - `emulator/combox_swe.py` unpacks them: segments compressed with NRV2B or stored, in them a QNX flash file system (version 3), its files compressed again.
 
 | Container (`swfl_`) | Partition | | Container | Partition |

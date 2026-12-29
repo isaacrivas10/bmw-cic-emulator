@@ -1,0 +1,58 @@
+<?xml version="1.0"?>
+<UpdateAgentConfiguration>
+
+   <Priority>
+      <Thread>10</Thread>
+      <Pulse>10</Pulse>
+   </Priority>
+
+   <DeviceFiles>
+      <UpdateAgent>/dev/UpdateAgent</UpdateAgent>
+      <UpdateManager>/dev/UpdateManager</UpdateManager>
+      <OnOffCtrl>/dev/OnOff</OnOffCtrl>
+      <ErrorMem>/dev/ErrorMemory</ErrorMem>
+      <CodingAgent>/dev/CodingAgent</CodingAgent>
+      <FlashAgent>/dev/FlashAgent</FlashAgent>
+      <StartUpMgr>/dev/StartupMgr</StartUpMgr>
+      <MediaDetect>/dev/medialauncher</MediaDetect>
+   </DeviceFiles>
+
+   <Installer>
+      <Command>/proc/boot/vpf-installer</Command>
+      <Config>/HBSWup/packages/CONFIG</Config>
+      <Repository>/HBSWup/packages</Repository>
+      <Path>/HBSWup/packages/.vpf</Path>
+      <TmpDir>/tmp</TmpDir>
+   </Installer>
+
+   <Installation>
+      <TmpDir>/tmp</TmpDir>
+      <Partition>/HBSWup</Partition>
+      <MaxSize>18560</MaxSize>
+      <SchemaDir>/proc/boot/</SchemaDir>
+   </Installation>
+
+   <RegularExpressions>
+      <SwupcName>[uU][pP][dD][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9].[bB][iI][nN]</SwupcName>
+      <SwipName>SWIP_[0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F]_[0-9][0-9][0-9]_[0-9][0-9][0-9]_[0-9][0-9][0-9].[xX][mM][lL]</SwipName>
+      <SwupName>SWUP_[0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F]_[0-9][0-9][0-9]_[0-9][0-9][0-9]_[0-9][0-9][0-9].[bB][iI][nN]</SwupName>
+      <SwipNameOTA>SWIP_[0-9]+.[xX][mM][lL]</SwipNameOTA>
+      <SwupNameOTA>SWUP_[0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F]_[0-9][0-9][0-9]_[0-9][0-9][0-9]_[0-9][0-9][0-9].[bB][iI][nN]</SwupNameOTA>
+      <XmlTagSwipFrmtStr>&lt;[[:space:]]*SWIP.*version[[:space:]]*=[[:space:]]*"([0-9]+)\.([0-9]+)\.([0-9]+)".*&gt;</XmlTagSwipFrmtStr>
+   </RegularExpressions>
+
+   <Archiver>
+      <Command>/proc/boot/tar</Command>
+      <Copy>/HBTools/bin/cp</Copy>
+      <Move>/HBTools/bin/mv</Move>
+   </Archiver>
+
+   <UpdateInfo>
+      <WorkDir>/HBSWup/updates</WorkDir>
+      <JournalName>/HBSWup/UpdateJournal</JournalName>
+      <HistoryName>/HBSWup/History</HistoryName>
+      <InstallationCycleMemory>/HBSWup/InstallationCycleMemory</InstallationCycleMemory>
+      <ErrorMemBackup>/HBSWup/ErrorMemBackup</ErrorMemBackup>
+   </UpdateInfo>
+
+</UpdateAgentConfiguration>

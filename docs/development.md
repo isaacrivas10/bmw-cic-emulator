@@ -11,7 +11,7 @@ emulator/
   guest/           code that runs inside the emulated CIC: boot/ (cic.sh, the one boot script), drivers/, fakes/, startup/, tools/, unit/
   image/           mkifs.py (a clean-room QNX 6.3 image builder), mk-cic-spec.py, mkimg-*.sh, base/ specs
   aahost/          Mac side of native AA: phone relay, video sink, car video model
-  combox.py        the Combox's own software in the emulator (research, `docs/research/COMBOX-EMULATION.md`)
+  combox.py        the Combox's own software in an emulator of its own, beside the CIC (`docs/research/COMBOX-EMULATION.md`)
   paths.py/.sh     every location, from one root; cic.toml developer tuning; build.sh
 car/
   installer/       stage.py (the Mac side of `cic car`), payload/ (install, uninstall, verify on the unit), rehearse.py, build-sshd.sh
@@ -49,6 +49,7 @@ cic test aa --phone           # the phone test (needs an Android phone with the 
 | `aa-route`, `aa-conf`, `aa-ui` | the route module, naa.conf handling, the settings page (also before the first Open) |
 | `apps` | every app installed: settings before Open, uninstall/install, list, open, setting, kill, uninstall |
 | `apps-start` | `start=boot` (background start, Off/On, restarts, giving up) and `can_open_itself` (refusals, opening from HMI pages), bad app.conf lines |
+| `combox` | the Combox beside the CIC, with the simulated phone and only the controller: Bluetooth on, pairing with the passkey, a call taken and ended, a number dialled. Needs Bumble, `pip install -e '.[combox]'` (skipped without). The other tests run without a Combox |
 | `doom` | Doom from Apps: it renders, takes keys, MENU and kill give the HMI back |
 | `usb` | the encoder reproduces the stick script the car ran; `cic usb prepare/zip/import`; the dump script's read-only shape; needs.txt and carfs.map agree; an import's inputs and image equal the reference profile's (no emulator) |
 | `firmware-import` | `cic car dump` of an emulated unit over ssh and FTP: pulled flash equals the unit's, the emulator's device names, the guard still refuses writes; then `cic firmware import DIR` offline |

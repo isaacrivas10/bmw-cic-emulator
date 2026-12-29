@@ -1,0 +1,6 @@
+<model version="1.0" />
+'ID';'Model_Raw';'Model_Mapped'
+1;'GSM900  GSM1800  GSM1900  WCDMA  MODEL=RAZRV3xx';'Motorola RAZRV3xx'
+2;'GSM900  GSM1800  GSM1900  GSM850  MODEL=V551';'Motorola V551'
+3;'AAD-3022031-BV';'SonyEricsson k800i'
+4;'Nokia 6681';'Nokia 6681'

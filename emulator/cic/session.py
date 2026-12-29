@@ -10,7 +10,7 @@ import paths
 
 from . import console, control, unit as units
 from .config import cfg
-from .features import aa as aa_feature, apps as apps_feature, shadow as shadow_feature
+from .features import aa as aa_feature, apps as apps_feature, combox as combox_feature, shadow as shadow_feature
 from .guest import Guest, Spec
 from .keys import QemuKeySource
 from .qemu import free_ports
@@ -19,8 +19,8 @@ APPS_HELP = 'Apps: CD/Multimedia (Enter), Left, rotate to "Apps", Enter: the lis
 
 
 class Session:
-    def __init__(self, name: str, spec: Spec, aa: aa_feature.AaHost | None, console_port: int, headless: bool):
-        self.name, self.spec, self.aa, self.headless = name, spec, aa, headless
+    def __init__(self, name: str, spec: Spec, aa: aa_feature.AaHost | None, combox: combox_feature.Combox | None, console_port: int, headless: bool):
+        self.name, self.spec, self.aa, self.combox, self.headless = name, spec, aa, combox, headless
         self.done = threading.Event()
         self.console_port = console_port
         self.guest: Guest = None
@@ -158,7 +158,7 @@ def run(name: str = 'car', profile: str = paths.DEFAULT_PROFILE, headless: bool 
                          '--enable-apps (cic run %s), quit, then with --enable-apps' % (name, unit.meta['profile'], name))
     spec = Spec(ifs=ifs, qemu=qemu_bin, out=out, window=not headless, unit=unit, snapshot=snapshot_mode, apps=enable_apps, watchdog=watchdog,
                 aa_conf=aa_conf, shadow_source=shadow)
-    aa = None
+    aa = combox = None
     sess = None
     try:
         if unit:
@@ -188,10 +188,17 @@ def run(name: str = 'car', profile: str = paths.DEFAULT_PROFILE, headless: bool 
         if shadow:
             spec.shadow = shadow_feature.session(shadow, os.path.join(out, 'shadow.mirror'), apps=enable_apps)
             spec.qextra += spec.shadow.qemu_args()
-        sess = Session(name, spec, aa, console_port, headless)
+        if cfg.combox.start and not shadow:                        # in shadow mode the car's own Combox speaks
+            combox = combox_feature.Combox(out)
+            spec.qextra += combox.qemu_args()
+        sess = Session(name, spec, aa, combox, console_port, headless)
         sess.start_guest()
+        if combox:
+            combox.watch(sess.guest)
         return sess.serve()
     finally:
+        if combox:
+            combox.stop()
         if sess:
             sess.finish()
         elif aa:

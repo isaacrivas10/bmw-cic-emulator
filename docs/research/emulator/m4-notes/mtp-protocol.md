@@ -141,6 +141,7 @@ Inbound filter (proven shape): for type 2, if `buf[10]` is 10 or 11 the telegram
     invalid: (first two bytes ignored), FBlockID at +2, InstID at +3
 assert: (len-8)/4 == nNew + nInvalid
 ```
+2026-12-29 (PROVEN-EMU): told that an FBlock is invalid and later new again, HmiMain subscribes again to its functions (`fake-mtp.c` `cbx_changed`), if NetworkMaster's registry (02.00 `A01`) also left it out in between.
 Key semantics are **unknown** (printed as 3 hex digits; used as the registry key by `0x08d198a4`).
 
 **Endianness summary:** telegram header and all multi-byte fields BE; the QNX-level 4-byte values (poll request = max size,

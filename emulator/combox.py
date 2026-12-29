@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """The Combox's own software in the emulator (docs/research/COMBOX-EMULATION.md).
 
-  python3 emulator/combox.py import ZIP SWEDIR   the Combox's files, without its keys: ZIP a dump of its two system partitions, SWEDIR the
-                                                 containers swfl_00000b87 to 8d (.bin and .xml) of the same release from BMW's PSdZ data, for
-                                                 the other partitions.  To var/combox (firmware: never in git)
-  python3 emulator/combox.py build               fake-mlb and the boot image, var/combox/combox.ifs
+Its files are part of the example car's firmware (firmware/profiles/f13-us/data/combox) and serve every profile; `cic image build` makes the boot
+image from them, var/combox/combox.ifs.
+
+  python3 emulator/combox.py import DUMP SWEDIR  how those files were made.  DUMP: a zip of the Combox's two system partitions, SWEDIR: the containers
+                                                 swfl_00000b87 to 8d (.bin and .xml) of the same release from BMW's PSdZ data, for the other
+                                                 partitions.  Only what the image needs; no keys, no accounts
   python3 emulator/combox.py run [--trace] [CMD ...]
                                                  boots it, runs the commands at its shell, prints the console and ends.  Default: what the MOST
                                                  driver was asked, and the system log.  Its Bluetooth chip and a phone are simulated
@@ -19,6 +21,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -31,7 +34,7 @@ from cic import console
 from cic.qemu import Qemu, running_machines
 
 HOME = os.path.join(paths.VAR, 'combox')
-FILES, PARTS = os.path.join(HOME, 'combox-fs'), os.path.join(HOME, 'parts')
+FILES = os.path.join(paths.profile_data(paths.DEFAULT_PROFILE), 'combox')   # at their places on the Combox
 IMAGE = os.path.join(HOME, 'combox.ifs')
 SWE = ('87', '88', '89', '8b', '8c', '8d')                       # HBPhone, HBMedia, HBSpeech, HBTools, HBProvisioning, HBVersion (8a: in the dump)
 # the CIC image's files this one uses too: shell, small tools, RAM flash
@@ -43,40 +46,54 @@ MOUNTS = (('fs0p0/proc/boot', 'proc/boot'), ('fs0p0/usr/lib', 'usr/lib'), ('fs0p
 # not in the image: its directory has room for some 330 files before the kernel's fixed place
 LEFT_OUT = (*('HBSpeech/Dialog/' + x for x in ('en_US', 'it_IT', 'en_UK', 'es_ES', 'fr_FR', 'nl_NL', 'ja_JP')), 'HBProvisioning/', 'HBMedia/db/', 'HBMedia/qnx/bin/', 'HBMedia/qnx/etc/', 'HBMedia/qnx/ipodlogo/', 'HBMedia/qnx/lib/dll/', 'HBMedia/qnx/lib/fs-', 'HBMedia/scripts/', 'HBPhone/PIM/',
             'HBTools/bin/', 'HBTools/sbin/', 'HBTools/usr/', 'HBTools/tm/certmgr/', 'HBTools/Scopes/', 'usr/lib/terminfo/')
+PROOF = 'HBRemBoard/MoCCA/BMW_APPL'                              # without it, it is something else
+# for the build, not as files of the image
+BUILD_ONLY = ('proc/boot/procnto-instr', 'HBTools/Scopes/persistTraceBMW_MAIN.bin', 'HBTools/Scopes/persistTraceBMW_APPL.bin')
 WRITABLE = ('HBPersistence', 'HBHK', 'HBLog', 'HBProvisioningDyn', 'HBSWup')
 # the coding, where it differs from BMW's default, in which every service is off.  Byte, bits (table in its CodingAgent, ACTIVE_FBLOCKS)
 CODING = ((42, 0x01),                                            # BT_EIN_AUS: starts Bluetooth, telephone, phone book, microphone
-          (42, 0x04))                                            # A2DP_AVRCP_EIN_AUS: music over Bluetooth
+          (42, 0x04),                                            # A2DP_AVRCP_EIN_AUS: music over Bluetooth
+          (42, 0x40))                                            # HANDSFREE_SECONDARY: a second phone
 ADDRESS = '02:00:00:C0:4B:01'                                    # the Combox's Bluetooth address, a made-up one (combox.sh)
 ENV = ['PATH=/proc/boot:/bin:/usr/bin:/sbin:/HBMedia/qnx/bin:/HBRemBoard/bin:/HBRemBoard/qnx/tools:/HBPhone/exe:/HBRemBoard/MoCCA:/HBTools/bin:/HBTools/sbin',
        # the Combox's own order (its boot script)
        'LD_LIBRARY_PATH=/proc/boot:/usr/lib:/HBRemBoard/lib:/HBPhone/exe:/HBMedia/qnx/lib:/lib:/lib/dll:/HBMedia/qnx/lib/dll/mmedia:/HBMedia/qnx/lib/dll:/HBTools/lib']
 
 
-def wanted(name: str) -> bool:
-    """not the key material, the accounts, or the raw copy of a partition that holds them all again"""
-    base = os.path.basename(name).lower()
-    return not (base.startswith(('transportkey', 'drm_', 'rootcert', 'cert.xml')) or base in ('shadow', 'passwd') or base.endswith(('.key', '.crt', '.pem', '.imagefs.bin')))
+def wanted(path: str) -> bool:
+    """is this file of the Combox for the image?  Never the key material, the accounts, or the raw copy of a partition that holds them all again"""
+    base = os.path.basename(path).lower()
+    secret = base.startswith(('transportkey', 'drm_', 'rootcert', 'cert.xml')) or base in ('shadow', 'passwd') or base.endswith(('.key', '.crt', '.pem', '.imagefs.bin'))
+    return path in BUILD_ONLY or not (secret or base == '.script' or base.endswith('.a') or path.startswith(LEFT_OUT) or '..' in path.split('/'))
 
 
 def import_(dump: str, swedir: str):
-    if os.path.exists(FILES) or os.path.exists(PARTS):
-        raise SystemExit('%s or %s is there already: move them away to import again' % (FILES, PARTS))
     found = {n: [glob.glob(os.path.join(swedir, 'swfl_00000b%s.%s.*' % (n, k))) for k in ('xml', 'bin')] for n in SWE}
     missing = [n for n, f in found.items() if len(f[0]) != 1 or len(f[1]) != 1]
     if missing:
         raise SystemExit('%s lacks swfl_00000b%s (one version, .xml and .bin)' % (swedir, ', '.join(missing)))
+    files = {}
     with zipfile.ZipFile(dump) as z:
-        z.extractall(HOME, [n for n in z.namelist() if n.startswith('combox-fs/') and wanted(n)])
+        for name in z.namelist():
+            for src, dst in MOUNTS:
+                if name.startswith('combox-fs/%s/' % src) and not name.endswith('/'):
+                    files[dst + name[len('combox-fs/' + src):]] = lambda name=name: z.read(name)
+        files = {path: read() for path, read in files.items() if wanted(path)}
     for xml, data in found.values():
         for _, flash in combox_swe.unpack(open(xml[0], encoding='utf-8').read(), open(data[0], 'rb').read()):
             for name, content in combox_swe.files(flash).items() if combox_swe.is_f3s(flash) else ():
-                if wanted(name) and '..' not in name.split('/'):
-                    p = os.path.join(PARTS, name)
-                    os.makedirs(os.path.dirname(p), exist_ok=True)
-                    with open(p, 'wb') as f:
-                        f.write(content)
-    console.good('imported to %s' % HOME)
+                path = name.replace('HBSpeech/Dialog/de_DE/', 'Dialog/')   # the language of BMW's default coding, linked there on the Combox
+                if wanted(path):
+                    files[path] = content
+    if PROOF not in files:
+        raise SystemExit('%s is no dump of a Combox: no %s in it' % (dump, PROOF))
+    shutil.rmtree(FILES, ignore_errors=True)
+    for path, content in files.items():
+        p = os.path.join(FILES, path)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, 'wb') as f:
+            f.write(content)
+    console.good('%s: %d files' % (FILES, len(files)))
 
 
 def spec() -> dict:
@@ -88,14 +105,11 @@ def spec() -> dict:
         with open(src, 'rb') as f:
             elf = f.read(4) == b'\x7fELF'
         files[path] = dict({'path': path, 'src': src, 'mode': '0o555' if elf else '0o444'}, **({'align': 4096} if elf else {}))
-    for top, dst in [(os.path.join(FILES, src), dst) for src, dst in MOUNTS] + [(os.path.join(PARTS, d), d) for d in sorted(os.listdir(PARTS))]:
-        for d, _, names in os.walk(top):
-            for n in names:
-                p = os.path.join(d, n)
-                path = '%s/%s' % (dst, os.path.relpath(p, top))
-                path = path.replace('HBSpeech/Dialog/de_DE/', 'Dialog/')   # the language of BMW's default coding, linked there on the Combox
-                if wanted(n) and n not in ('.script', 'procnto-instr') and not n.endswith('.a') and not path.startswith(LEFT_OUT):
-                    add(path, p)
+    for d, _, names in os.walk(FILES):
+        for n in names:
+            path = os.path.relpath(os.path.join(d, n), FILES)
+            if path not in BUILD_ONLY:
+                add(path, os.path.join(d, n))
     for f in s['files']:
         if f['path'] in SHARED and (f['path'] == 'bin/ksh' or f['path'] not in files):
             files[f['path']] = f
@@ -105,13 +119,13 @@ def spec() -> dict:
     add('etc/inic.txt', os.path.join(paths.GUEST_FAKES, 'mlb', 'inic.txt'))
     # what the two programs trace (combox.sh, TRACE): per topic a byte of levels, 1, the byte again; 22 = errors and notes, 62 = also what they do
     for n in ('BMW_MAIN', 'BMW_APPL'):
-        with open(os.path.join(PARTS, 'HBTools/Scopes/persistTrace%s.bin' % n), 'rb') as f:
+        with open(os.path.join(FILES, 'HBTools/Scopes/persistTrace%s.bin' % n), 'rb') as f:
             topics = (len(f.read()) - 1) // 3
         levels = os.path.join(HOME, 'persistTrace%s.bin' % n)
         with open(levels, 'wb') as f:
             f.write(b'\0' + b'\x62\x01\x62' * topics)
         add('etc/persistTrace%s.bin' % n, levels)
-    with open(os.path.join(PARTS, 'HBTools/coding/CodingValues.def'), 'rb') as f:
+    with open(os.path.join(FILES, 'HBTools/coding/CodingValues.def'), 'rb') as f:
         coding = bytearray(f.read())
     for byte, bits in CODING:
         coding[4 + byte] |= bits                                 # after the version
@@ -127,7 +141,7 @@ def spec() -> dict:
                   # BMW_APPL writes the name both ways; HBPersistence.dir has the folders of both in one partition
                   {'path': 'HBpersistence', 'target': '/ram/HBPersistence'}]
     s['links'] += [{'path': n, 'target': '/ram/' + n} for n in WRITABLE]
-    s['bootstrap'][0]['src'] = os.path.join(FILES, 'fs0p0/proc/boot/procnto-instr')
+    s['bootstrap'][0]['src'] = os.path.join(FILES, 'proc/boot/procnto-instr')
     for step in s['script']:
         if step.get('path') == '/proc/boot/devc-sersci':          # the second line is the Bluetooth chip's: raw, as APPL_Startup.cfg has it
             step['argv'] = [{'-e': '-E'}.get(x, x) if i > step['argv'].index('scif1') else x for i, x in enumerate(step['argv'])]
@@ -138,8 +152,7 @@ def spec() -> dict:
 
 
 def build():
-    if not os.path.isdir(FILES) or not os.path.isdir(PARTS):
-        raise SystemExit('no Combox files in %s: python3 emulator/combox.py import ZIP SWEDIR' % HOME)
+    os.makedirs(HOME, exist_ok=True)
     for d in (paths.GUEST_STARTUP, paths.GUEST_DRIVERS, os.path.join(paths.GUEST_FAKES, 'mlb')):
         subprocess.run(['sh', os.path.join(d, 'build.sh')], check=True, stdout=subprocess.DEVNULL)
     if os.path.exists(IMAGE):
@@ -152,8 +165,9 @@ def build():
 
 class Bluetooth(threading.Thread):
     """the Bluetooth chip on its serial line, and a phone.  bt.bin: what the Combox sends the chip, bt.log: both directions, in words"""
-    def __init__(self, q: Qemu, out: str):
+    def __init__(self, q: Qemu, out: str, visits: bool):
         super().__init__(daemon=True)
+        self.visits = visits
         if not importlib.util.find_spec('bumble'):
             raise SystemExit("the simulated Bluetooth chip needs Bumble: pip install 'bumble==0.0.236' (or this project with [combox])")
         self.q, self.out, self.phone = q, out, None
@@ -170,7 +184,11 @@ class Bluetooth(threading.Thread):
 
     async def serve(self, combox_bt, copy):
         self.loop = asyncio.get_running_loop()
-        await combox_bt.serve(self.q.key_path, ADDRESS, copy, lambda phone: setattr(self, 'phone', phone))
+        def ready(phone):
+            self.phone = phone
+            if self.visits:
+                self.visit = self.loop.create_task(phone.visit())
+        await combox_bt.serve(self.q.key_path, ADDRESS, copy, ready)
 
     def do(self, what, timeout: float = 40):
         """what(phone), in the phone's thread; its result, or the error"""
@@ -183,31 +201,47 @@ class Bluetooth(threading.Thread):
             return e
 
 
+class Combox:
+    """the Combox in its own emulator, without a window, and what is behind it (Bluetooth).  link: TCP port of the CIC's end of the network"""
+    def __init__(self, out: str, link: int = 0):
+        os.makedirs(out, exist_ok=True)
+        self.q = Qemu(paths.QEMU_BIN, IMAGE, out, False, [
+            '-chardev', 'socket,id=most,host=127.0.0.1,port=%d,reconnect-ms=500' % link, '-device', 'cic-hostpipe,chardev=most,addr=0x06000000'] if link else [])
+        try:
+            self.bt = Bluetooth(self.q, out, visits=bool(link))      # beside a CIC the phone pairs by itself
+        except BaseException:
+            self.q.stop()
+            raise
+
+    def boot(self, trace: bool = False) -> bool:
+        up = self.q.wait_for('starting ksh', 30)
+        time.sleep(0.5)
+        self.q.type('%s. /etc/combox.sh' % ('TRACE=1; ' if trace else ''))
+        return up and self.q.wait_for('\nCOMBOX-STARTED', 30)
+
+    def stop(self):
+        self.q.stop()
+
+
 def session(cmds: list, trace: bool = False, wait: float = 10) -> str:
     """boots the image, runs the commands `wait` seconds later (BMW_APPL is up some 5 s after BMW_MAIN); the console from the start on, '' if it did not start.
     A command can also be a function: it gets the Bluetooth object"""
     if running_machines() >= 4:
         raise SystemExit('four emulators are running already')
-    out = os.path.join(paths.RUNS, 'combox')
-    os.makedirs(out, exist_ok=True)
-    q = Qemu(paths.QEMU_BIN, IMAGE, out, False, [])
-    bt = Bluetooth(q, out)
+    c = Combox(os.path.join(paths.RUNS, 'combox'))
     try:
-        up = q.wait_for('starting ksh', 30)
-        time.sleep(0.5)
-        q.type('%s. /etc/combox.sh' % ('TRACE=1; ' if trace else ''))
-        up = up and q.wait_for('\nCOMBOX-STARTED', 30)
+        up = c.boot(trace)
         if up:
             time.sleep(wait)
-            for i, c in enumerate(cmds):
-                if callable(c):
-                    c(bt)
+            for i, cmd in enumerate(cmds):
+                if callable(cmd):
+                    cmd(c.bt)
                     continue
-                q.type('( %s ) ; echo END-""%d' % (c, i))
-                q.wait_for('END-%d' % i, 30)
+                c.q.type('( %s ) ; echo END-""%d' % (cmd, i))
+                c.q.wait_for('END-%d' % i, 30)
     finally:
-        q.stop()
-    text = bytes(q.console).decode('latin1').replace('\r', '')
+        c.stop()
+    text = bytes(c.q.console).decode('latin1').replace('\r', '')
     if not up:
         console.say(text)
         console.bad('the Combox did not start')
@@ -231,7 +265,7 @@ def most(*messages) -> str:
 
 def test() -> int:
     """does the Combox boot, are its services on the network, and does a phone work with it as the CIC would use it: search, pair with a PIN, calls"""
-    services = {'5400': 'Bluetooth', '5001': 'telephone, built in', '5002': 'telephone over Bluetooth', '5100': 'phone book', '2600': 'microphone',
+    services = {'5400': 'Bluetooth', '5001': 'telephone, built in', '5002': 'telephone over Bluetooth', '5003': 'second phone', '5100': 'phone book', '2600': 'microphone',
                 '240E': 'music over Bluetooth', 'DC02': 'online connections', 'DD02': 'online data', 'DD03': 'online data, provisioning'}
     pids, seen, caller, contact = 'pidin -F "PIDS %a %N"', {}, '+493023125009', '+493023125002'
     first_call = b'\0\1'
@@ -303,8 +337,6 @@ if __name__ == '__main__':
     a = sys.argv[1:]
     if a[:1] == ['import'] and len(a) == 3:
         import_(a[1], a[2])
-    elif a == ['build']:
-        build()
     elif a == ['test']:
         sys.exit(test())
     elif a[:1] == ['run']:

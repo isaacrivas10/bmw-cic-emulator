@@ -4,12 +4,11 @@ opens the contacts / the last calls in the instrument cluster, which the emulato
 dialled, opens none of BMW's call pages over the app; MENU leaves the app while it rings; without an app BMW's pages open as before.
 The phone button still answers and ends a call while BMW's pages are held back (commands 0x255 / 0x251 to the phone module).  The
 microphone: a press makes the example ask for the connection 0x2E and the next one give it back; it is given back too when the app leaves
-the screen or is killed.  The unit is coded for a Combox first: BT_PHONE_INSTANCE_ID says which phone module the HMI listens to (the Combox: 2).  The voice connection 0x58 (SIGUSR2 to the example) is granted without any press of the button since the start,
+the screen or is killed.  The example car is coded for a Combox: BT_PHONE_INSTANCE_ID says which phone module the HMI listens to (the Combox: 2).  The voice connection 0x58 (SIGUSR2 to the example) is granted without any press of the button since the start,
 and is kept while the app runs behind BMW's pages.  The calls are state messages of the phone module (Combox, FBlock 0x50 instance 2, CallState 0x253)."""
 import re
 import time
 
-from .. import car
 from ..control import most
 from ..screen import pdiff
 from .harness import Test
@@ -54,12 +53,7 @@ def run(t: Test) -> int:
             n = re.findall(r'^\d+\s*$', c.sh(GREP + ' -c onTelephoneButtonPressed /dev/shmem/otf.log', 30).replace('\r', ''), re.M)
             return int(n[-1]) if n else -1
 
-        if not c.wait_line('UNIT-INETD-UP', 300, 0):              # FTP comes up a while after the menu
-            raise RuntimeError('FTP did not come up (see %s)' % e.log_path)
-        mk = c.console_mark()
-        coded = car.coding_set('emu:' + e.name, ['BT_PHONE_INSTANCE_ID=2'], yes=True) == 0 and c.send('reset', 900).strip() == 'ok'
-        t.C('coded as an F13, restarted', coded)
-        c.wait_line('apps: scan complete', 300, mk)
+        c.wait_line('apps: scan complete', 300, 0)
         menu = e.shot('menu')
         e.to_app('example')
         e.press_open('example')
@@ -152,5 +146,5 @@ def run(t: Test) -> int:
         time.sleep(5)
         t.C('app killed: the microphone is given back', on and not active(), 'before %s' % on)
         st = c.status()
-        t.C('HmiMain alive, no reset but the test\'s own', e.alive() and st['resets'] == 1, 'resets %d' % st['resets'])
+        t.C('HmiMain alive, nothing restarted', e.alive() and not st['resets'], 'resets %d' % st['resets'])
     return t.finish()

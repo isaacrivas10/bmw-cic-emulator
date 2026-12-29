@@ -21,7 +21,7 @@ cic = "cic.cli:app"
 
 [tool.setuptools]
 package-dir = {"" = "emulator"}
-py-modules = ["paths"]
+py-modules = ["paths", "combox", "combox_bt", "combox_swe"]
 
 [tool.setuptools.packages.find]
 where = ["emulator"]
