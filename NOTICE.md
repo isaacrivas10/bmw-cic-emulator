@@ -20,6 +20,7 @@ any project named here. Product names and trademarks belong to their owners and 
 | `car/apps/doom/` (platform layer, built into one program with doomgeneric) | isaacrivas10, except the files named under "Without a license" | GPL-2.0-or-later | our files there; our parts of the display files that other apps also use (`lmgr.*`, `qnx_backend.*`) are also under PolyForm Noncommercial 1.0.0 |
 | `emulator/guest/startup/vendor-qnx650/` | QNX Software Systems | Apache-2.0, notices in the files ([text](LICENSES/Apache-2.0.txt)) | any change to them: Apache-2.0 |
 | `car/apps/aa/hd/c64avc-argb1555.patch` (a change to the c64avc video decoder, which `hd/build-decoder.sh` takes from the bmw-cic-androidauto submodule) | wdijahah (bmw-cic-mmi) and josemalm32 | GPL-3.0 ([text](LICENSES/GPL-3.0.txt)) | the patch: GPL-3.0 |
+| `car/wifi/` (built into one program with the USB, radio and WPA2 parts of bmw-cic-mmi, which `build.sh` takes from a clone; Mbed TLS: Apache-2.0 or GPL-2.0-or-later; the stick's firmware: Realtek's license, not copied here) | wdijahah (bmw-cic-mmi) and isaacrivas10 | GPL-3.0 ([text](LICENSES/GPL-3.0.txt)) | our files there: GPL-3.0-only |
 | `third_party/qnx632-openssh` (submodule, not copied here) | chundla; OpenSSH: the OpenBSD project and others | BSD-2-Clause; OpenSSH's own licenses | the build recipe `car/installer/build-sshd.sh` |
 | `car/apps/car/font.h` (letters drawn from the font Barlow) | The Barlow Project Authors | SIL Open Font License 1.1 ([text](car/apps/car/font/OFL.txt)) | the conversion `font/make.swift` |
 
