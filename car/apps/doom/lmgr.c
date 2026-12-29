@@ -11,11 +11,14 @@ static int find(const CfLmgr *l, int sid)
 
 /* Ask the server which VFB it hands out now; map it on first sight.
  * Returns its index or -1. lmgrGetVfb word 0 is the surface SID (CIC
- * lmgrGetVfb @0x1f2c); words 1/2 are metadata, never surfaces. */
+ * lmgrGetVfb @0x1f2c); words 1/2 are metadata, never surfaces.
+ * SID 0 = the server found no graphics memory for the view: showing such a
+ * view crashes the layermanager, and HmiMain after it. */
 static int current(CfLmgr *l)
 {
     int v[3], i, w = 0, h = 0;
     if (l->ops->get_vfb(l->user, CF_GFX_CID, v) != 0 || v[0] < 0) return -1;
+    if (v[0] == 0) { fprintf(stderr, "no graphics memory for the window\n"); return -1; }
     i = find(l, v[0]);
     if (i < 0) {
         if (l->count == CF_GFX_MAX_BUFFERS) return -1;

@@ -61,6 +61,7 @@ for f in chmod cmp df grep netstat find tar touch uname du nicinfo mkqnx6fs fdis
 add etc/passwd "$BB/passwd"; add etc/shadow "$BB/shadow"; add etc/group "$BB/group"
 add usr/sbin/unit-trip "$G/build/unit-trip"; add etc/hddmgr.conf "$DR/etc/hddmgr.conf"
 add usr/bin/mirror-rx "$GUEST_MIRROR_RX/build/mirror-rx"; add usr/bin/p_mirror "$CAR_MIRROR/build/p_mirror"; add usr/bin/p_ch4 "$GUEST_TOOLS/p_ch4/build/p_ch4"
+add usr/bin/gfxhog "$GUEST_TOOLS/gfxhog/build/gfxhog"           # cic test gfxmem: takes the graphics memory
 # the car's own dev-videoctrl (/dev/videoctrl) with its configuration; what CicHighEceUsaRoot registers for video comes from fake-root
 add usr/bin/dev-videoctrl "$CARFS/ifs/dev-videoctrl"; add etc/videoctrl-L6.cfg "$CARFS/ifs/videoctrl-L6.cfg"
 add usr/bin/fake-root "$GUEST_FAKES/root/build/fake-root"; add usr/bin/vctl "$GUEST_FAKES/root/build/vctl"

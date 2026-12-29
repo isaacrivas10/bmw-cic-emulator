@@ -113,6 +113,7 @@ class Guest(Qemu):
         self.snap_after: dict = {}
         self.nm_prepared = False
         self.resetting = False
+        self.bringups = 0                             # bring-ups after a reset under way: the console is theirs (control.py)
         self.rebringup_menu = True
         self.resets: list = []
         self.reboots: list = []

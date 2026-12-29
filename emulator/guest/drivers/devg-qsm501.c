@@ -127,7 +127,7 @@ static uint32_t rd(uint32_t off) { return Q.regs[off / 4]; }
 
 static void parse_opts(char *s)
 {
-    /* "rbase=0x13e00000,vbase=0x10000000,vsize=0x800000" or a file name containing that (first non-comment line) */
+    /* "rbase=0x13e00000,vbase=0xd0000000,vsize=0x8000000" or a file name containing that (first non-comment line) */
     char buf[512] = "";
     if (s && s[0] == '/') {
         FILE *f = fopen(s, "r");
@@ -152,8 +152,8 @@ static int hw_map(void)
 {
     if (Q.inited) return 0;
     if (!Q.rbase) Q.rbase = 0x13e00000u;
-    if (!Q.vbase) Q.vbase = 0x10000000u;
-    if (!Q.vsize) Q.vsize = 0x800000u;
+    if (!Q.vbase) Q.vbase = 0xd0000000u;
+    if (!Q.vsize) Q.vsize = 0x8000000u;
     if (Q.nlayers < 1) Q.nlayers = 1;
     if (Q.nlayers > NLAY) Q.nlayers = NLAY;
     if (Q.mainlayer < 0 || Q.mainlayer >= Q.nlayers) Q.mainlayer = 0;
@@ -773,8 +773,8 @@ static int map_fill(anyfn fn, int a, int b, int c, int d, int e, int f, int g, i
 }
 /* ---- host 2D copy (QEMU SM501_QLAYERS 2D banks).  The core/context funcs run in the CLIENT process (HmiMain, Doom, ...), which
  * never ran our init, so the register window is mapped lazily here.  A surface is usable when its physical address lies in VRAM. */
-#define QV_BASE 0x10000000u
-#define QV_SIZE 0x02000000u
+#define QV_BASE 0xd0000000u         /* the car's graphics memory: address and size */
+#define QV_SIZE 0x08000000u
 #define SF_LAYER 0x01000000u        /* sflags bit libgf passes for layer surfaces (alloc_layer_surface), kept in disp_surface_t.flags */
 #define SF_NOT_OWNER 0x00010000u    /* DISP_SURFACE_DRIVER_NOT_OWNER: attached client memory, host fallback */
 static volatile uint32_t *q2w;
@@ -791,7 +791,7 @@ static int q2_map(void)
 static int surf_vram(const unsigned *sf, uint32_t *off)
 {
     uint32_t pa = sf[4];
-    if (sf[5] || pa < QV_BASE || pa >= QV_BASE + QV_SIZE) return 0;
+    if (sf[5] || pa < QV_BASE || pa - QV_BASE >= QV_SIZE) return 0;
     *off = pa - QV_BASE; return 1;
 }
 /* rectangle copy src(sx,sy) -> dst(dx,dy), w x h, conv 0 none / 1 word ror 8 / 2 word rol 8; 0 = done, -1 = caller must do it */

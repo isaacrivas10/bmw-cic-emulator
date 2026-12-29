@@ -27,7 +27,16 @@ def on_reset_line(guest, line: str):
 
 
 def reset(guest, line: str):
-    """IOC reset: QMP system_reset, then the bring-up (script, menu, NetworkMaster bootstrap) again"""
+    """IOC reset: QMP system_reset, then the bring-up (script, menu, NetworkMaster bootstrap) again.  Its lines are typed on the guest's
+    console: until it is done, control.py lets nobody else type (a lost line of the bootstrap leaves an HMI that takes no keys)"""
+    guest.bringups += 1
+    try:
+        _reset(guest, line)
+    finally:
+        guest.bringups -= 1
+
+
+def _reset(guest, line: str):
     t = time.time()
     guest.resets.append(t)
     console.say('[cic] %s -> IOC reset (QMP system_reset), reset #%d at %.1f s' % (line, len(guest.resets), t - guest.t_start))

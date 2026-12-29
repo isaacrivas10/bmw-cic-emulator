@@ -379,3 +379,14 @@ start from it; notes `emu/play-notes/snapshots.md`). A plain `diff -u` against t
   stayed in the FIFO until the port's next interrupt.
 - RXI is now the level RIE & (RDF | DR), and the flags follow the FIFO: RDF stays set while the FIFO holds the trigger number of bytes, and a
   smaller rest starts the DR timeout again.
+
+## 0042 - 128 MiB of graphics memory at the car's address (2026-12-28)
+
+`target/sh4/cpu.h`, `helper.c`, `hw/sh4/r2d.c`, `hw/display/sm501.c`. Plain `diff -u`; apply with `patch -p1`.
+- The car's Carmine has 128 MiB (`carmine-l6-7534-1280x480.conf`: `vsize=0x8000000`) at PCI address 0xd0000000 (`pci -v`). The emulator had
+  32 MiB at 0x10000000, about 16 of them free after the start: when they ran out, the layermanager crashed on the next app window and
+  HmiMain after it (black screen, restart). Now 112 MiB are free.
+- Area 4 has no room for 128 MiB, so the memory is where the car has it. The car runs in 32-bit address mode; here only a page number in
+  0xd0000000-0xdfffffff keeps its upper bits, every other address stays a 29-bit one. The registers stay at 0x13e00000.
+- Guest side: `drivers/qsm501.conf`, `devg-qsm501.c`, `fakes/dspipc` (PCI BAR 2). QEMU and images belong together: build both. The car's memory
+  zones are not modelled.

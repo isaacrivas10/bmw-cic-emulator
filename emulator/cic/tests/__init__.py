@@ -18,6 +18,7 @@ REGISTRY = {
     'apps': ('apps', 'run', 'test'),
     'apps-start': ('apps', 'run_start', 'test'),
     'status': ('status', 'run', 'test'),
+    'gfxmem': ('gfxmem', 'run', 'test'),
     'wheel': ('wheel', 'run', 'test'),
     'doom': ('doom', 'run', 'test'),
     'hud': ('hud', 'run', 'test'),

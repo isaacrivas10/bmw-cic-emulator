@@ -369,7 +369,7 @@ static void *painter(void *u) { (void)u; for (;;) { struct timespec t = { 0, 100
 /* ---------------- /dev/pci ----------------
  * The car's players ask the PCI server where the graphics memory is, and nothing else: the Carmine (10cf:202b), base address 2.  Answered
  * with the emulated chip's memory, 1:1 on CPU and bus.  Message layout: sys/pci_serv.h; the reply is the whole message. */
-#define GFX_MEM 0x10000000u
+#define GFX_MEM 0xd0000000u          /* as on the car (pci -v): BAR 2, 256 MiB, 128 of them memory */
 static int pci_msg(resmgr_context_t *ctp, io_msg_t *msg, RESMGR_OCB_T *ocb)
 {
     struct _pci_message m; struct pci_dev_info *c = &m.msg.lock.configbuffer;
@@ -380,7 +380,7 @@ static int pci_msg(resmgr_context_t *ctp, io_msg_t *msg, RESMGR_OCB_T *ocb)
     if (msg->i.subtype == IOM_PCI_ATTACH_DEVICE) {
         if (c->VendorId != 0x10cf || c->DeviceId != 0x202b) return ENODEV;
         m.msg.lock.handle = (void *)1;
-        c->PciBaseAddress[2] = c->CpuBaseAddress[2] = GFX_MEM; c->BaseAddressSize[2] = 0x2000000;
+        c->PciBaseAddress[2] = c->CpuBaseAddress[2] = GFX_MEM; c->BaseAddressSize[2] = 0x10000000;
         say("pci: graphics chip asked for: memory at %08x", GFX_MEM);
     } else if (msg->i.subtype != IOM_PCI_DETACH_DEVICE) return ENOSYS;
     m.rep_hdr.reply_status = 0;

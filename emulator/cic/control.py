@@ -80,12 +80,22 @@ class Server:
             pass
         c.close()
 
+    def is_ready(self) -> bool:
+        """the menu is up and takes keys: not while the unit comes back from a reset"""
+        return self.ready.is_set() and not self.s.guest.bringups
+
     def run(self, line: str) -> str:
         w = line.split(None, 1)
         cmd = w[0] if w else ''
         arg = w[1] if len(w) > 1 else ''
         g = self.s.guest
-        if cmd in ('key', 'hold', 'rot', 'wait-quiet') and not self.ready.is_set():
+        if cmd in ('sh', 'sh-nowait', 'inj', 'button') or cmd == 'logs' and arg.split()[:1] != ['console']:       # typed on the guest's console
+            end = time.time() + 400
+            while g.bringups:
+                if time.time() > end:
+                    return 'ERR the unit is restarting; try again'
+                time.sleep(0.5)
+        if cmd in ('key', 'hold', 'rot', 'wait-quiet') and not self.is_ready():
             return 'ERR HMI not input-ready yet (menu not drawn); try again'
         if cmd == 'key':
             for k in arg.split():
@@ -157,7 +167,7 @@ class Server:
                 return 'ok'
             return 'ERR aa disconnect (needs a run started with --enable-apps)'
         if cmd == 'status':
-            return json.dumps(self.s.status(self.ready.is_set()))
+            return json.dumps(self.s.status(self.is_ready()))
         if cmd == 'quit':
             threading.Thread(target=self.s.quit, daemon=True).start()
             return 'bye'

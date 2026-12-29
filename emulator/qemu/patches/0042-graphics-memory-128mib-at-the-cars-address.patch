@@ -1,0 +1,71 @@
+sm501 / r2d / sh4: 128 MiB of graphics memory at 0xd0000000, size and address of the car's
+
+--- a/target/sh4/cpu.h
++++ b/target/sh4/cpu.h
+@@ -369,6 +369,14 @@
+ #define PTEL_PPN_MASK (((PTEL_PPN_SIZE) - 1) << PTEL_PPN_OFFSET)
+ static inline int cpu_ptel_ppn (uint32_t ptel)
+ {
++    /*
++     * CIC emu (patch 0042): the car runs in 32-bit address mode, its graphics
++     * memory is at 0xd0000000.  Only that window keeps its upper bits; every
++     * other address stays a 29-bit one.
++     */
++    if ((ptel >> 28) == 0xd) {
++        return (ptel & 0xfffffc00) >> PTEL_PPN_OFFSET;
++    }
+     return ((ptel & PTEL_PPN_MASK) >> PTEL_PPN_OFFSET);
+ }
+ 
+--- a/target/sh4/helper.c
++++ b/target/sh4/helper.c
+@@ -789,7 +789,7 @@
+             /* Overwriting valid entry in utlb. */
+             cpu_sh4_flush_tlb_entry(s, entry);
+         }
+-        entry->ppn = (mem_value & 0x1ffffc00) >> 10;
++        entry->ppn = cpu_ptel_ppn(mem_value);
+         entry->v   = (mem_value & 0x00000100) >> 8;
+         entry->sz  = (mem_value & 0x00000080) >> 6 |
+                      (mem_value & 0x00000010) >> 4;
+@@ -930,7 +930,7 @@
+             /* Overwriting valid entry in utlb. */
+             cpu_sh4_flush_tlb_entry(s, entry);
+         }
+-        entry->ppn = (mem_value & 0x1ffffc00) >> 10;
++        entry->ppn = cpu_ptel_ppn(mem_value);
+         entry->v   = (mem_value & 0x00000100) >> 8;
+         entry->sz  = (mem_value & 0x00000080) >> 6 |
+                      (mem_value & 0x00000010) >> 4;
+--- a/hw/sh4/r2d.c
++++ b/hw/sh4/r2d.c
+@@ -65,7 +65,9 @@
+ #define SDRAM2_BASE 0x14000000
+ #define SDRAM2_SIZE 0x08000000 /* 128 MiB */
+ 
+-#define SM501_VRAM_SIZE 0x2000000   /* CIC emu: 32 MiB local memory (was 8 MiB): 0x10000000-0x11ffffff, below the regs at 0x13e00000 */
++/* CIC emu (patch 0042): the car's graphics memory, 128 MiB at 0xd0000000 (its Carmine's PCI BAR 2); area 4 has no room for it */
++#define SM501_VRAM_BASE 0xd0000000
++#define SM501_VRAM_SIZE 0x8000000
+ 
+ #define BOOT_PARAMS_OFFSET 0x0010000
+ /* CONFIG_BOOT_LINK_OFFSET of Linux kernel */
+@@ -353,7 +355,7 @@
+     qdev_prop_set_uint64(dev, "dma-offset", 0);
+     qdev_prop_set_chr(dev, "chardev", serial_hd(2));
+     sysbus_realize_and_unref(busdev, &error_fatal);
+-    sysbus_mmio_map(busdev, 0, 0x10000000);
++    sysbus_mmio_map(busdev, 0, SM501_VRAM_BASE);
+     sysbus_mmio_map(busdev, 1, 0x13e00000);
+     sysbus_connect_irq(busdev, 0, &fpga->irq[SM501]);
+     fpga->irlmsk |= irqtab[SM501].msk;
+--- a/hw/display/sm501.c
++++ b/hw/display/sm501.c
+@@ -594,6 +594,7 @@
+     [3] = 32 * MiB,
+     [4] = 64 * MiB,
+     [5] = 2 * MiB,
++    [6] = 128 * MiB,    /* CIC emu (patch 0042): not on a real SM501 */
+ };
+ #define get_local_mem_size(s) sm501_mem_local_size[(s)->local_mem_size_index]
+ 

@@ -17,7 +17,7 @@ import time
 
 import paths
 
-from ..screen import nonblack
+from ..screen import nonblack, sel_row
 from .harness import Test
 
 IDLE_SECS = 600
@@ -60,6 +60,9 @@ def run(t: Test) -> int:
             time.sleep(0.5)
         st = c.status()
         t.C('%s: the unit resets exactly once' % cmd, st['resets'] == 1, 'resets %d, %.1f s after the action' % (st['resets'], (st['reboots'][0]['at_epoch'] - t_act) if st['reboots'] else -1))
+        out = c.sh('/bin/echo WHILE_RESTARTING_""OK', 500)          # somebody reads the unit while it restarts: it must wait, not get between
+        t.C('a command given while the unit restarts waits for it', 'WHILE_RESTARTING_OK' in out and c.status()['reboots'][0]['menu_back_epoch'], out[-80:])
+        st = c.status()
         end = time.time() + 1000
         while time.time() < end and st['reboots'] and st['reboots'][0]['menu_back_epoch'] is None:
             time.sleep(1)
@@ -69,6 +72,10 @@ def run(t: Test) -> int:
         time.sleep(5)
         pa = e.shot('after')
         t.C('menu drawn after the reset', nonblack(pa) > 50000, 'nonblack %d' % nonblack(pa))
+        r0 = sel_row(pa)
+        c.rot(1)
+        r1 = sel_row(e.settle('after-rot', pa))
+        t.C('the knob works after the reset', r0 is not None and r1 == r0 + 1, 'row %s -> %s' % (r0, r1))
         t.C('HmiMain running again, still exactly one reset', e.alive() and c.status()['resets'] == 1)
     return t.finish()
 

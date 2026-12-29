@@ -92,7 +92,7 @@ int hd_pump(int on)
     }
     s = g_st->seq; b = g_st->buffer;
     if (g_st->magic != HD_MAGIC || !s || b >= HD_BUFS || g_st->seq != s) return 0;
-    if (!g_open && window_open()) return -1;
+    if (!g_open && window_open()) return -2;
     if (g_st->session != g_session) { g_session = g_st->session; g_seq = 0; }
     clock_gettime(CLOCK_MONOTONIC, &now);
     if (s == g_seq) {                          /* nothing new: shown again twice a second (the HMI took the screen, or the camera is off again) */

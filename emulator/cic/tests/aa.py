@@ -505,6 +505,31 @@ def run_aa(t: Test) -> int:
         ok, secs, _ = open_aa('aa-reopen', 60)
         t.C('Open again: the same program and session, its picture is back', ok and secs is not None and e.app_pid('aa') == pid and not c.lines('session start', mk), 'after %s s' % secs)
 
+        # ---- another app in between, and no graphics memory for the window (the layermanager crashed on it: black screen, restart) ----
+        c.key('MENU')
+        lm = run('/usr/bin/pidin -p layermanager').split()[-6:-5]
+        e.to_app('status', 'aa-status')
+        other = e.press_open('status')
+        ok, secs, _ = open_aa('aa-after-app', 60)
+        t.C('another app opened in between, then AA again: its picture is back', other and ok and secs is not None, 'after %s s' % secs)
+        c.key('MENU')
+        c.sh_nowait('/usr/bin/gfxhog 0 > /dev/shmem/gfxhog.log 2>&1 &')
+        for _ in range(60):
+            time.sleep(1)
+            if 'HOG holds' in run('/bin/cat /dev/shmem/gfxhog.log'):
+                break
+        e.to_app('aa', 'aa-full')
+        mk = c.console_mark()
+        e.press_open('aa', 20)
+        said = c.wait_line('video: no window -> leave', 60, mk)
+        time.sleep(4)
+        t.C('graphics memory full: AA says why and leaves, nothing crashes', said and ' focus=0 ' in e.slot('aa') and 'status="no picture: no window"' in e.slot('aa')
+            and e.app_pid('aa') == pid and e.alive() and run('/usr/bin/pidin -p layermanager').split()[-6:-5] == lm and not c.status()['resets'], '%s | %s' % (said, e.slot('aa')[:150]))
+        run('/bin/slay -f gfxhog')
+        time.sleep(3)
+        ok, secs, _ = open_aa('aa-memory-back', 60)
+        t.C('memory free again: the picture is back', ok and secs is not None, 'after %s s' % secs)
+
         # ---- naad killed while shown ----
         mk = c.console_mark()
         run('kill -9 %d' % pid)

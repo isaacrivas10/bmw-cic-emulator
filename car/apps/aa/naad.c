@@ -618,12 +618,14 @@ static ring_hdr *ring_map(void)                 /* libcicaa's ring, only looked 
 }
 /* Screen = HD (hdview.h): one step of the video thread.  The video capture is not used at all.  Returns the ms to wait */
 static volatile int hd;                         /* 1 while the HD chain is in charge */
+#define NOWIN_MS 3000                           /* the HMI may be about to give graphics memory back: tried again this long */
+static volatile int hd_nowin;                   /* no window to be had: AA leaves the screen, the page says why; until the next Open */
 static int hd_step(long now, int foc)
 {
-    static long retry, hidden; static int was; int n;
+    static long retry, hidden, nowin; static int was; int n;
     if (!hd) { live_stop(); route_release(); hd = 1; g_video = V_OFF; retry = hidden = 0; was = 0; LOG("video: HD"); }
     if (was && !foc) { hidden = now; LOG("video: HD hidden (%u shown, %u late)", hd_shown, hd_late); }
-    if (foc && !was) retry = 0;
+    if (foc && !was) { retry = nowin = 0; hd_nowin = 0; }
     was = foc;
     if (live && live_gone()) {
         static unsigned shown; static int failed;
@@ -639,8 +641,13 @@ static int hd_step(long now, int foc)
         if (v != V_ON) retry = ms() + 30000;
         g_video = v;
     }
-    n = hd_pump(foc && live);
-    if (foc && live) S->screen_owned = hd_shown > 0;
+    n = hd_pump(foc && live && !hd_nowin);
+    if (n == -2) {
+        if (!nowin) nowin = now;
+        else if (now - nowin > NOWIN_MS) { hd_nowin = 1; LOG("video: no window -> leave"); }
+        return 200;
+    }
+    if (foc && live) S->screen_owned = hd_shown > 0 && !hd_nowin;
     return n > 0 ? 0 : foc && live ? 2 : 20;
 }
 static void hd_leave(void) { hd_pump(0); live_stop(); hd = 0; g_video = V_OFF; }
@@ -769,6 +776,7 @@ static void status_set(const char *t)
 static void status_update(void)
 {
     if (g_sess != SESS_NOLIB && g_video == V_FAIL) { status_set("no picture: video chip error"); return; }
+    if (hd_nowin) { status_set("no picture: no window"); return; }
     status_set(g_sess == SESS_VIDEO ? "connected" : g_sess == SESS_RUNNING || g_sess == SESS_STARTING ? "connecting"
                : g_sess == SESS_NOLIB ? "AA library missing" : "waiting for phone");
 }
@@ -888,6 +896,7 @@ int main(int argc, char **argv)
                 shown = p;
             }
         }
+        if (foc && was && hd_nowin) S->app_want |= WANT_LEAVE;
         if (foc && !was) {
             LOG("focus gained");
             if (loaded && AA.proj && AA.project && !AA.proj()) AA.project();
