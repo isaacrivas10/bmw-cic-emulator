@@ -7,6 +7,8 @@ import subprocess
 import sys
 import time
 
+import paths
+
 from .. import console, control, screen, unit as units
 from ..features import apps as apps_feature
 from ..qemu import free_ports, wait_for_slot
