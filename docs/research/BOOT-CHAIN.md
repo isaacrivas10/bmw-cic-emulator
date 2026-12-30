@@ -40,6 +40,7 @@ Labels: **PROVEN** = byte/instruction/config/log line read and quoted; **INFERRE
 | `fs0p1` | 768 KiB | QNX4 (`QSSL_F3S` at `0x2c`) | `/mnt/equalizing` | **PROVEN** |
 | `fs0p2` | 75 MiB | boot IFS `[0,~0x4a3904]` (**LZO compressed**) + root `ImageFS` at `0x4c0000` | `/` | **PROVEN** |
 | `fs0p3` | 32 MiB | QNX4 | `/mnt/EFS_RO` | **PROVEN** |
+| `fs0p4` | 5.25 MiB | recovery system: boot IFS at `+0x40000` (chip `0x6dc0000`), see the addition of 2026-12-30 | — | **PROVEN** |
 | `fs0p5` | 12 MiB | QNX4 | `/mnt/HBpersistence` (=`/HBpersistence`,`/mnt/persistency`) | **PROVEN** |
 | `fs0p6` | 768 KiB | QNX4 | `/mnt/logistics` | **PROVEN** |
 | `fs0p7` | 512 KiB | "BIOSCTRL" boot block | — | **PROVEN** |
@@ -248,3 +249,48 @@ Source: `emu/m4-notes/watchdog-model.md` §1 (disassembly of `CicHighEceUsaSecon
   - Dead HMI after `Registration complete`: reset almost at once.
 - **`HMI_DIED`:** no use of it was found on this path (**INFERRED**).
 - **Open:** the car's sloginfo logs `PMtpHmiWrapper::FullyOperable` again at 53 s. If the state machine returns to 3 there, the watchdog is disarmed until a new registration.
+
+### Addition 2026-12-30 — the recovery system, and when it is started
+
+Source: disassembly of the IPL (`fs0p0`), of `usr/HBproject/Bootloader` and `sbin/devf-generic` (both from the unpacked
+recovery image), and `boot_BL.sh`. **PROVEN** here means read in the code or the dump. **Nothing below was tried on a car.**
+Addresses `0x8000….` are the IPL's, `0x080…`/`0x081…` the Bootloader's, others chip offsets in `/dev/fs0`.
+
+**Corrects:** `fs0p4` was listed as blank (`CLAUDE.md` §4 until today, `CIC-DUMP-FORENSIC-REVIEW.md` partition table). It holds
+the recovery system: 5,151,884 bytes at `0x6dc0000`, both checksums good. **PROVEN**
+
+**What the IPL starts** (`0x80003c24`, `0x80003590`, `0x8000347c`, `0x800055f8`)
+
+| state of the flash | started | label |
+|---|---|---|
+| FPGA set at `0x40000` (tag `.HDG`) loads | normal image, mark `0x1…` at header+`0x44` (`fs0p2`, `0x280000`) | **PROVEN** |
+| that set has no tag or does not load | FPGA copy at `0x100000` (identical in our dump), then the image with mark `0x3…` (`0x6dc0000`) | **PROVEN** |
+| first `0xd108` bytes of the normal image bad | recovery, as above | **PROVEN** |
+| normal image damaged after its first `0xd108` bytes | **still the normal image, no fallback** | **PROVEN** selection; **INFERRED** it then hangs or resets |
+| no FPGA set loads | IPL command line on the serial port (also: RX held low at power-on) | **PROVEN** |
+
+The IPL command line can load a boot image or FPGA set into RAM (`zmodem`) and start it. It has no flash write command. **PROVEN**
+
+**What runs in recovery** (`boot_BL.sh`): `Bootloader` (BMW's programming application), network (en0 `169.254.199.99`, en1
+`160.48.199.99` if coded), `inetd` with telnet and no FTP, a root shell on the serial console, the HDD with `/mnt/hbuser`
+read-write, the USB script launcher, `flashit` and `/opt/bin/cmp`. Each start also deletes or renames some
+`/mnt/logistics/*.bst` and deletes `/mnt/hbdata/IBA/swe1/*.zip`. **PROVEN**
+
+**How BMW switches recovery on and off**
+- **On:** before the first erase of a programming session, 4 bytes are written over the tag at `0x40000` (`0x080f107c`), without
+  an erase. **PROVEN** address and length; **INFERRED** value 0.
+- **Off:** `0x08107590` reads the sector, puts `.HDG` back, erases and writes it. If byte 4 of the sector is `0xff` (sector was
+  erased) it gives up: a fully erased sector is never repaired. **PROVEN**
+- **Who calls it:** only the request handler `0x0810785c` (tries at once, arms a 5000 ms timer) and that timer's expiry
+  `0x08107810` (one more try). The request has one sender, `responseCheckProgDeps` (`0x080e3c34`), and only if BMW's
+  "programming dependencies" check returned OK. **PROVEN**
+- **What starts that check:** once at recovery start (`onLogisticAvailableUpdate`, `0x0816416c`), only for wake-up reasons 5, 10
+  or 42; the end of programming (KWP check memory, UDS check programming dependencies); a hard reset in a KWP session. **PROVEN**
+- So the tag is repaired at recovery start **only under those two conditions**. Which wake-up reason the IOC reports after a
+  restart is **UNKNOWN**. That the check does not notice damaged contents of `fs0p2` is **INFERRED** (it compares the list of
+  installed software units).
+- Until the check has answered, diagnostic messages are dropped (`FPGA is not restored. Message ignored.`). **PROVEN**
+
+**Raw writes to `/dev/fs0`:** `devf-generic` unmounts all flash file systems first (`f3s_raw_write`), so `/mnt/EFS_RO` and
+`/mnt/HBpersistence` go away under a running system. It mounts them again on close only if a driver option bit is set
+(`0x08043696`). **PROVEN**; which option that is: **UNKNOWN**.
