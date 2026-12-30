@@ -8,7 +8,7 @@ Its files ship with the example car (`firmware/profiles/f13-us/data/combox`) and
 
 ## What runs
 
-`python3 emulator/combox.py test` checks all of this (80 s).
+`python3 emulator/combox.py test` checks all of this (90 s).
 
 - **PROVEN-EMU: the Combox's kernel, C library and small programs boot** on our QEMU with our startup program; QEMU is unchanged.
 - **PROVEN-EMU: `BMW_MAIN` runs**, attaches to our network chip, goes on the network, and **starts `BMW_APPL` itself**, as in the car. Both stay up.
@@ -17,14 +17,15 @@ Its files ship with the example car (`firmware/profiles/f13-us/data/combox`) and
   **It answers the CIC**: 54.00, 50.02 and 51.00 asked for their functions send the list.
 - **PROVEN-EMU: the phone and Bluetooth subsystem runs** (`/HBPhone/exe/scp`, 67 threads, all 12 services), and switches Bluetooth on when told to.
 - **PROVEN-EMU: the speech subsystem runs**, a second `scp` (`sss.cfg`, 11 services, `/dev/scp_sss`): its recognizer starts and `BMW_APPL` reports
-  "speech subsystem is now available". There is no audio hardware yet, so no microphone and no prompt (UNTESTED).
+  "speech subsystem is now available". In a call it is what the sound goes through ("The sound of a call"). Its voice prompts and recognition: UNTESTED.
 - **It is a background process** (measured 2026-12-29, of one host core): no window, 100 % for the first 10 s, then 9 to 18 %, 530 MB. That needs `qidle`
   and `/HBpersistence/NormalPersistencyFiles`: without that folder a thread of `BMW_APPL` tries to read it without a pause.
 - **What the last services wait for** (PROVEN, runs with and without): the telephone (50) for the speech subsystem; Bluetooth (54) for `servicebroker`, through
   which `BMW_APPL` finds the services of `scp`. Correction: on 2026-12-28 this file took the speech subsystem to be the reason for both.
 - **PROVEN-EMU: a simulated phone works with it as with the car** (next section): search, pairing with a PIN, phone book, calls in both directions.
 - **PROVEN-EMU: the CIC uses it** (next section), and plays the phone's music through it ("Bluetooth music").
-- **Next:** the phone book on the CIC, the sound of calls.
+- **PROVEN-EMU: calls are heard**, both ways ("The sound of a call").
+- **Next:** the phone book on the CIC, a real microphone.
 
 ## Beside the CIC
 
@@ -58,7 +59,7 @@ The Combox's own software is unchanged; behind its serial line are a simulated c
 - Bluetooth 2.0, no secure simple pairing, "authentication" on: the two chips pair while the connection is made, before it is complete.
 - The Combox has room for one voice channel. The phone must close it after the call, else the Combox refuses the next one, with either of two commands (`040A`, `042A`):
   only the channel is refused, not the connection. Until 2026-12-29 our chip ended the connection, and every fourth call with music was the last thing the Combox heard.
-- The sound of a call does not go over this line; only the channel for it is made. Where it goes in the hardware is not emulated.
+- The sound of a call does not go over this line; only the channel for it is made. The chip has a line of its own for it, to the sound hardware ("The sound of a call").
 
 **What the CIC sends and gets** (group.instance function operation data; operations 0 set, 2 start with result, C status, B "still working", F error):
 
@@ -102,6 +103,7 @@ brings "Configure Bluetooth" with the box "Bluetooth audio", and "Functions of t
   the CIC's network driver joins them, so `fake-mlb` does (PROVEN: `4A4` has 47 and 123 bytes in the car recording). Without it the player's page stays at "Please wait".
 - **The registry asked for one instance** (`A01` 1 `<group> <instance>`) must not answer with the others: `BMW_MAIN` then asks for DD.01 without a pause and in the end stops
   reading (PROVEN, 23,701 times in 40 s). The error F `07 <group>` ends it.
+- The phone stops its music when it rings or dials and goes on 1 s after the call, as real ones do.
 - The phone must begin its stream after the answer to the button (0.5 s here), else the Combox stops it; packets to the Combox are at most 339 bytes, else it restarts the chip.
 - **Titles over the packet channel.** A CIC that boots with the Combox beside it sends 24.0E `436` 2 `01` first; from then on the Combox sends `4A4` over MOST High
   (`/dev/io-net/mhp0`), which we do not have. PROVEN by its trace (`MLB_TX_DAT - write error 9 after 20 retries! (fd = -1)`, then `NetServiceError: 15`, `WriteError MLB!`,
@@ -110,6 +112,22 @@ brings "Configure Bluetooth" with the box "Bluetooth audio", and "Functions of t
 - Open: once in some 40 starts, on a busy computer, `BMW_MAIN` missed the network chip's answer in its 6th second (`NetServiceError: 12`), reset itself and stayed off the network; in the car
   the whole Combox would start again. The media player starts later since then (Bluetooth is there after 15 s instead of 19 s); not seen in the 8 starts after that (UNTESTED as a cure).
 - Open: the pitch is 0.9 % low (440 Hz comes out as 436); the cause is not known.
+
+## The sound of a call
+
+PROVEN-EMU, all of it BMW's software (`sss.cfg`, its log `/dev/shmem/sss.log`):
+
+- **It rings:** `BMW_APPL` has the speech subsystem play `ringtone.wav` on `io-audio`'s MicOut (`AmxPrompting_2`), as soon as the phone rings.
+- **It talks:** when the call is accepted and the source 50.02 is allocated (`101`, then `103`, as for music), it goes to `AmxHandsfreeStereo`: two microphones, echo and noise suppression.
+  Without the allocation it does not.
+- **The channels** of the Combox's sound hardware (PROVEN, `sss.cfg`): it records MicIN, six voices at 11025 Hz, 1 and 2 the microphones, 6 the Bluetooth chip, the other end of the call. It plays
+  MicOut, two voices, 1 for the speakers, 2 for the Bluetooth chip, the driver's voice. (3 and 4 of MicIN: from the MOST network, for speech recognition.)
+- **Our end of it:** `CallSound` in `combox_bt.py`. The other end of a call says a text over and over (`combox_voice.wav`, made with espeak-ng); what the phone hears of the last call is in
+  `heard.wav` beside the Combox's log. The car's microphone is silent, except in the test.
+- Measured with tones: 500 Hz from the other end comes out of the speakers at 500 Hz, at its own level, without a gap; 600 Hz in the car reaches the phone as 600 Hz. BMW's noise
+  suppression turns a steady tone in the car down after some seconds.
+- It takes much arithmetic. QEMU was too slow for it until patches 0046 and 0047: a call takes about 70 % of a host core (it was 100 %,
+  with half of the sound lost).
 
 ## What `BMW_MAIN` needs before it starts `BMW_APPL`
 

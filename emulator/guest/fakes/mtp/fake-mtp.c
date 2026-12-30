@@ -543,8 +543,8 @@ static void rule_send(const rule_t *r, unsigned fkt, unsigned op, const unsigned
 /* The amplifier (22.01), as far as it is here: an output of the CIC is heard while the ConnectionMaster holds a connection from it to the
  * speakers (archive/analysis/most/connections.txt).  QEMU's sound device (0043) has a volume per output, 0 to 65536.  FABSys1, FABSys2 and
  * FABDMB: which connections they belong to is not known yet, so they stay silent.
- * The volume is BMW's CAudioMixer in CicHighEceUsaRoot, which does not run here: one for entertainment, one for navigation, one for speech; the
- * knob changes the one that is heard, navigation and speech before entertainment.  How loud a step is, in dB: BMW's own table, from its tuning file
+ * The volume is BMW's CAudioMixer in CicHighEceUsaRoot, which does not run here: one for entertainment, one for navigation, one for speech, one for
+ * the telephone; the knob changes the one that is heard, the telephone first, entertainment last.  Entertainment is silent during a call.  How loud a step is, in dB: BMW's own table, from its tuning file
  * for this car with the Hifi speakers (docs/research/SOUND.md).  OURS: the top of the knob (in the car it is coded) is where the table ends, and
  * it starts at 50, 12 dB below it: BMW's highest volume at switching on, 25, is too quiet for a computer. */
 #define AMP_PHYS 0x06BFF000u
@@ -552,8 +552,8 @@ static void rule_send(const rule_t *r, unsigned fkt, unsigned op, const unsigned
 static const unsigned char vol_db[VOL_TOP + 1] = {                 /* F13_Hifi.bin, at 0x152 */
     0, 1, 7, 12, 15, 18, 21, 24, 28, 31, 33, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56,
     57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87 };
-enum { V_ENT, V_NAV, V_SPEECH };
-static int g_vol[3] = { 50, 50, 50 }, g_mute;                        /* mute: entertainment only */
+enum { V_ENT, V_NAV, V_SPEECH, V_TEL };
+static int g_vol[4] = { 50, 50, 50, 50 }, g_mute;                        /* mute: entertainment only */
 static unsigned vol_gain(int kind)
 {
     float g = 65536; int i;
@@ -561,6 +561,10 @@ static unsigned vol_gain(int kind)
     for (i = vol_db[g_vol[kind]]; i < vol_db[VOL_TOP]; i++) g *= 0.8912509f;        /* 1 dB */
     return g + 0.5f;
 }
+/* the telephones in the Combox, 50.INST: the connections that ring and talk (connections.txt); they are the speakers' input 3 */
+static const struct { unsigned inst, ring, talk; } tels[] = { { 1, 0x65, 0x48 }, { 2, 0x93, 0x90 }, { 3, 0x163, 0x160 } };
+static int tel_of(unsigned c) { unsigned i; for (i = 0; i < 3; i++) if (tels[i].ring == c || tels[i].talk == c) return tels[i].inst; return 0; }
+static int tel_on(void) { unsigned i; for (i = 0; i < g_nconn; i++) if (tel_of(g_conn[i])) return 1; return 0; }
 static void cbx_volume(void);                                      /* the Combox's outputs are at the same amplifier */
 static void cbx_source(unsigned conn, int on);                     /* ... and its sources start and stop with their connection */
 static void amp(void)
@@ -576,9 +580,10 @@ static void volume(int steps)
 {
     unsigned i; int kind = V_ENT;
     for (i = 0; i < g_nconn; i++) if (g_conn[i] == 0x58) kind = V_NAV; else if (g_conn[i] >= 0x30 && g_conn[i] <= 0x33) { kind = V_SPEECH; break; }
+    if (tel_on()) kind = V_TEL;
     if (kind == V_ENT && steps > 0) g_mute = 0;
     g_vol[kind] += steps; if (g_vol[kind] < 0) g_vol[kind] = 0; if (g_vol[kind] > VOL_TOP) g_vol[kind] = VOL_TOP;
-    logf_("MTP info volume: %s %d\n", kind == V_ENT ? "entertainment" : kind == V_NAV ? "navigation" : "speech", g_vol[kind]);
+    logf_("MTP info volume: %s %d\n", kind == V_ENT ? "entertainment" : kind == V_NAV ? "navigation" : kind == V_TEL ? "telephone" : "speech", g_vol[kind]);
     amp();
 }
 /* the entertainment sources: the connections to the speakers' input 2 (connections.txt); one takes the place of another */
@@ -595,7 +600,7 @@ static void cm_status(unsigned fb, unsigned inst)
 {
     unsigned char o[2 + 3 * 32]; unsigned n = 2, i;
     o[0] = o[1] = 0;
-    for (i = 0; i < g_nconn; i++) { o[n++] = g_conn[i] >> 8; o[n++] = g_conn[i]; o[n++] = 0; }
+    for (i = 0; i < g_nconn; i++) { o[n++] = g_conn[i] >> 8; o[n++] = g_conn[i]; o[n++] = is_ent(g_conn[i]) && tel_on(); }     /* 1: held, as in the car */
     send_tel(fb, inst, 0xC03, 0xC, o, n);
     logf_("MTP info rule cm: %02X.%02X 0xC03 status, %u connection(s)\n", fb, inst, g_nconn);
     {   FILE *f = fopen("/dev/shmem/emu-conn", "w"); unsigned i;     /* for the sound devices (fakes/asound) */
@@ -835,7 +840,7 @@ static void mirror_cmd(const char *w)                    /* w = mst | mss | mdum
 #include "../most-link.h"
 #define CBX_DEV 0x60                                              /* its place in the registry's device numbers (01 60), free there */
 static pthread_mutex_t g_cbxmx = PTHREAD_MUTEX_INITIALIZER;
-static int g_combox, g_ncbx, g_nreg, g_cbxvol = -1; static unsigned char g_cbx[64][2], g_reg[2048];
+static int g_combox, g_ncbx, g_nreg, g_cbxvol = -1, g_telvol = -1; static unsigned char g_cbx[64][2], g_reg[2048];
 static int cbx_has(unsigned fb, unsigned inst)
 {
     int i, r = 0;
@@ -845,24 +850,46 @@ static int cbx_has(unsigned fb, unsigned inst)
     return r;
 }
 /* Bluetooth music (connection 0xC7) comes from the Combox's outputs AuxOut and Aux2Out (numbers 5 and 7 of QEMU's sound device), which play for
- * its media player.  The ConnectionMaster starts a source as MOST has it: Allocate, and
+ * its media player; ringing and the other end of a call from its MicOut (6).  The ConnectionMaster starts a source as MOST has it: Allocate, and
  * when that is done SourceActivity on (PROVEN-EMU: the Combox does both; the second one sent at once is lost). */
 static void cbx_volume(void)
 {
-    char l[32]; unsigned i; int v = 0;
-    for (i = 0; i < g_nconn; i++) if (g_conn[i] == 0xC7) v = vol_gain(V_ENT);
-    if (!g_combox || v == g_cbxvol || !link_up()) return;
-    g_cbxvol = v;
-    link_send(l, sprintf(l, "V 5 %X\n", v)); link_send(l, sprintf(l, "V 7 %X\n", v));
+    char l[32]; unsigned i; int v = 0, tel = tel_on() ? vol_gain(V_TEL) : 0;
+    for (i = 0; i < g_nconn; i++) if (g_conn[i] == 0xC7 && !tel_on()) v = vol_gain(V_ENT);
+    if (!g_combox || !link_up()) return;
+    if (v != g_cbxvol) { g_cbxvol = v; link_send(l, sprintf(l, "V 5 %X\n", v)); link_send(l, sprintf(l, "V 7 %X\n", v)); }
+    if (tel != g_telvol) { g_telvol = tel; link_send(l, sprintf(l, "V 6 %X\n", tel)); }
 }
 static void cbx_source(unsigned conn, int on)
 {
     static const unsigned char act[2] = { 1, 2 }, off[2] = { 1, 0 };
-    if (conn != 0xC7 || !g_combox || !cbx_has(0x24, 0x0E)) return;
-    logf_("MTP info combox: music source %s\n", on == 2 ? "on" : on ? "allocated" : "off");
-    if (on == 2) link_message(0x24, 0x0E, 0x103, 2, act, 2);
-    else if (on) link_message(0x24, 0x0E, 0x101, 2, act, 1);
-    else { link_message(0x24, 0x0E, 0x103, 2, off, 2); link_message(0x24, 0x0E, 0x102, 2, off, 1); }
+    unsigned inst = conn == 0xC7 ? 0x0E : tel_of(conn), fb = conn == 0xC7 ? 0x24 : 0x50;
+    if (!inst || !g_combox || !cbx_has(fb, inst)) return;
+    logf_("MTP info combox: source %02X.%02X %s\n", fb, inst, on == 2 ? "on" : on ? "allocated" : "off");
+    if (on == 2) link_message(fb, inst, 0x103, 2, act, 2);
+    else if (on) link_message(fb, inst, 0x101, 2, act, 1);
+    else { link_message(fb, inst, 0x103, 2, off, 2); link_message(fb, inst, 0x102, 2, off, 1); }
+}
+/* The connections of a call.  The HMI does not ask for them: the CIC's main program makes them when the state of the call changes (car recording
+ * 2026-12-22: 1 rings and 3 dials, the connection for ringing; 2 talks, the one for the call; 0 none), and the music is held as long.  Both are one source of
+ * the Combox, which stays allocated from the first to the last; with it the Combox takes its microphones and the Bluetooth chip into use */
+static void tel_state(unsigned inst, int state)
+{
+    unsigned t, i, k, had = 0, c;
+    for (t = 0; t < 3 && tels[t].inst != inst; t++) ;
+    if (t == 3) return;
+    c = state == 2 ? tels[t].talk : state == 1 || state == 3 ? tels[t].ring : 0;
+    pthread_mutex_lock(&g_mstmx);
+    for (i = 0; i < g_nconn && g_conn[i] != c; i++) ;
+    if (i == g_nconn || !c) {
+        for (i = k = 0; i < g_nconn; i++) if (tel_of(g_conn[i]) == (int)inst) had = g_conn[i]; else g_conn[k++] = g_conn[i];
+        g_nconn = k;
+        if (c && g_nconn < 32) g_conn[g_nconn++] = c;
+        if (c && !had) cbx_source(c, 1);
+        if (!c && had) cbx_source(had, 0);
+        if (c != had) { logf_("MTP info combox: call state %d, connection %X\n", state, c); cm_status(3, 0); }
+    }
+    pthread_mutex_unlock(&g_mstmx);
 }
 static void cbx_registry(void)                                   /* the registry and the Combox's blocks */
 {
@@ -889,21 +916,23 @@ static void cbx_line(char *l)
 {
     static unsigned char d[2048], was[64][2]; static char hex[4100]; unsigned fb, inst, fkt, op, g; int n = 0, nwas = g_ncbx; char *t;
     if (*l == 'M' && sscanf(l, "M %x %x %x %x %4099s", &fb, &inst, &fkt, &op, hex) == 5) {
-        if (fb == 0x24 && fkt >= 0x101 && fkt <= 0x103) {           /* the answers to the ConnectionMaster, not for the HMI */
+        if ((fb == 0x24 || fb == 0x50) && fkt >= 0x101 && fkt <= 0x103) {           /* the answers to the ConnectionMaster, not for the HMI */
             unsigned i;
-            logf_("MTP info combox: music source, %03X -> op %X %s\n", fkt, op, hex);
-            if (fkt == 0x101 && op == 0xC) for (i = 0; i < g_nconn; i++) if (g_conn[i] == 0xC7) cbx_source(0xC7, 2);
+            logf_("MTP info combox: source %02X.%02X, %03X -> op %X %s\n", fb, inst, fkt, op, hex);
+            if (fkt == 0x101 && op == 0xC) for (i = 0; i < g_nconn; i++) if (fb == 0x24 ? g_conn[i] == 0xC7 : tel_of(g_conn[i]) == (int)inst) { cbx_source(g_conn[i], 2); break; }
             return;
         }
+        if (fb == 0x50 && fkt == 0x253 && op == 0xC && link_hex(hex, d, sizeof d) >= 3) tel_state(inst, d[2]);
         send_tel(fb, inst, fkt, op, d, link_hex(hex, d, sizeof d)); return; }
     if (*l != 'G') return;
-    g_cbxvol = -1;
+    g_cbxvol = g_telvol = -1;
     memcpy(was, g_cbx, sizeof was);
     pthread_mutex_lock(&g_cbxmx);
     for (t = strtok(l + 1, " "); t && n < 64; t = strtok(NULL, " ")) if (sscanf(t, "%x", &g) == 1) { g_cbx[n][0] = g >> 8; g_cbx[n++][1] = g; }
     g_ncbx = n;
     pthread_mutex_unlock(&g_cbxmx);
     logf_("MTP info combox: %d function blocks t=%ld\n", n, now_ms());
+    { unsigned t; for (t = 0; t < 3; t++) if (!cbx_has(0x50, tels[t].inst)) tel_state(tels[t].inst, 0); }      /* a call does not outlive its telephone */
     cbx_volume();
     if (g_nreg) { static const unsigned char ok = 2; cbx_changed(was, nwas); cbx_registry(); send_tel(2, 0, 0xA00, 0xC, &ok, 1); }
 }

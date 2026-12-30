@@ -395,7 +395,11 @@ start from it; notes `emu/play-notes/snapshots.md`). A plain `diff -u` against t
 The hardware under the car's own `io-audio` with `deva-ctrl-hb_fpga.so`, which run unchanged (`hw/sh4/cic-sound.c`; `cic test sound`).
 - The SH7785's DMA controller (12 channels, auto-request transfers with their interrupt): the driver moves the samples with it, `play_dma_channel` is its channel.
 - The Harman FPGA's five playback channels at 0x06800000, interrupt 7 as on the car; the guest finds them through `/dev/pci` (`fakes/dspipc`). Registers and
-  bits are read from the driver's code. ASSUMED: 44100 Hz stereo for FABSys1, FABSys2 and FABDMB. The microphone channel is not there yet (reads as silent hardware).
+  bits are read from the driver's code. ASSUMED: 44100 Hz stereo for FABSys1, FABSys2 and FABDMB.
+- An output has room for two blocks, and an interrupt comes when a block was played, at the sample's time. With a larger buffer the driver's supply ran out at once, and it started again
+  every 20 ms (PROVEN, calls: half of their sound was lost).
+- The recording channel at 0x0e0000, interrupt 6: `FACBMIC` (four voices) in the CIC, `MicIN` (six) in the Combox. What it records comes over a chardev with the name `callsound`: for every
+  sample of the driver's voice the other side answers with one of the microphone and one of the other end of the call (`emulator/combox_bt.py`). Without it: silence, in time.
 - The Combox has the same FPGA sound with other channels: AuxOut, MicOut and Aux2Out (0x200000, 0x140000, 0x220000). Bluetooth music comes out of Aux2Out.
 - An addition: a volume per output (0x06BFF000), for the emulated amplifier in `fake-mtp`; 0 after a reset.
 - The sound goes to QEMU's default audio backend, the default output of the system it runs on. `[sound] output` in `cic.toml` changes that. The
@@ -412,3 +416,19 @@ unless IMASK was 15. An on-chip source has its level in INT2PRI (5 bits, rounded
 ## 0045-cocoa-no-app-nap.patch
 `ui/cocoa.m`, only macOS: the system slows down a program whose window is covered (App Nap). QEMU got 5 % of a core then: the CIC stood nearly still and its
 sound stopped. The window now says that it is busy for as long as it runs; the screen may still switch off.
+
+## 0046-sh4-host-fpu.patch
+`target/sh4/op_helper.c`: single and double precision are computed by the host's FPU. QEMU does that only when the "inexact" flag is set already, and the SH-4 helpers cleared all flags
+before every operation. Now it is set beforehand if the guest has it in its sticky flags and wants no exception for it. One difference a guest could see: the cause field of FPSCR says
+"inexact" after an exact operation too.
+
+## 0047-tcg-cpu-registers-are-no-io.patch
+`accel/tcg/cputlb.c`, `hw/sh4/sh7750.c`: reading the CPU's own registers from PTEH to CCR (and writing PTEL, TTB, TEA) no longer takes QEMU's global lock nor cuts the translated code
+after it, as for a device. QNX reads them some 100,000 times a second, at each system call, interrupt and TLB miss. Writing PTEH and MMUCR still ends the block: they change translations.
+
+0046 and 0047 together (PROVEN, 2026-12-30): the Combox in a call needs about 70 % of a host core instead of 100 %; before, it could not keep up, and its shell stood still.
+
+Tried and dropped (2026-12-30): a second level behind the UTLB's 64 entries, for what `ldtlb` pushes out. A program with more than 64 pages in use misses the UTLB 25,000 times a second
+(PROVEN, the Combox in a call), and it brought a call down to 45 %. But in 2 of 10 installer rehearsals the guest went wrong at the end of the flash window: once `ls` died of a bus error in the
+C library, once the unit stopped answering; in 125 logs from before there is no such crash. Probable reason (INFERRED): QNX sets the replacement counter (MMUCR.URC) itself, some 1000 times a
+second, so it knows which entry `ldtlb` has just pushed out and does not say that it no longer counts.

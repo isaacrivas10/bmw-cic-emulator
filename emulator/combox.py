@@ -12,13 +12,15 @@ image from them, var/combox/combox.ifs.
                                                  driver was asked, and the system log.  Its Bluetooth chip and a phone are simulated
                                                  (combox_bt.py, needs Bumble); bt.log and bt.bin in var/runs/combox have what they said.  --trace: BMW_MAIN's and BMW_APPL's own
                                                  trace is written too, in the Combox's /hbsystem/multicore/navi/multi
-  python3 emulator/combox.py test                does the Combox boot, answer the CIC, and work with a phone (about 80 s)
+  python3 emulator/combox.py test                does the Combox boot, answer the CIC, and work with a phone (about 90 s)
 """
+import array
 import asyncio
 import glob
 import importlib.util
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -32,7 +34,9 @@ import zipfile
 import combox_swe
 import paths
 from cic import console
-from cic.qemu import Qemu, running_machines
+from cic.config import cfg
+from cic.qemu import Qemu, free_ports, running_machines
+from cic.tests.sound import quarters
 
 HOME = os.path.join(paths.VAR, 'combox')
 FILES = os.path.join(paths.profile_data(paths.DEFAULT_PROFILE), 'combox')   # at their places on the Combox
@@ -191,10 +195,11 @@ def build():
 
 
 class Bluetooth(threading.Thread):
-    """the Bluetooth chip on its serial line, and a phone.  bt.bin: what the Combox sends the chip, bt.log: both directions, in words"""
-    def __init__(self, q: Qemu, out: str, visits: bool, songs=()):
+    """the Bluetooth chip on its serial line and its line for the sound of calls (TCP port), and a phone.  bt.bin: what the Combox sends the chip,
+    bt.log: both directions, in words, heard.wav: what the phone heard in the last call"""
+    def __init__(self, q: Qemu, out: str, visits: bool, songs=(), line: int = 0):
         super().__init__(daemon=True)
-        self.visits, self.songs = visits, songs
+        self.visits, self.songs, self.line = visits, songs, line
         if not importlib.util.find_spec('bumble'):
             raise SystemExit("the simulated Bluetooth chip needs Bumble: pip install 'bumble==0.0.236' (or this project with [combox])")
         self.q, self.out, self.phone = q, out, None
@@ -215,7 +220,7 @@ class Bluetooth(threading.Thread):
             self.phone = phone
             if self.visits:
                 self.visit = self.loop.create_task(phone.visit())
-        await combox_bt.serve(self.q.key_path, ADDRESS, copy, ready, self.songs)
+        await combox_bt.serve(self.q.key_path, ADDRESS, copy, ready, self.songs, self.line, os.path.join(self.out, 'heard.wav'))
 
     def do(self, what, timeout: float = 40):
         """what(phone), in the phone's thread; its result, or the error"""
@@ -233,10 +238,11 @@ class Combox:
     heard: its sound goes to the system's default output, as the CIC's with a window"""
     def __init__(self, out: str, link: int = 0, songs=(), heard: bool = False):
         os.makedirs(out, exist_ok=True)
-        self.q = Qemu(paths.QEMU_BIN, IMAGE, out, False, [
-            '-chardev', 'socket,id=most,host=127.0.0.1,port=%d,reconnect-ms=500' % link, '-device', 'cic-hostpipe,chardev=most,addr=0x06000000'] if link else [], sound=Qemu.sound(heard, 'combox-'))
+        line = free_ports(1)[0]
+        self.q = Qemu(paths.QEMU_BIN, IMAGE, out, False, ['-chardev', 'socket,id=callsound,host=127.0.0.1,port=%d,server=on,wait=off' % line] + ([
+            '-chardev', 'socket,id=most,host=127.0.0.1,port=%d,reconnect-ms=500' % link, '-device', 'cic-hostpipe,chardev=most,addr=0x06000000'] if link else []), sound=Qemu.sound(heard, 'combox-'))
         try:
-            self.bt = Bluetooth(self.q, out, visits=bool(link), songs=songs)      # beside a CIC the phone pairs by itself
+            self.bt = Bluetooth(self.q, out, visits=bool(link), songs=songs, line=line)      # beside a CIC the phone pairs by itself
         except BaseException:
             self.q.stop()
             raise
@@ -292,11 +298,14 @@ def most(*messages) -> str:
 
 
 def test() -> int:
-    """does the Combox boot, are its services on the network, and does a phone work with it as the CIC would use it: search, pair with a PIN, calls"""
+    """does the Combox boot, are its services on the network, and does a phone work with it as the CIC would use it: search, pair with a PIN, calls and
+    their sound, which goes to a file here: tones, one from the other end of the call, one in the car"""
     services = {'5400': 'Bluetooth', '5001': 'telephone, built in', '5002': 'telephone over Bluetooth', '5003': 'second phone', '5100': 'phone book', '2600': 'microphone',
                 '240E': 'music over Bluetooth', 'DC02': 'online connections', 'DD02': 'online data', 'DD03': 'online data, provisioning'}
     pids, seen, caller, contact = 'pidin -F "PIDS %a %N"', {}, '+493023125009', '+493023125002'
     first_call = b'\0\1'
+    wav, far, near = os.path.join(paths.RUNS, 'combox', 'combox-sound.wav'), 500, 600
+    cfg.sound.output = 'driver=wav,path=' + os.path.join(paths.RUNS, 'combox', 'sound.wav')
     # until its list of services on the network has Bluetooth (54.00); how soon depends on how busy the computer is
     ready = ('up=; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25; do while read -r l; do case "$l" in *"01 00 01 00 00 0c "*" 54 00"*) up=1;; esac; '
              'done < mlb.txt; [ -n "$up" ] && break; sleep 1; done')
@@ -314,8 +323,14 @@ def test() -> int:
     def ring(bt):
         wait(bt, 'hands-free', 30)
         time.sleep(4)
+        for name, hertz in (('voice', far), ('microphone', near)):       # one second, over and over
+            setattr(bt.phone.sound, name, array.array('h', (int(6000 * math.sin(2 * math.pi * hertz * i / 11025)) for i in range(11025))))
         bt.do(lambda phone: phone.ring(caller))
         time.sleep(3)
+
+    def talk(bt):
+        time.sleep(9)
+        seen['heard'] = quarters(os.path.join(bt.out, 'heard.wav'))
 
     def look(bt):
         wait(bt, 'call ended', 5)
@@ -329,7 +344,9 @@ def test() -> int:
                     most((0x54, 0, 1, 0, b'\0\1\0'), (0x50, 2, 1, 0, b'\0\1\0'), (0x54, 0, 0, 1, b''), (0x50, 2, 0, 1, b''), (0x51, 0, 0, 1, b''), (0x54, 0, 0x200, 0, b'\1')), 'sleep 2',
                     most((0x54, 0, 0x420, 0, b'\1'), (0x54, 0, 0x421, 0, b'\1')), pair,
                     most((0x54, 0, 0x224, 0, b'\x011234\0' + bytes.fromhex('020000000f01') + b'\0')), ring,
-                    most((0x50, 2, 0x255, 2, first_call)), 'sleep 4', most((0x50, 2, 0x251, 2, first_call)), look,
+                    # as the CIC's ConnectionMaster does it: the source for the telephone, allocated and switched on
+                    most((0x50, 2, 0x101, 2, b'\1')), 'sleep 1', most((0x50, 2, 0x103, 2, b'\1\2')), 'sleep 2',
+                    most((0x50, 2, 0x255, 2, first_call)), talk, most((0x50, 2, 0x251, 2, first_call)), look,
                     most((0x50, 2, 0x250, 2, b'\1' + contact.encode() + b'\0')), end, pids, 'cat mlb.txt', 'sloginfo'], wait=9)
     if not text:
         return 1
@@ -359,6 +376,12 @@ def test() -> int:
                ('the phone stays connected; the CIC dials, the Combox knows the name from the phone\'s phone book',
                 events[6:] == ['dialled: ' + contact, 'call'] and cic(0x50, 2, 0x25A, 12, b'Ben Example'), str(events)),
                ('call states as in the car: ringing 1, call 2, none 0, dialling 3, call 2', [x for i, x in enumerate(states) if i == 0 or x != states[i - 1]] == [0, 1, 2, 0, 3, 2], str(states))]
+    out = quarters(wav)
+    first = next((i for i, (peak, hertz, _) in enumerate(out) if peak and abs(hertz - far) <= 4 and abs(peak - 6000) < 120), 0)
+    voice, driver = out[first:first + 28], [hertz for peak, hertz, _ in seen.get('heard', []) if peak > 1000]
+    checks += [("BMW's ringtone plays until then", sum(peak > 5000 for peak, _, _ in out[:first]) >= 8, str(out[:first])),
+               ('the other end of the call comes out of the speakers, without a gap', len(voice) == 28 and all(abs(hertz - far) <= 8 and abs(peak - 6000) < 600 for peak, hertz, _ in voice), str(voice)),
+               ('the voice in the car reaches the phone', len(driver) >= 12 and sum(abs(hertz - near) <= 12 for hertz in driver) >= len(driver) * 0.6, str(driver))]
     for what, ok, got in checks:
         console.good('PASS ' + what) if ok else console.bad('FAIL %s: %s' % (what, got or 'no'))
     return 0 if all(ok for _, ok, _ in checks) else 1

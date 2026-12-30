@@ -2,6 +2,7 @@
 Google's Bumble (Apache-2.0, https://github.com/google/bumble).  docs/research/COMBOX-EMULATION.md
 
 The Combox's own software is on one side of the chip.  The other side is the air: a Bumble LocalLink, with a phone on it."""
+import array
 import asyncio
 import logging
 import json
@@ -9,6 +10,7 @@ import os
 import shutil
 import struct
 import subprocess
+import wave
 from types import SimpleNamespace
 
 from bumble import a2dp, avc, avdtp, avrcp, core, hci, hfp, lmp, rfcomm, sdp
@@ -523,6 +525,57 @@ class Music:
         self.remote.notify_playback_status_changed(self.delegate.playback_status)
 
 
+class CallSound:
+    """the sound of a call, on the line between the Bluetooth chip and the Combox's sound hardware (QEMU 0043, "callsound"): 11025 Hz, 16 bits.
+    For every sample of the driver's voice that comes, two go back: the car's microphone and the other end of the call.  The other end is heard only
+    while the phone has a call and the channel for the voices is open.  What the phone hears of the last call is in the file `heard`"""
+    RATE = 11025
+    VOICE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'combox_voice.wav')
+
+    def __init__(self, phone, heard: str):
+        self.phone, self.heard, self.file, self.at = phone, heard, None, 0
+        with wave.open(self.VOICE) as w:
+            self.voice = array.array('h', w.readframes(w.getnframes()))      # what the other end says, over and over
+        self.microphone = array.array('h')                       # what is said in the car, over and over; empty: silence
+
+    def part(self, sound, n):
+        return array.array('h', (sound[i % len(sound)] for i in range(self.at, self.at + n))) if sound else array.array('h', bytes(2 * n))
+
+    def call(self) -> bool:
+        call = self.phone.call
+        on = bool(call and call.status == hfp.CallInfoStatus.ACTIVE and self.phone.device.sco_links)
+        if on and not self.file:
+            self.file, self.at = wave.open(self.heard, 'wb'), 0
+            self.file.setparams((1, 2, self.RATE, 0, 'NONE', None))
+        elif self.file and not on:
+            self.file.close()
+            self.file = None
+        return on
+
+    async def run(self, port: int):
+        while True:
+            try:
+                reader, writer = await asyncio.open_connection('127.0.0.1', port)
+                break
+            except OSError:
+                await asyncio.sleep(0.1)
+        try:
+            while True:
+                said = await reader.readexactly(2)
+                said += await reader.read(8192)
+                if len(said) % 2:
+                    said += await reader.readexactly(1)
+                n, on = len(said) // 2, self.call()
+                if on:
+                    self.file.writeframes(said)
+                both = array.array('h', bytes(4 * n))
+                both[0::2], both[1::2] = self.part(self.microphone, n), self.part(self.voice if on else None, n)
+                self.at += n
+                writer.write(both.tobytes())
+        except (asyncio.IncompleteReadError, ConnectionError):
+            pass                                                 # the emulator ended
+
+
 class PhoneDevice(Device):
     """a Bumble device that knows its PIN: the car asks for it before there is a connection"""
     pin = '0000'
@@ -542,6 +595,7 @@ class Phone:
     """a phone with hands-free calls.  `calls`: what happened, in words"""
     def __init__(self, link, songs=(), address='02:00:00:00:0F:01', name='Emulator phone'):
         self.name, self.keys, self.events, self.ag, self.connection, self.call, self.ringing = name, {}, [], None, None, None, None
+        self.held = False                                        # its music waits for the end of a call
         self.link = link
         chip = Chip('phone', link=link, public_address=address)
         self.device = PhoneDevice(host=Host(chip, AsyncPipeSink(chip)), config=DeviceConfiguration(
@@ -628,6 +682,14 @@ class Phone:
         if self.ringing:
             self.ringing.cancel()
             self.ringing = None
+        loop = asyncio.get_running_loop()
+        if status is not None and not self.call:                 # the music stops for a call, and goes on 1 s after it
+            self.held = bool(self.music.pump)
+            if self.held:
+                loop.create_task(self.music.play(False))
+        elif status is None and self.held:
+            self.held = False
+            loop.call_later(1, lambda: loop.create_task(self.music.play()))
         if status is None:
             self.call, self.ag.calls = None, []
         else:
@@ -662,7 +724,7 @@ class Phone:
     def answer(self):
         self.note('call')
         self.show(hfp.CallInfoStatus.ACTIVE)
-        asyncio.get_running_loop().create_task(self.sound())
+        asyncio.get_running_loop().create_task(self.voices())
 
     def hang_up(self):
         self.note('call ended')
@@ -670,8 +732,8 @@ class Phone:
         for link in list(self.device.sco_links.values()):        # the channel for the voices; the car has room for one
             asyncio.get_running_loop().create_task(link.disconnect())
 
-    async def sound(self):
-        """the channel for the voices"""
+    async def voices(self):
+        """the channel for the voices; the sound itself: CallSound"""
         await self.device.send_async_command(hci.HCI_Enhanced_Setup_Synchronous_Connection_Command(
             connection_handle=self.connection.handle, **hfp.ESCO_PARAMETERS[hfp.DefaultCodecParameters.SCO_CVSD_D1].asdict()))
 
@@ -700,8 +762,9 @@ class Uart:
             pass                                                 # the emulator ended
 
 
-async def serve(path: str, address: str, copy, ready, songs=()):
-    """the chip on the serial line of the emulator, the socket `path`; what the Combox sends also goes to the file `copy`; ready(phone) when it runs"""
+async def serve(path: str, address: str, copy, ready, songs=(), line: int = 0, heard: str = ''):
+    """the chip on the serial line of the emulator, the socket `path`; what the Combox sends also goes to the file `copy`; ready(phone) when it runs.
+    line: TCP port of the chip's line for the sound of calls; heard: file for what the phone hears"""
     while True:
         try:
             reader, writer = await asyncio.open_unix_connection(path)
@@ -712,6 +775,8 @@ async def serve(path: str, address: str, copy, ready, songs=()):
     chip = Chip('chip', link=link, public_address=address)
     chip.host = uart
     phone = Phone(link, songs)
+    phone.sound = CallSound(phone, heard)
     await phone.start()
     ready(phone)
+    line = asyncio.get_running_loop().create_task(phone.sound.run(line))
     await uart.run(chip, copy)

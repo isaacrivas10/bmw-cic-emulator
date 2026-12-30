@@ -95,6 +95,8 @@ simulated phone pairs by itself. To have it called, from a second terminal (`cic
 cic ctl phone ring +493023125009
 ```
 
+It rings on your computer's speakers. Accept the call on the CIC and a voice talks to you; your computer's microphone is not used.
+
 Its music: in the options of the Bluetooth page (controller to the right), "Configure Bluetooth", tick "Bluetooth audio" once, before the phone is paired. Then choose the
 phone under CD/Multimedia, External devices: it plays a short melody on your computer's speakers. `+`, `-` and `M` in the window are the volume knob. `cic ctl phone play FILE`
 plays a music file of yours (needs `ffmpeg`), `cic ctl phone pause` and `cic ctl phone play` stop and go on.

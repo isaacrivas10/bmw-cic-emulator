@@ -18,10 +18,12 @@ the hardware is faked.
 
 - **An output is heard while the ConnectionMaster (03.00) holds its connection to the speakers**, as on the car: 0x58 for `FABNavi`; 0x30, 0x31 and 0x33 for `FABSDS`
   (sources: `COMBOX-MOST.md`, `archive/analysis/most/connections.txt`). `amp()` in `fake-mtp.c` is the amplifier, as far as it is there.
-- **The volume** is `CAudioMixer` in `CicHighEceUsaRoot`, which does not run here; `volume()` in `fake-mtp.c` stands for it. One volume each for entertainment, navigation and
-  speech; the knob changes the one that is heard. Mute is for entertainment only.
+- **The volume** is `CAudioMixer` in `CicHighEceUsaRoot`, which does not run here; `volume()` in `fake-mtp.c` stands for it. One volume each for entertainment, navigation,
+  speech and the telephone; the knob changes the one that is heard. Mute is for entertainment only.
 - **Bluetooth music** comes from the Combox's own sound hardware (output Aux2Out, connection C7); `fake-mtp` starts and stops it as a source, as the ConnectionMaster does in the car,
   and it follows the entertainment volume (`COMBOX-EMULATION.md`).
+- **A call** comes from the Combox too (output MicOut; connections 0x93 ringing, 0x90 talking). The HMI does not ask for these connections: in the car recording of 2026-12-22 they appear by
+  themselves when the state of the call changes, and the music goes to state 1, held (PROVEN). So the CIC's main program makes them, and `tel_state()` in `fake-mtp.c` stands for it.
 - **The knob's message** is the car's (15:0C 0xC01 and 0xC04, `LEDGER.md` 2026-12-22), on `/dev/ipc/ioc/ch4`. Keys: `+`, `-`, `M`; `cic ctl key vol+ vol- mute`.
 - **How loud a step is** comes from BMW's tuning file for this car, `F13_Hifi.bin` in the car's equalizer partition (fs0p1, `/mnt/equalizing`): a table of 80 bytes at 0x152, one
   per step, in dB. The first steps are up to 6 dB, from step 12 on each is 1 dB, and it ends at step 62 (87 dB). The built-in amplifier in `CicHighEceUsaRoot` looks a step up in
@@ -35,7 +37,6 @@ the hardware is faked.
 ## Not there yet
 
 - Media (USB, disc): their sound goes through the DSPs (`dm642`, `dra300`), not through `io-audio`.
-- Calls: the sound of the Combox's telephone, both ways.
 - `FABSys1`, `FABSys2`, `FABDMB`: which connections they belong to is not known, so they are silent. Their rate and voices are ASSUMED (44100 Hz, stereo).
-- The microphone: the channel is there and gives nothing.
+- The microphone: `FACBMIC` records, in time, but only silence; nothing takes the computer's microphone yet.
 - Heard on a Mac's loudspeakers (the tones, 2026-12-29); on Linux not tried (UNTESTED).

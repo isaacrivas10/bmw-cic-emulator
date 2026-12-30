@@ -1,6 +1,6 @@
 """The Combox beside the CIC (emulator/combox.py, features/combox.py) and a phone, used as in the car: every step is a turn or press of the
 controller in BMW's own menus, and what the simulated phone has seen says whether it arrived.  Bluetooth on, pairing with the passkey, an
-incoming call accepted and ended, a number dialled, Bluetooth music switched on and played.  The Combox's sound goes to a file here."""
+incoming call heard, accepted and ended, a number dialled, Bluetooth music switched on and played.  The Combox's sound goes to a file here."""
 import math
 import os
 import shutil
@@ -79,14 +79,25 @@ def run(t: Test) -> int:
         c.send('phone ring ' + CALLER, 20)
         time.sleep(3)
         ringing = e.shot('ringing')
+        rung = quarters(wav)
         c.key('fire')                                             # "accept" is marked
         seen = phone('call')
         t.C("a call opens BMW's page; accepted there, the phone talks", pdiff(before, ringing) > 5000 and seen[-2:] == ['ringing: ' + CALLER, 'call'], str(seen))
-        time.sleep(3)
+        time.sleep(5)
         e.shot('call')
+        said = quarters(wav)[len(rung) + 6:]
+        for _ in range(10):
+            c.key('vol-')
+        time.sleep(1)
+        at = len(quarters(wav))
+        time.sleep(4)
+        lower = quarters(wav)[at:]
         c.key('fire')                                             # "hang up" is marked
         seen = phone('call ended')
         t.C('hung up there', seen[-1] == 'call ended', str(seen))
+        loudest = [max([p for p, _, _ in x] or [0]) for x in (rung, said, lower)]
+        t.C("BMW's ringtone is heard, then the other end of the call", loudest[0] > 2000 and loudest[1] > 2000 and len(rung) >= 6, '%s %s' % (loudest, rung))
+        t.C('the volume knob makes the call quieter, 10 dB for 10 steps', 0.2 < loudest[2] / max(loudest[1], 1) < 0.5, str(loudest))
         for _ in range(15):                                       # a key pressed before BMW's page is back lands somewhere else
             time.sleep(1)
             if pdiff(before, e.shot('after')) < 1000:
@@ -105,8 +116,9 @@ def run(t: Test) -> int:
         e.main_menu()
         e.nav('fire w2 left rot-8 rot+2 fire w2')            # CD/Multimedia, External devices
         e.shot('external-devices')
-        quiet = os.path.getsize(wav)
+        quiet, before = os.path.getsize(wav), len(quarters(wav))
         time.sleep(2)
+        quiet = os.path.getsize(wav) - quiet
         c.key('fire')                                             # the phone
         seen = phone('song', 20)
         t.C('the phone chosen under External devices: BMW\'s player starts its music', seen[-1].startswith('song: '), str(seen))
@@ -125,11 +137,11 @@ def run(t: Test) -> int:
             with wave.open(own, 'wb') as w:
                 w.setparams((2, 2, 44100, 0, 'NONE', None))
                 w.writeframes(b''.join(struct.pack('<hh', *[int(9000 * math.sin(2 * math.pi * 1000 * i / 44100))] * 2) for i in range(441000)))
-            before = quarters(wav)
+            old = len(quarters(wav))
             seen = c.send('phone play ' + own, 60).splitlines()
             time.sleep(5)
             e.shot('own-song')
-            tone = [f for _, f, _ in quarters(wav)[len(before) + 8:]]
+            tone = [f for _, f, _ in quarters(wav)[old + 8:]]
             t.C('a music file of the user is played', seen[-1] == 'song: My song' and len(tone) > 4 and all(abs(f - 1000) <= 20 for f in tone), '%s %s' % (seen[-3:], tone))
         else:
             t.skipped.append(('a music file of the user', 'ffmpeg'))
@@ -139,17 +151,29 @@ def run(t: Test) -> int:
         time.sleep(3)
         t.C('the next song from the CIC', len(phone()) > songs, str(phone()))
 
+        music = quarters(wav)[before:]
+
         def calls():
             return [x for x in phone() if not x.startswith('song')]
-        for n in range(2):
+        stopped = []
+        for _ in range(2):
             c.send('phone ring ' + CALLER, 20)
             time.sleep(4)
-            c.key('fire')
-            time.sleep(4)
-            c.key('fire')
-            time.sleep(5)
+            for event in ('call', 'call ended'):                  # accept, hang up
+                c.key('fire')
+                for _ in range(30):
+                    if calls()[-1] == event:
+                        break
+                    time.sleep(0.5)
+                time.sleep(4)
+            stopped.append(phone()[-1].startswith('song'))        # the phone stopped its music for the call and plays again
+        at = len(quarters(wav))
+        time.sleep(3)
+        again = quarters(wav)[at:]
         t.C('two more calls, taken and ended while the music plays', calls()[-6:] == 2 * ['ringing: ' + CALLER, 'call', 'call ended'], str(calls()[-7:]))
+        t.C('the phone goes on with its music after each', stopped == [True, True], str(phone()[-8:]))
         t.C('nothing restarted', not c.status()['resets'])
-    loud = [p > 300 for p, _, _ in quarters(wav)]
-    t.C('silent until then, and the music comes out of the Combox without a gap', quiet <= 44 and len(loud) > 40 and all(loud), '%d %s' % (quiet, loud))
+    loud = [p > 300 for p, _, _ in music]
+    t.C('silent after the calls, and the music comes out of the Combox without a gap', quiet == 0 and len(loud) > 40 and all(loud), '%d %s' % (quiet, loud))
+    t.C('and is back after a call', len(again) >= 8 and all(p > 300 for p, _, _ in again), str(again))
     return t.finish()

@@ -2,9 +2,9 @@ From: emu sound
 Subject: r2d/sh7785: the car's sound hardware: the DMA controller and the Harman FPGA's playback channels
 
 diff -Nru a/hw/sh4/cic-sound.c b/hw/sh4/cic-sound.c
---- a/hw/sh4/cic-sound.c	1969-12-31 18:00:00
-+++ b/hw/sh4/cic-sound.c	2026-12-29 12:50:07
-@@ -0,0 +1,407 @@
+--- a/hw/sh4/cic-sound.c
++++ b/hw/sh4/cic-sound.c
+@@ -0,0 +1,596 @@
 +/*
 + * The car's sound hardware, as its own io-audio (deva-ctrl-hb_fpga.so) uses it (CIC emulator only):
 + *
@@ -21,13 +21,25 @@ diff -Nru a/hw/sh4/cic-sound.c b/hw/sh4/cic-sound.c
 + *    The rates and the channels of the outputs other than FABNavi and FABSDS are ASSUMED (a car's register was never read).
 + *    The Combox has the same FPGA (10ee:b019) with outputs of its own.
 + *
-+ * 3. An addition of the emulator, not in the car: 0x3ff000 + 4 * output is its volume, 0 to 0x10000, for the emulated amplifier.
++ * 3. Its recording channel, at 0x0e0000 (registers of 16 bits, from the driver's code too):
++ *      0x0000 control: 1 on (0 empties the FIFO), 2 records          0x0008 feature: 0-3 size of the buffer, 2 << n; 0x80 11025 Hz,
++ *      0x0010 interrupts allowed   0x0014 seen, cleared by 1:                0x40 22050 Hz, else 44100 Hz; 8-10 voices - 1, 0x1000 twice as many
++ *             2 a block is there, 4 the FIFO was full                0x0030 size of a block / 4 - 1        0x8000 the FIFO
++ *    The voices are BMW's (sss.cfg).  Combox, MicIN: 1 and 2 the microphones, 3 and 4 from the MOST network, 6 the Bluetooth chip, that is the
++ *    other end of a call.  CIC, FACBMIC: four, 2 the microphone.  The Combox's MicOut has two: 1 the call for the speakers, 2 the
++ *    driver's voice for the Bluetooth chip.
++ *
++ * 4. The world outside, a chardev with the name "callsound" (emulator/combox_bt.py): for every sample the driver's voice has (16 bits) it answers with two,
++ *    the microphone and the other end of the call, all at 11025 Hz.  So this end's clock counts.  Without it both are silent.
++ *
++ * 5. An addition of the emulator, not in the car: 0x3ff000 + 4 * output is its volume, 0 to 0x10000, for the emulated amplifier.
 + *
 + * The FIFOs run on the machine's clock, not on the host's sound card, so the guest behaves the same without one.
 + */
 +#include "qemu/osdep.h"
 +#include "hw/sh4/cic-sound.h"
 +#include "hw/sh4/sh.h"
++#include "chardev/char-fe.h"
 +#include "migration/vmstate.h"
 +#include "qapi/error.h"
 +#include "qemu/audio.h"
@@ -158,14 +170,18 @@ diff -Nru a/hw/sh4/cic-sound.c b/hw/sh4/cic-sound.c
 +#define SND_AMP     0x003ff000
 +#define OUTS        8
 +#define FIFO        8192                /* two of the largest blocks */
-+#define TICK_NS     (5 * SCALE_MS)
++#define TICK_NS     (5 * SCALE_MS)      /* the longest time between two looks at the clock */
 +#define HOST_RING   65536               /* bytes on their way to the host, at most 250 ms are kept there */
++#define IN          0x0e0000
++#define IN_RATE     11025
++#define IN_FIFO     16384               /* 120 ms of six voices */
++#define LINE        (IN_RATE / 4)       /* samples kept from and for the line: 250 ms */
 +
-+static const struct { const char *name; uint32_t offset; int rate, voices; } outs[OUTS] = {
++static const struct { const char *name; uint32_t offset; int rate, voices; bool call; } outs[OUTS] = {
 +    { "FABNavi", 0x180000, 22050, 1 }, { "FABSDS", 0x160000, 22050, 1 }, { "FABSys1", 0x2a0000, 44100, 2 },
 +    { "FABSys2", 0x2c0000, 44100, 2 }, { "FABDMB", 0x280000, 44100, 2 },
 +    /* the Combox's; its SDS is where the CIC has FABSDS */
-+    { "AuxOut", 0x200000, 44100, 2 }, { "MicOut", 0x140000, 22050, 1 }, { "Aux2Out", 0x220000, 44100, 2 },
++    { "AuxOut", 0x200000, 44100, 2 }, { "MicOut", 0x140000, 11025, 2, true }, { "Aux2Out", 0x220000, 44100, 2 },
 +};
 +
 +typedef struct {
@@ -180,12 +196,28 @@ diff -Nru a/hw/sh4/cic-sound.c b/hw/sh4/cic-sound.c
 +    struct SndState *s;
 +} SndOut;
 +
++typedef struct {
++    uint8_t fifo[IN_FIFO];
++    uint32_t rd, cnt, block, fill;      /* bytes; fill: of the block that is being recorded */
++    uint32_t due;                       /* whole blocks not announced yet: one interrupt each, also when the clock jumps */
++    uint32_t control, enable, seen;
++    int64_t t0;
++    /* the line, not part of the machine's state */
++    CharFrontend chr;
++    bool line;
++    uint8_t got[4 * LINE];              /* microphone, other end */
++    uint32_t gotn;
++    int16_t say[LINE];                  /* the driver's voice */
++    uint32_t sayn;
++} SndIn;
++
 +typedef struct SndState {
 +    SndOut out[OUTS];
++    SndIn in;
 +    MemoryRegion mr;
 +    AudioBackend *be;
 +    QEMUTimer *timer;
-+    qemu_irq irq;
++    qemu_irq irq, in_irq;
 +} SndState;
 +
 +static int out_frame(SndOut *o)
@@ -195,7 +227,7 @@ diff -Nru a/hw/sh4/cic-sound.c b/hw/sh4/cic-sound.c
 +
 +static uint32_t out_status(SndOut *o)
 +{
-+    return (o->cnt + o->block > FIFO ? 0x80 : 0) | (o->cnt ? 0 : 0x20);
++    return (o->cnt > o->block ? 0x80 : 0) | (o->cnt ? 0 : 0x20);         /* room for two blocks: the next is asked for when one is played */
 +}
 +
 +static void snd_irq(SndState *s)
@@ -211,6 +243,78 @@ diff -Nru a/hw/sh4/cic-sound.c b/hw/sh4/cic-sound.c
 +        on |= o->seen & o->enable & o->allow;
 +    }
 +    qemu_set_irq(s->irq, on != 0);
++    qemu_set_irq(s->in_irq, (s->in.seen & s->in.enable) != 0);
++}
++
++/* ---- recording ---- */
++static int in_voices(SndIn *in)
++{
++    return in->line ? 6 : 4;
++}
++
++static void in_announce(SndIn *in)
++{
++    if (in->due && !(in->seen & 2)) {
++        in->due--;
++        in->seen |= 2;
++    }
++}
++
++static void in_record(SndIn *in, int64_t frames)
++{
++    int16_t say[LINE];
++    int i, k, n = MIN(frames, LINE), voices = in_voices(in);
++
++    for (i = 0; i < n; i++) {
++        int16_t v[6] = { 0 };
++        if (4 * i + 4 <= in->gotn) {
++            v[0] = v[1] = lduw_le_p(in->got + 4 * i);
++            v[5] = lduw_le_p(in->got + 4 * i + 2);
++        }
++        stw_le_p(&say[i], i < in->sayn ? in->say[i] : 0);
++        if (in->cnt + 2 * voices > IN_FIFO) {
++            in->seen |= 4;
++            continue;
++        }
++        for (k = 0; k < voices; k++, in->cnt += 2) {
++            stw_le_p(in->fifo + (in->rd + in->cnt) % IN_FIFO, v[k]);
++        }
++        in->fill += 2 * voices;
++        if (in->fill >= in->block) {
++            in->fill -= in->block;
++            in->due++;
++        }
++    }
++    in_announce(in);
++    k = MIN(4 * n, in->gotn & ~3);
++    memmove(in->got, in->got + k, in->gotn -= k);
++    k = MIN(n, in->sayn);
++    memmove(in->say, in->say + k, 2 * (in->sayn -= k));
++    if (in->line) {
++        qemu_chr_fe_write(&in->chr, (uint8_t *)say, 2 * n);
++    }
++}
++
++static int line_can(void *opaque)       /* at most half of what is kept, see line_got */
++{
++    return sizeof(((SndIn *)opaque)->got) / 2;
++}
++
++static void line_got(void *opaque, const uint8_t *b, int n)
++{
++    SndIn *in = opaque;
++    uint32_t over = in->gotn + n > sizeof(in->got) ? ROUND_UP(in->gotn + n - sizeof(in->got), 4) : 0;
++
++    memmove(in->got, in->got + over, in->gotn -= over);          /* too late to be of use: the oldest go */
++    memcpy(in->got + in->gotn, b, n);
++    in->gotn += n;
++}
++
++static void line_event(void *opaque, QEMUChrEvent event)
++{
++    if (event == CHR_EVENT_OPENED) {
++        ((SndIn *)opaque)->gotn = 0;
++    }
 +}
 +
 +static void out_host(void *opaque, int avail)
@@ -234,11 +338,19 @@ diff -Nru a/hw/sh4/cic-sound.c b/hw/sh4/cic-sound.c
 +
 +static void out_play(SndOut *o, uint32_t n)     /* n bytes leave the FIFO: to the host at the amplifier's volume */
 +{
-+    uint32_t most = outs[o - o->s->out].rate / 4 * out_frame(o), i;
++    bool call = outs[o - o->s->out].call;                   /* its first voice is for the host, the second for the line */
++    uint32_t most = outs[o - o->s->out].rate / 4 * (call ? 2 : out_frame(o)), i;
++    SndIn *in = &o->s->in;
 +
 +    for (i = 0; i < n; i += 2) {
 +        int16_t v = lduw_le_p(o->fifo + o->rd);
 +        o->rd = (o->rd + 2) % FIFO;
++        if (call && (i & 2)) {
++            if (in->sayn < LINE) {
++                in->say[in->sayn++] = v;
++            }
++            continue;
++        }
 +        if (o->voice && o->volume && o->hcnt + 2 <= most) {
 +            stw_le_p(o->ring + (o->hrd + o->hcnt) % HOST_RING, v * (int)o->volume / 0x10000);
 +            o->hcnt += 2;
@@ -253,6 +365,7 @@ diff -Nru a/hw/sh4/cic-sound.c b/hw/sh4/cic-sound.c
 +static void snd_run(SndState *s)
 +{
 +    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++    int64_t next = TICK_NS;             /* until something has to be said: a block was played or recorded */
 +    int i, busy = 0;
 +
 +    for (i = 0; i < OUTS; i++) {
@@ -264,10 +377,21 @@ diff -Nru a/hw/sh4/cic-sound.c b/hw/sh4/cic-sound.c
 +        }
 +        o->t0 = o->cnt ? o->t0 + muldiv64(frames, NANOSECONDS_PER_SECOND, outs[i].rate) : now;
 +        busy |= o->cnt || o->enable;
++        if (o->enable && o->cnt) {
++            uint32_t left = (o->cnt > o->block ? o->cnt - o->block : o->cnt) / out_frame(o) + 1;
++            next = MIN(next, (int64_t)muldiv64(left, NANOSECONDS_PER_SECOND, outs[i].rate));
++        }
++    }
++    if ((s->in.control & 3) == 3) {
++        int64_t frames = muldiv64(now - s->in.t0, IN_RATE, NANOSECONDS_PER_SECOND);
++        in_record(&s->in, frames);
++        s->in.t0 += muldiv64(frames, NANOSECONDS_PER_SECOND, IN_RATE);
++        next = MIN(next, (int64_t)muldiv64((s->in.block - s->in.fill) / (2 * in_voices(&s->in)) + 1, NANOSECONDS_PER_SECOND, IN_RATE));
++        busy = 1;
 +    }
 +    snd_irq(s);
 +    if (busy) {
-+        timer_mod(s->timer, now + TICK_NS);
++        timer_mod(s->timer, now + next);
 +    }
 +}
 +
@@ -284,6 +408,25 @@ diff -Nru a/hw/sh4/cic-sound.c b/hw/sh4/cic-sound.c
 +    if (off >= SND_AMP) {
 +        i = (off - SND_AMP) >> 2;
 +        return i < OUTS ? s->out[i].volume : 0;
++    }
++    if (off - IN < 0x10000) {
++        SndIn *in = &s->in;
++        uint64_t v = 0;
++        if (off - IN >= 0x8000) {
++            for (i = 0; i < size && in->cnt; i++, in->cnt--) {
++                v |= (uint64_t)in->fifo[in->rd] << (8 * i);
++                in->rd = (in->rd + 1) % IN_FIFO;
++            }
++            return v;
++        }
++        switch (off - IN) {
++        case 0x00: return in->control;
++        case 0x08: return 0x1080 | (in_voices(in) / 2 - 1) << 8 | 11;       /* 4096 bytes */
++        case 0x10: return in->enable;
++        case 0x14: return in->seen;
++        case 0x30: return in->block / 4 - 1;
++        }
++        return 0;
 +    }
 +    for (i = 0; i < OUTS; i++) {
 +        SndOut *o = &s->out[i];
@@ -316,6 +459,25 @@ diff -Nru a/hw/sh4/cic-sound.c b/hw/sh4/cic-sound.c
 +        }
 +        return;
 +    }
++    if (off - IN < 0x8000) {
++        SndIn *in = &s->in;
++        snd_run(s);
++        switch (off - IN) {
++        case 0x00:
++            if (!(val & 1) || ((val & 3) == 3 && (in->control & 3) != 3)) {     /* the driver goes on after "full" by off and on */
++                in->rd = in->cnt = in->fill = in->due = in->seen = 0;
++                in->t0 = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++                in->sayn = 0;
++            }
++            in->control = val & 3;
++            break;
++        case 0x10: in->enable = val & 0xff; break;
++        case 0x14: in->seen &= ~val; in_announce(in); break;
++        case 0x30: in->block = MIN(((val & 0xffff) + 1) * 4, FIFO / 2); break;
++        }
++        snd_run(s);
++        return;
++    }
 +    for (i = 0; i < OUTS; i++) {
 +        SndOut *o = &s->out[i];
 +        hwaddr r = off - outs[i].offset;
@@ -345,8 +507,8 @@ diff -Nru a/hw/sh4/cic-sound.c b/hw/sh4/cic-sound.c
 +        if (r >= 0x8000) {
 +            snd_irq(s);
 +        }
-+        if (!timer_pending(s->timer)) {
-+            timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + TICK_NS);
++        if (r >= 0x8000 || !timer_pending(s->timer)) {
++            timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + SCALE_MS);
 +        }
 +        return;
 +    }
@@ -380,28 +542,55 @@ diff -Nru a/hw/sh4/cic-sound.c b/hw/sh4/cic-sound.c
 +    }
 +};
 +
-+static const VMStateDescription vmstate_snd = {
-+    .name = "cic-sound",
++static const VMStateDescription vmstate_in = {
++    .name = "cic-sound-in",
 +    .version_id = 1,
 +    .minimum_version_id = 1,
 +    .fields = (const VMStateField[]) {
++        VMSTATE_BUFFER(fifo, SndIn),
++        VMSTATE_UINT32(rd, SndIn),
++        VMSTATE_UINT32(cnt, SndIn),
++        VMSTATE_UINT32(block, SndIn),
++        VMSTATE_UINT32(fill, SndIn),
++        VMSTATE_UINT32(due, SndIn),
++        VMSTATE_UINT32(control, SndIn),
++        VMSTATE_UINT32(enable, SndIn),
++        VMSTATE_UINT32(seen, SndIn),
++        VMSTATE_INT64(t0, SndIn),
++        VMSTATE_END_OF_LIST()
++    }
++};
++
++static const VMStateDescription vmstate_snd = {
++    .name = "cic-sound",
++    .version_id = 2,
++    .minimum_version_id = 2,
++    .fields = (const VMStateField[]) {
 +        VMSTATE_STRUCT_ARRAY(out, SndState, OUTS, 1, vmstate_out, SndOut),
++        VMSTATE_STRUCT(in, SndState, 1, vmstate_in, SndIn),
 +        VMSTATE_TIMER_PTR(timer, SndState),
 +        VMSTATE_END_OF_LIST()
 +    }
 +};
 +
-+void cic_sound_init(MemoryRegion *sysmem, qemu_irq irq)
++void cic_sound_init(MemoryRegion *sysmem, qemu_irq irq, qemu_irq in_irq)
 +{
 +    SndState *s = g_new0(SndState, 1);
++    Chardev *line = qemu_chr_find("callsound");
 +    int i;
 +
 +    s->irq = irq;
++    s->in_irq = in_irq;
++    s->in.block = FIFO / 2;
++    if (line && qemu_chr_fe_init(&s->in.chr, line, &error_fatal)) {
++        s->in.line = true;
++        qemu_chr_fe_set_handlers(&s->in.chr, line_can, line_got, line_event, NULL, &s->in, NULL, true);
++    }
 +    s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, snd_tick, s);
 +    s->be = audio_get_default_audio_be(NULL);           /* the system's default output, or what -audio says */
 +    for (i = 0; i < OUTS; i++) {
 +        SndOut *o = &s->out[i];
-+        struct audsettings as = { outs[i].rate, outs[i].voices, AUDIO_FORMAT_S16, false };
++        struct audsettings as = { outs[i].rate, outs[i].call ? 1 : outs[i].voices, AUDIO_FORMAT_S16, false };
 +        o->s = s;
 +        o->block = FIFO / 2;
 +        if (s->be) {
@@ -413,8 +602,8 @@ diff -Nru a/hw/sh4/cic-sound.c b/hw/sh4/cic-sound.c
 +    vmstate_register_any(NULL, &vmstate_snd, s);
 +}
 diff -Nru a/hw/sh4/meson.build b/hw/sh4/meson.build
---- a/hw/sh4/meson.build	2026-12-29 12:35:57
-+++ b/hw/sh4/meson.build	2026-12-29 12:35:57
+--- a/hw/sh4/meson.build
++++ b/hw/sh4/meson.build
 @@ -4,6 +4,6 @@
    'sh7785.c',
    'sh7750_regnames.c',
@@ -424,8 +613,8 @@ diff -Nru a/hw/sh4/meson.build b/hw/sh4/meson.build
  
  hw_arch += {'sh4': sh4_ss}
 diff -Nru a/hw/sh4/r2d.c b/hw/sh4/r2d.c
---- a/hw/sh4/r2d.c	2026-12-29 12:35:56
-+++ b/hw/sh4/r2d.c	2026-12-29 12:35:57
+--- a/hw/sh4/r2d.c
++++ b/hw/sh4/r2d.c
 @@ -29,6 +29,7 @@
  #include "qemu/error-report.h"
  #include "target/sh4/cpu.h"
@@ -434,20 +623,20 @@ diff -Nru a/hw/sh4/r2d.c b/hw/sh4/r2d.c
  #include "hw/sh4/sh.h"
  #include "system/reset.h"
  #include "system/runstate.h"
-@@ -461,6 +462,10 @@
-     sysbus_mmio_map(busdev, 0, 0x04a00000);
+@@ -462,6 +463,10 @@
      sysbus_connect_irq(busdev, 0, &fpga->irq[KEY]);
      fpga->irlmsk |= irqtab[KEY].msk;
-+
-+    /* CIC emu (patch 0043): the Harman FPGA's sound channels, interrupt 7 as on the car */
-+    cic_sound_init(address_space_mem, &fpga->irq[RTC_T]);
-+    fpga->irlmsk |= irqtab[RTC_T].msk;
  
++    /* CIC emu (patch 0043): the Harman FPGA's sound channels, interrupts 7 (playing) and 6 (recording) as on the car */
++    cic_sound_init(address_space_mem, &fpga->irq[RTC_T], &fpga->irq[RTC_A]);
++    fpga->irlmsk |= irqtab[RTC_T].msk | irqtab[RTC_A].msk;
++
      /* Todo: register on board registers */
      memset(&boot_params, 0, sizeof(boot_params));
+ 
 diff -Nru a/hw/sh4/sh7785.c b/hw/sh4/sh7785.c
---- a/hw/sh4/sh7785.c	2026-12-29 12:35:57
-+++ b/hw/sh4/sh7785.c	2026-12-29 12:35:57
+--- a/hw/sh4/sh7785.c
++++ b/hw/sh4/sh7785.c
 @@ -16,6 +16,7 @@
  #include "hw/core/irq.h"
  #include "hw/core/qdev-properties.h"
@@ -473,8 +662,8 @@ diff -Nru a/hw/sh4/sh7785.c b/hw/sh4/sh7785.c
      /* SCIF0 and SCIF1 (-serial 0 / -serial 1) */
      sh7785_scif_init(sysmem, intc, "scif0", 0xffea0000, serial_hd(0),
 diff -Nru a/include/hw/sh4/cic-sound.h b/include/hw/sh4/cic-sound.h
---- a/include/hw/sh4/cic-sound.h	1969-12-31 18:00:00
-+++ b/include/hw/sh4/cic-sound.h	2026-12-29 12:35:57
+--- a/include/hw/sh4/cic-sound.h
++++ b/include/hw/sh4/cic-sound.h
 @@ -0,0 +1,13 @@
 +/* The car's sound hardware on this board (CIC emulator): see cic-sound.c */
 +#ifndef HW_SH4_CIC_SOUND_H
@@ -485,7 +674,7 @@ diff -Nru a/include/hw/sh4/cic-sound.h b/include/hw/sh4/cic-sound.h
 +
 +/* the SH7785's DMA controller; dmint: the interrupts of its 12 channels */
 +void sh7785_dmac_init(MemoryRegion *sysmem, qemu_irq *dmint);
-+/* the sound channels of the Harman FPGA; irq: the FPGA's line for playback */
-+void cic_sound_init(MemoryRegion *sysmem, qemu_irq irq);
++/* the sound channels of the Harman FPGA; its interrupts for playing and for recording */
++void cic_sound_init(MemoryRegion *sysmem, qemu_irq irq, qemu_irq in_irq);
 +
 +#endif
