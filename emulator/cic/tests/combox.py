@@ -1,12 +1,18 @@
 """The Combox beside the CIC (emulator/combox.py, features/combox.py) and a phone, used as in the car: every step is a turn or press of the
 controller in BMW's own menus, and what the simulated phone has seen says whether it arrived.  Bluetooth on, pairing with the passkey, an
-incoming call accepted and ended, a number dialled."""
+incoming call accepted and ended, a number dialled, Bluetooth music switched on and played.  The Combox's sound goes to a file here."""
+import math
+import os
+import shutil
+import struct
 import time
+import wave
 
 from .. import console
 from ..features.combox import missing
 from ..screen import pdiff
 from .harness import Test
+from .sound import quarters
 
 CALLER = '+493023125009'                                          # numbers of the range reserved for films and tests
 
@@ -17,7 +23,9 @@ def run(t: Test) -> int:
         t.skipped.append(('the whole Combox group', 'combox'))
         console.warn('SKIP the whole Combox group: skipped: %s' % lack)
         return t.finish()
-    with t.emu(env={'CIC_COMBOX_START': '1'}) as e:
+    wav = os.path.join(t.out, 'combox-sound.wav')
+    # from cold, as the car: a CIC from a snapshot has sent some of its first messages before the Combox was there (COMBOX-EMULATION.md, packet channel)
+    with t.emu(snapshot='off', env={'CIC_COMBOX_START': '1', 'CIC_SOUND_OUTPUT': 'driver=wav,path=' + os.path.join(t.out, 'sound.wav')}) as e:
         c = e.ctl
 
         def phone(event='', secs=30):
@@ -51,15 +59,22 @@ def run(t: Test) -> int:
         off = e.shot('bluetooth-off')
         e.nav('fire w2')                                          # "please activate Bluetooth": the box is marked
         on = e.shot('bluetooth-on')
-        e.nav('fire w1 fire')                                     # Bluetooth menu, add new phone
+        e.nav('w4 left rot+7 fire w4 right w3 rot+9 rot-2 fire w4')   # Telephone, Bluetooth, its options, Configure Bluetooth: "Bluetooth audio" is marked
+        e.shot('audio-off')
+        e.nav('fire w4')
+        e.shot('audio-on')
+        e.main_menu()
+        e.nav('rot+2 fire w2 left rot+7 fire w1 fire')            # Telephone, Bluetooth, add new phone
         seen = phone('wants to pair')
         t.C('Bluetooth switched on in the menu; the phone finds the car and wants to pair', pdiff(off, on) > 1000 and seen[-1].startswith('wants to pair'), str(seen))
         time.sleep(2)
         e.shot('passkey')
         enter('1234', 0)
-        seen = phone('hands-free', 40)
-        t.C('passkey entered with the controller: paired, connected, hands-free', seen[-3:] == ['paired', 'connected', 'hands-free'], str(seen))
-        time.sleep(4)
+        seen = phone('music', 50)
+        t.C('passkey entered with the controller: paired, connected, hands-free, and its music too', seen[-4:] == ['paired', 'connected', 'hands-free', 'music'], str(seen))
+        time.sleep(6)
+        e.shot('functions')
+        e.nav('rot+2 fire w4')                                    # "Functions of the device: Telephone, Audio": OK
         before = e.shot('connected')
         c.send('phone ring ' + CALLER, 20)
         time.sleep(3)
@@ -86,5 +101,55 @@ def run(t: Test) -> int:
         e.shot('dialled')
         c.key('fire')
         t.C('and is ended there', phone('call ended')[-1] == 'call ended')
+        time.sleep(6)
+        e.main_menu()
+        e.nav('fire w2 left rot-8 rot+2 fire w2')            # CD/Multimedia, External devices
+        e.shot('external-devices')
+        quiet = os.path.getsize(wav)
+        time.sleep(2)
+        c.key('fire')                                             # the phone
+        seen = phone('song', 20)
+        t.C('the phone chosen under External devices: BMW\'s player starts its music', seen[-1].startswith('song: '), str(seen))
+        time.sleep(8)
+        e.shot('music')
+        sizes = [os.path.getsize(wav)]
+        for _ in range(2):                                        # off, on again: while it is muted nothing is written
+            c.key('mute')
+            time.sleep(1)
+            sizes.append(os.path.getsize(wav))
+            time.sleep(3)
+            sizes.append(os.path.getsize(wav))
+        t.C('mute silences it, and pressed again brings it back', sizes[0] > 500000 and sizes[2] - sizes[1] < 20000 and sizes[4] - sizes[3] > 400000, str(sizes))
+        if shutil.which('ffmpeg') and shutil.which('ffprobe'):
+            own = os.path.join(t.out, 'My song.wav')              # 10 s of a tone
+            with wave.open(own, 'wb') as w:
+                w.setparams((2, 2, 44100, 0, 'NONE', None))
+                w.writeframes(b''.join(struct.pack('<hh', *[int(9000 * math.sin(2 * math.pi * 1000 * i / 44100))] * 2) for i in range(441000)))
+            before = quarters(wav)
+            seen = c.send('phone play ' + own, 60).splitlines()
+            time.sleep(5)
+            e.shot('own-song')
+            tone = [f for _, f, _ in quarters(wav)[len(before) + 8:]]
+            t.C('a music file of the user is played', seen[-1] == 'song: My song' and len(tone) > 4 and all(abs(f - 1000) <= 20 for f in tone), '%s %s' % (seen[-3:], tone))
+        else:
+            t.skipped.append(('a music file of the user', 'ffmpeg'))
+            console.warn('SKIP a music file of the user: no ffmpeg here')
+        songs = len(phone())
+        c.key('fire')                                             # "next" is marked
+        time.sleep(3)
+        t.C('the next song from the CIC', len(phone()) > songs, str(phone()))
+
+        def calls():
+            return [x for x in phone() if not x.startswith('song')]
+        for n in range(2):
+            c.send('phone ring ' + CALLER, 20)
+            time.sleep(4)
+            c.key('fire')
+            time.sleep(4)
+            c.key('fire')
+            time.sleep(5)
+        t.C('two more calls, taken and ended while the music plays', calls()[-6:] == 2 * ['ringing: ' + CALLER, 'call', 'call ended'], str(calls()[-7:]))
         t.C('nothing restarted', not c.status()['resets'])
+    loud = [p > 300 for p, _, _ in quarters(wav)]
+    t.C('silent until then, and the music comes out of the Combox without a gap', quiet <= 44 and len(loud) > 40 and all(loud), '%d %s' % (quiet, loud))
     return t.finish()

@@ -23,6 +23,9 @@ phone_port = 5277      # host port of the phone's head unit server (adb forward 
 [combox]
 start = true           # a car coded PHONE_TYPE = combox gets its Combox in a second emulator (false: never)
 
+[sound]
+output = "auto"        # auto: the system's default output, silent without a window; or what QEMU's -audio takes, e.g. "driver=wav,path=/tmp/cic.wav"
+
 [shadow]
 port = 15302           # host pipe port of the shadow-mode feeder
 knob = "most"          # controller events from the :7331 trace ("most") or decoded from ch4 ("ch4")

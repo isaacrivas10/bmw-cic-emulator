@@ -67,10 +67,10 @@ static void most(int from, int group, int inst, int fkt, int op, const unsigned 
     b[0] = (12 + n) >> 8; b[1] = 12 + n; b[6] = from >> 8; b[7] = from; b[8] = group; b[9] = inst; b[10] = fkt >> 4; b[11] = fkt << 4 | op; b[12] = n >> 8; b[13] = n;
     memcpy(b + 14, v, n); deliver(RX, b, 14 + n);
 }
-static void registry(int group)                                                  /* which devices have this group */
+static void registry(int group, int inst)                                        /* which devices have this group; inst: only that one (-1: all) */
 {
     unsigned char v[64]; int i, n = 0;
-    for (i = 0; i < ng; i++) if (G[i].v[2] == group && n < 60) { memcpy(v + n, G[i].v, 4); n += 4; }
+    for (i = 0; i < ng; i++) if (G[i].v[2] == group && (inst < 0 || G[i].v[3] == inst) && n < 60) { memcpy(v + n, G[i].v, 4); n += 4; }
     if (!n) { v[0] = 7; v[1] = group; most(0x100, 2, 1, 0xa01, 15, v, 2); return; }        /* not available */
     most(0x100, 2, 1, 0xa01, 12, v, n);
 }
@@ -83,11 +83,24 @@ static void groups(void)                                                        
     for (i = 0; i < ng; i++) if (G[i].v[0] == 1 && G[i].v[1] == 1) k += sprintf(l + k, " %02X%02X", G[i].v[2], G[i].v[3]);
     l[k++] = '\n'; link_send(l, k);
 }
+static void loud(unsigned out, unsigned volume)                  /* the amplifier's end of an output, QEMU's sound device */
+{
+    static volatile unsigned *amp;
+    if (!amp) { void *m = mmap_device_memory(0, 0x1000, PROT_READ | PROT_WRITE | PROT_NOCACHE, 0, 0x06BFF000); if (m == MAP_FAILED) return; amp = m; }
+    if (out < 8) amp[out] = volume;
+}
 static void from_cic(char *l)
 {
     static unsigned char d[2048]; static char hex[4100]; unsigned fb, inst, fkt, op;
     if (*l == 'H') groups();
-    else if (sscanf(l, "M %x %x %x %x %4099s", &fb, &inst, &fkt, &op, hex) == 5) most(0x100, fb, inst, fkt, op, d, link_hex(hex, d, sizeof d));
+    else if (sscanf(l, "V %x %x", &fb, &op) == 2) loud(fb, op);
+    else if (sscanf(l, "M %x %x %x %x %4099s", &fb, &inst, &fkt, &op, hex) == 5) {
+        int n = link_hex(hex, d, sizeof d);
+        /* Bluetooth music, 436 with 1: "send me titles over the packet channel" (MOST High).  That channel, /dev/io-net/mhp0, is not there: BMW_MAIN
+         * takes the first title it cannot send for broken hardware and goes off the network.  So it does not get this; the titles come as messages */
+        if (fb == 0x24 && inst == 0x0E && fkt == 0x436) { link_message(fb, inst, fkt, 12, d, n); return; }
+        most(0x100, fb, inst, fkt, op, d, n);
+    }
 }
 static int poll_link(message_context_t *c, int code, unsigned flags, void *h) { link_poll(from_cic, groups); return 0; }
 static void own(const unsigned char *v, int n)                                   /* the groups the Combox says it has: group, instance; at address 0101 (inic.txt) */
@@ -113,6 +126,19 @@ static void values(const char *file)
     }
     if (p) fclose(p);
 }
+/* one message from the Combox to the CIC.  A long one comes in parts of 45 bytes, as on the wire (part: 0 the whole, 1 the first, 2 a middle one, 3 the last;
+ * the first byte of each counts them), and the CIC's network driver hands it on in one piece */
+static void to_cic(const unsigned char *m, int part, int n)      /* m: group, instance, function and operation, length, data */
+{
+    static struct { unsigned char id[4], v[MAX]; int n, next; } P[8]; static int last; int i;
+    if (!part) { link_message(m[0], m[1], m[2] << 4 | m[3] >> 4, m[3] & 15, m + 6, n); return; }
+    for (i = 0; i < 8 && !(P[i].next && !memcmp(P[i].id, m, 4)); i++) ;
+    if (part == 1) { if (i == 8) i = last++ % 8; memcpy(P[i].id, m, 4); P[i].n = P[i].next = 0; }
+    else if (i == 8) return;
+    if (n < 1 || m[6] != (P[i].next & 255) || P[i].n + n - 1 > MAX) { P[i].next = 0; return; }       /* one is missing */
+    memcpy(P[i].v + P[i].n, m + 7, n - 1); P[i].n += n - 1; P[i].next++;
+    if (part == 3) { P[i].next = 0; link_message(m[0], m[1], m[2] << 4 | m[3] >> 4, m[3] & 15, P[i].v, P[i].n); }
+}
 static void inic(const unsigned char *b, int n)
 {
     int queue, type, fkt, op, len, k; const unsigned char *m;
@@ -122,10 +148,10 @@ static void inic(const unsigned char *b, int n)
     if (type != DATA) return;
     status(queue, 4);                                                            /* transmitted */
     if (queue == 0 && b[2] >= 5 && n >= 4 && m[-4] == 1 && m[-3] == 0) {         /* to the network master: the header ends with address, group, instance */
-        if (m[-2] == 2 && m[0] == 0xa0 && m[1] == 0x11 && n >= 5) registry(m[4]);                        /* its registry, asked for one group */
+        if (m[-2] == 2 && m[0] == 0xa0 && m[1] == 0x11 && n >= 5) registry(m[4], n >= 6 && (m[3] & 15) > 1 ? m[5] : -1);                        /* its registry, asked for one group */
         if (m[-2] == 1 && m[0] == 0 && m[1] == 0x0c) own(m + 4, n - 4);                                  /* the Combox's groups */
         if (n >= 4 && is_own(m[-2], m[-1])) {
-            len = (m[2] & 15) << 8 | m[3]; link_message(m[-2], m[-1], m[0] << 4 | m[1] >> 4, m[1] & 15, m + 4, len > n - 4 ? n - 4 : len); return;
+            len = (m[2] & 15) << 8 | m[3]; to_cic(m - 2, m[2] >> 4, len > n - 4 ? n - 4 : len); return;
         }
         if (m[0] == 0 && m[1] == 0x10 && n >= 9 && m[4] == 1) for (k = 7; k + 1 < n; k += 2) tell(m[-2], m[-1], m[k] << 8 | m[k + 1]);          /* subscribes: 1, its address, functions */
         if (n >= 4 && (m[1] & 15) == 1) tell(m[-2], m[-1], m[0] << 4 | m[1] >> 4);                       /* asks */
@@ -158,7 +184,7 @@ static int io_read_(resmgr_context_t *c, io_read_t *m, RESMGR_OCB_T *o)
 static int io_write_(resmgr_context_t *c, io_write_t *m, RESMGR_OCB_T *o)
 {
     unsigned char b[MAX]; int nb, n, s = iofunc_write_verify(c, m, o, &nb);
-    if (s) return s;
+    if (s) { printf("%u %s: write of %d refused: %s\n", ms(), of(o)->name, m->i.nbytes, strerror(s)); fflush(stdout); return s; }
     n = m->i.nbytes > MAX ? MAX : m->i.nbytes; resmgr_msgread(c, b, n, sizeof m->i); show("WRITE", of(o), b, n);
     MsgReply(c->rcvid, m->i.nbytes, 0, 0);
     if (of(o) == TX) inic(b, n);
@@ -195,7 +221,7 @@ int main(int argc, char **argv)
     if (!link_open()) {                                          /* a CIC beside it: look every 5 ms */
         struct sigevent e; timer_t t; struct itimerspec every = { { 0, 5000000 }, { 0, 5000000 } };
         SIGEV_PULSE_INIT(&e, coid, 10, pulse_attach(dp, MSG_FLAG_ALLOC_PULSE, 0, poll_link, 0), 0); timer_create(CLOCK_MONOTONIC, &e, &t); timer_settime(t, 0, &every, 0);
-    }
+    } else for (i = 0; i < 8; i++) loud(i, 0x10000);                 /* alone: everything is heard */
     printf("MLB up\n"); fflush(stdout);
     x = dispatch_context_alloc(dp);
     for (;;) if ((x = dispatch_block(x))) dispatch_handler(x);

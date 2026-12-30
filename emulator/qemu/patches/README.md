@@ -390,3 +390,25 @@ start from it; notes `emu/play-notes/snapshots.md`). A plain `diff -u` against t
   0xd0000000-0xdfffffff keeps its upper bits, every other address stays a 29-bit one. The registers stay at 0x13e00000.
 - Guest side: `drivers/qsm501.conf`, `devg-qsm501.c`, `fakes/dspipc` (PCI BAR 2). QEMU and images belong together: build both. The car's memory
   zones are not modelled.
+
+## 0043-sh7785-dmac-and-fpga-sound.patch
+The hardware under the car's own `io-audio` with `deva-ctrl-hb_fpga.so`, which run unchanged (`hw/sh4/cic-sound.c`; `cic test sound`).
+- The SH7785's DMA controller (12 channels, auto-request transfers with their interrupt): the driver moves the samples with it, `play_dma_channel` is its channel.
+- The Harman FPGA's five playback channels at 0x06800000, interrupt 7 as on the car; the guest finds them through `/dev/pci` (`fakes/dspipc`). Registers and
+  bits are read from the driver's code. ASSUMED: 44100 Hz stereo for FABSys1, FABSys2 and FABDMB. The microphone channel is not there yet (reads as silent hardware).
+- The Combox has the same FPGA sound with other channels: AuxOut, MicOut and Aux2Out (0x200000, 0x140000, 0x220000). Bluetooth music comes out of Aux2Out.
+- An addition: a volume per output (0x06BFF000), for the emulated amplifier in `fake-mtp`; 0 after a reset.
+- The sound goes to QEMU's default audio backend, the default output of the system it runs on. `[sound] output` in `cic.toml` changes that. The
+  FIFOs run on the machine's clock: the guest behaves the same without a sound card. A voice is active only while it has samples (QEMU mixes as much as every active voice has given).
+
+## 0044-sh-intc-priority-levels.patch
+`hw/intc/sh_intc.c`: a pending interrupt is taken only above SR.IMASK, and the one with the highest level first; until now only for the FPGA's IRL pins (0033), any other source got in
+unless IMASK was 15. An on-chip source has its level in INT2PRI (5 bits, rounded down to 4).
+- Symptom: a sound stopped after a second or more, and from then on none played. `io-audio` waited for an interrupt that the kernel held masked (PROVEN: a record of
+  every interrupt and mask). With the patch 40 tones of 2 s played one after the other; before, it stalled within the first few.
+- Cause (PROVEN: taken twice before the first mask, the second time with IMASK 2; INFERRED: 2 is the timer's, the only source with that value): the kernel raises IMASK to the level being serviced and opens interrupts again before it masks the source. The 1 ms timer (level 1) got in there and
+  lowered IMASK, the same IRL was taken a second time: masked twice, one wake-up, unmasked once.
+
+## 0045-cocoa-no-app-nap.patch
+`ui/cocoa.m`, only macOS: the system slows down a program whose window is covered (App Nap). QEMU got 5 % of a core then: the CIC stood nearly still and its
+sound stopped. The window now says that it is busy for as long as it runs; the screen may still switch off.

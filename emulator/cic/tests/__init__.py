@@ -19,6 +19,7 @@ REGISTRY = {
     'apps-start': ('apps', 'run_start', 'test'),
     'status': ('status', 'run', 'test'),
     'gfxmem': ('gfxmem', 'run', 'test'),
+    'sound': ('sound', 'run', 'test'),
     'wheel': ('wheel', 'run', 'test'),
     'combox': ('combox', 'run', 'test'),
     'doom': ('doom', 'run', 'test'),

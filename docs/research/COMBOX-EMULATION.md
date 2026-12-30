@@ -4,7 +4,7 @@ Goal: run the Combox's programs as we run the CIC's, and fake only the hardware 
 Nothing here touches a car. Source of the programs: the dump `COMBOX-FS.md` describes and BMW's PSdZ data. Keys, certificates and accounts are left out; it runs without them.
 
 Its files ship with the example car (`firmware/profiles/f13-us/data/combox`) and serve every profile. `cic image build` makes its image, and `cic run` starts it beside every CIC that is coded for a Combox.
-`combox.py run` starts it alone. `python3 emulator/combox.py import DUMP SWEDIR` made the files from the two sources below: 303 files at their places on the Combox, only what the image needs.
+`combox.py run` starts it alone. `python3 emulator/combox.py import DUMP SWEDIR` made the files from the two sources below: 328 files at their places on the Combox, only what the image needs.
 
 ## What runs
 
@@ -23,13 +23,13 @@ Its files ship with the example car (`firmware/profiles/f13-us/data/combox`) and
 - **What the last services wait for** (PROVEN, runs with and without): the telephone (50) for the speech subsystem; Bluetooth (54) for `servicebroker`, through
   which `BMW_APPL` finds the services of `scp`. Correction: on 2026-12-28 this file took the speech subsystem to be the reason for both.
 - **PROVEN-EMU: a simulated phone works with it as with the car** (next section): search, pairing with a PIN, phone book, calls in both directions.
-- **PROVEN-EMU: the CIC uses it** (next section).
-- **Next:** the phone book on the CIC, then the sound and Bluetooth music.
+- **PROVEN-EMU: the CIC uses it** (next section), and plays the phone's music through it ("Bluetooth music").
+- **Next:** the phone book on the CIC, the sound of calls.
 
 ## Beside the CIC
 
 `cic test combox` checks this, with nothing but the controller in BMW's own menus: Bluetooth switched on, a phone paired with the passkey entered on the CIC, a call
-taken and ended, a number dialled.
+taken and ended, a number dialled, music played.
 
 - **When it starts** (user decision 2026-12-29: no flag): the CIC's coding decides, `PHONE_TYPE=combox`. `fake-mtp` reads the unit's coding and says so on
   the console; `cic run` then starts the Combox in the background (`emulator/cic/features/combox.py`). Without its files, or without Bumble, the CIC starts alone and says why.
@@ -41,7 +41,7 @@ taken and ended, a number dialled.
 - **Cost:** the CIC's menu is there after 47 s with the Combox beside it, 47 to 49 s without.
 - **The CIC's coding must name the telephone** (PROVEN-EMU): `BT_PHONE_INSTANCE_ID=2` and `NAD_PHONE_INSTANCE_ID=1`, the instances of 50 in the Combox. With 0 the HMI looks for
   50.00, finds nothing, and every telephone page stays at "Please wait". The example car (`firmware/profiles/f13-us/coding.args`) has them since 2026-12-29.
-- **The phone:** it pairs by itself as soon as the car is visible, passkey 1234. `cic ctl`'s socket command `phone` says what it has seen; `phone ring NUMBER` and `phone hangup` are the caller.
+- **The phone:** it pairs by itself as soon as the car is visible, passkey 1234. `cic ctl phone` says what it has seen; `ring NUMBER` and `hangup` are the caller, `play [FILE]` and `pause` its music.
 - **Not there yet: phone book, call lists and names on the CIC.** They wait at "Updating phone book" and "Loading data". The HMI does not read them from the
   Combox but from 51.01 and ED.01 (PROVEN, car recording), and these are the CIC's own: its main program copies the phone's book from the Combox and keeps it
   (`CGFSMPIMPhonebookActionHandler` in `CicHighEceUsaRoot`; HmiMain names the instances after the CIC, `CHAMP2`). That program does not run in the emulator, so its part is to be made in `fake-mtp`.
@@ -56,6 +56,8 @@ The Combox's own software is unchanged; behind its serial line are a simulated c
   settings (variable 0x7003), the address among them, then restarts the chip (0x4002). **It goes on only after a Command Status for command 0** (`04 0F 04 00 01 00 00`).
   That rule is in `libpal_bt.so`: `StarRec_PAL_BT_GetStartupCommandList` makes a list of 16 bytes per command: opcode16, length8, data, check of the answer, timeout.
 - Bluetooth 2.0, no secure simple pairing, "authentication" on: the two chips pair while the connection is made, before it is complete.
+- The Combox has room for one voice channel. The phone must close it after the call, else the Combox refuses the next one, with either of two commands (`040A`, `042A`):
+  only the channel is refused, not the connection. Until 2026-12-29 our chip ended the connection, and every fourth call with music was the last thing the Combox heard.
 - The sound of a call does not go over this line; only the channel for it is made. Where it goes in the hardware is not emulated.
 
 **What the CIC sends and gets** (group.instance function operation data; operations 0 set, 2 start with result, C status, B "still working", F error):
@@ -76,7 +78,38 @@ The Combox's own software is unchanged; behind its serial line are a simulated c
 - **Ignition:** 05.00 `21F` (TerminalStatus) with `08 00 00` is terminal R on, `00 00 00` off (the other bits: not found). With R off or unknown the Combox ends the phone's
   connection after each call; that is its own rule. `BMW_MAIN` subscribes to 21 functions of 05.00; `fake-mlb` answers this one (`TELL` in `inic.txt`).
   Correction: until 2026-12-29 our `inic.txt` had the vehicle service as 05.01, an assumption; the Combox then never subscribed.
-- The phone book comes over the hands-free channel (`AT+CPBS`, `AT+CPBR`), some 20 s after the phone has connected. Not made yet: Bluetooth music, messages, a second phone.
+- The phone book comes over the hands-free channel (`AT+CPBS`, `AT+CPBR`), some 20 s after the phone has connected. Not made yet: messages, a second phone.
+
+## Bluetooth music
+
+PROVEN-EMU, all of it BMW's software: `scp` receives the stream and decodes it (SBC, in software), `io-fs-media` with `iofsmediabt` makes a file of it, the media player
+(`mme-generic`, `io-media-generic`) plays that on `io-audio`'s Aux2Out, 44100 Hz stereo, which is the FPGA's output in our QEMU.
+
+**Coding.** Combox: `MAIN_BOARD_ALONE` (byte 3, `10`) off, BMW's default is on and leaves the media player out; `A2DP_AVRCP_EIN_AUS` (byte 42). `CodingAgent` writes `pssbss.cfg` from
+these and `ConfigGen_Options.ini`; with a copy of `pssbss_default.cfg` in its place there is no A2DP. CIC: `CDMM_BLUETOOTH_AUDIO`, `A2DP_PROFILE`, and `FUNCTIONALITY_VIEWER`, which
+brings "Configure Bluetooth" with the box "Bluetooth audio", and "Functions of the device" after pairing.
+
+| Step | CIC to Combox | Combox to CIC |
+|---|---|---|
+| the box "Bluetooth audio" | 54.00 `C0C` 6: handle16, services16 (`01` telephone, `02` audio, `10` second phone); refused while a phone is pairing; `01` after each start | `C0D` C |
+| the phone chosen as source | 24.0E `101` 2 `01` (Allocate, from the ConnectionMaster) | B, C `01 00 FF FF FF FF` |
+| | 24.0E `103` 2 `01 02` (SourceActivity on; `01 00` off, then `102` 2 `01`) | C `01 02`; the Combox presses the phone's PLAY button |
+| playing | | 24.0E `200` DeckStatus C: 0 plays, 1 stopped, 2 paused; `432` name; `434`, `439`, `204` track; `438`, `201` time |
+| title, artist, album | 24.0E `4A4` 6 | D, in parts |
+| next, previous | 24.0E `439` 3, 4 | |
+
+- **Long messages** go over the ring in parts of 45 bytes. The upper four bits of the length are the part (0 whole, 1 first, 2 middle, 3 last), the first byte of each counts them;
+  the CIC's network driver joins them, so `fake-mlb` does (PROVEN: `4A4` has 47 and 123 bytes in the car recording). Without it the player's page stays at "Please wait".
+- **The registry asked for one instance** (`A01` 1 `<group> <instance>`) must not answer with the others: `BMW_MAIN` then asks for DD.01 without a pause and in the end stops
+  reading (PROVEN, 23,701 times in 40 s). The error F `07 <group>` ends it.
+- The phone must begin its stream after the answer to the button (0.5 s here), else the Combox stops it; packets to the Combox are at most 339 bytes, else it restarts the chip.
+- **Titles over the packet channel.** A CIC that boots with the Combox beside it sends 24.0E `436` 2 `01` first; from then on the Combox sends `4A4` over MOST High
+  (`/dev/io-net/mhp0`), which we do not have. PROVEN by its trace (`MLB_TX_DAT - write error 9 after 20 retries! (fd = -1)`, then `NetServiceError: 15`, `WriteError MLB!`,
+  `PowerMng WatchDogReset`): it goes off the network and stays off, so no calls and no music reach the CIC. In all of 4 cold starts; not after a snapshot, whose CIC has sent `436`
+  before the Combox was there. `fake-mlb` answers `436` itself, and the titles come as messages.
+- Open: once in some 40 starts, on a busy computer, `BMW_MAIN` missed the network chip's answer in its 6th second (`NetServiceError: 12`), reset itself and stayed off the network; in the car
+  the whole Combox would start again. The media player starts later since then (Bluetooth is there after 15 s instead of 19 s); not seen in the 8 starts after that (UNTESTED as a cure).
+- Open: the pitch is 0.9 % low (440 Hz comes out as 436); the cause is not known.
 
 ## What `BMW_MAIN` needs before it starts `BMW_APPL`
 
@@ -133,7 +166,7 @@ Open: it repeats its list of services every 2.5 s, and logs the F answer as "not
 ## The phone and Bluetooth subsystem
 
 - `BMW_APPL` has no Bluetooth protocol code (PROVEN, strings). It talks to `scp` through `/dev/scp_pss`, in text, for example
-  `CALL test:3 BSS_GAP_Open;`. The answers and all other messages are in `/ram/pss.log`, which starts with the name of every command
+  `CALL test:3 BSS_GAP_Open;`. The answers and all other messages are in `/dev/shmem/pss.log`, which starts with the name of every command
   (`Bluephone_Dial`, `Bluephone_Accept`, `BSS_GAP_DeviceListGet` ..). TCP ports 2020 and 2021 carry the same text (its configuration; not tried).
 - `scp` is started with the original's command line (`/HBTools/StartUp/APPL_Startup.cfg`). It needs its data folders in `/HBPersistence`, TCP/IP, and
   `/HBRemBoard/tm` pointing to the tools partition (character tables).
@@ -156,7 +189,7 @@ Open: it repeats its list of services every 2.5 s, and logs the F answer as "not
 | 00000b88 | HBMedia | | 00000b8c | HBProvisioning |
 | 00000b89 | HBSpeech | | 00000b8d | HBVersion |
 
-- Not in the image yet: media player, provisioning, and the speech files of other languages than German, BMW's default coding (`SPRACHE` 1; the names are in
+- Not in the image yet: provisioning, and the speech files of other languages than German, BMW's default coding (`SPRACHE` 1; the names are in
   `CodingAgent`, `0x804c590`). An image has room for some 330 files, fewer with long names; more needs a disk.
 
 ## Tools

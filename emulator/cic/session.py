@@ -68,7 +68,7 @@ class Session:
 
     def serve(self) -> int:
         g, sp = self.guest, self.spec
-        console.say('booting the CIC%s ... console: nc localhost %d ; control: cic ctl%s ...  (socket %s)%s' % (
+        console.say('booting the CIC%s ... console: 127.0.0.1 port %d ; control: cic ctl%s ...  (socket %s)%s' % (
             ' (apps)' if sp.apps else ' (shadow)' if sp.shadow_source else '', self.console_port, '' if self.name == 'car' else ' --unit ' + self.name, self.server.path,
             '' if self.headless else '; type into the QEMU window (click it once if not focused).'))
         if not g.boot_cic():
@@ -189,7 +189,7 @@ def run(name: str = 'car', profile: str = paths.DEFAULT_PROFILE, headless: bool 
             spec.shadow = shadow_feature.session(shadow, os.path.join(out, 'shadow.mirror'), apps=enable_apps)
             spec.qextra += spec.shadow.qemu_args()
         if cfg.combox.start and not shadow:                        # in shadow mode the car's own Combox speaks
-            combox = combox_feature.Combox(out)
+            combox = combox_feature.Combox(out, heard=not headless)
             spec.qextra += combox.qemu_args()
         sess = Session(name, spec, aa, combox, console_port, headless)
         sess.start_guest()

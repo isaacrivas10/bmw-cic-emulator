@@ -24,6 +24,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import zipfile
@@ -44,16 +45,24 @@ SHARED = ('bin/ksh', 'bin/echo', 'bin/cat', 'bin/cp', 'bin/mkdir', 'bin/rm', 'bi
 MOUNTS = (('fs0p0/proc/boot', 'proc/boot'), ('fs0p0/usr/lib', 'usr/lib'), ('fs0p0/cfg', 'cfg'), ('fs0p0/etc', 'etc'), ('fs0p0/MoCCA', 'MoCCA'),
           ('fs0p0/scripts', 'scripts'), ('fs0p0/defaultdata', 'defaultdata'), ('fs0pB', 'HBRemBoard'))
 # not in the image: its directory has room for some 330 files before the kernel's fixed place
-LEFT_OUT = (*('HBSpeech/Dialog/' + x for x in ('en_US', 'it_IT', 'en_UK', 'es_ES', 'fr_FR', 'nl_NL', 'ja_JP')), 'HBProvisioning/', 'HBMedia/db/', 'HBMedia/qnx/bin/', 'HBMedia/qnx/etc/', 'HBMedia/qnx/ipodlogo/', 'HBMedia/qnx/lib/dll/', 'HBMedia/qnx/lib/fs-', 'HBMedia/scripts/', 'HBPhone/PIM/',
+LEFT_OUT = (*('HBSpeech/Dialog/' + x for x in ('en_US', 'it_IT', 'en_UK', 'es_ES', 'fr_FR', 'nl_NL', 'ja_JP')), 'HBProvisioning/',  'HBMedia/', 'HBPhone/PIM/',
             'HBTools/bin/', 'HBTools/sbin/', 'HBTools/usr/', 'HBTools/tm/certmgr/', 'HBTools/Scopes/', 'usr/lib/terminfo/')
+# but these of the media player: what music over Bluetooth takes, not USB, iPod, or the formats of files
+MEDIA = ('Version/version.cfg', 'db/mme_combined.sql', 'db/mme_data.sql', 'db/qdb.cfg',
+         *('qnx/bin/' + x for x in ('io-fs-media', 'io-media-generic', 'io-media.cfg.NOT_ASN', 'mcd', 'mcd.cfg', 'mme-generic', 'mme.conf.NOT_ASN', 'qdb', 'qdbc', 'srv-mmelauncher')),
+         *('qnx/etc/' + x for x in ('mmelauncher.cfg', 'post_starting_qdb.sh', 'pre_starting_qdb.sh')),
+         *('qnx/lib/' + x for x in ('lib_R0M0400SAACD1SQCL.so.1.0.1', 'libaoi.so.1', 'libimg.so.1', 'libmmedia.so.1', 'libmmfilter.so.1', 'libpfscrypto.so.1', 'libqdb.so.1', 'libqdb_cldr.so.1',
+                                    'librenesas_aac_dec.so', 'libsqlite3.so.1', 'libxml2.so.1')),
+         *('qnx/lib/dll/mmedia/' + x for x in ('audio_streamer.so', 'audio_writer.so', 'fildes_streamer.so', 'media_streamer.so', 'queue_filter.so', 'stream_reader.so', 'wav_parser.so', 'wms_control.so', 'wms_streamer.so')))
 PROOF = 'HBRemBoard/MoCCA/BMW_APPL'                              # without it, it is something else
 # for the build, not as files of the image
 BUILD_ONLY = ('proc/boot/procnto-instr', 'HBTools/Scopes/persistTraceBMW_MAIN.bin', 'HBTools/Scopes/persistTraceBMW_APPL.bin')
 WRITABLE = ('HBPersistence', 'HBHK', 'HBLog', 'HBProvisioningDyn', 'HBSWup')
-# the coding, where it differs from BMW's default, in which every service is off.  Byte, bits (table in its CodingAgent, ACTIVE_FBLOCKS)
-CODING = ((42, 0x01),                                            # BT_EIN_AUS: starts Bluetooth, telephone, phone book, microphone
-          (42, 0x04),                                            # A2DP_AVRCP_EIN_AUS: music over Bluetooth
-          (42, 0x40))                                            # HANDSFREE_SECONDARY: a second phone
+# the coding, where it differs from BMW's default, in which every service is off.  Byte, bits, value (table in its CodingAgent, ACTIVE_FBLOCKS)
+CODING = ((3, 0x10, 0),                                          # MAIN_BOARD_ALONE off: the Combox with the media board, else no music
+          (42, 0x01, 0x01),                                      # BT_EIN_AUS: starts Bluetooth, telephone, phone book, microphone
+          (42, 0x0C, 0x04),                                      # A2DP_AVRCP_EIN_AUS: music over Bluetooth
+          (42, 0x40, 0x40))                                      # HANDSFREE_SECONDARY: a second phone
 ADDRESS = '02:00:00:C0:4B:01'                                    # the Combox's Bluetooth address, a made-up one (combox.sh)
 ENV = ['PATH=/proc/boot:/bin:/usr/bin:/sbin:/HBMedia/qnx/bin:/HBRemBoard/bin:/HBRemBoard/qnx/tools:/HBPhone/exe:/HBRemBoard/MoCCA:/HBTools/bin:/HBTools/sbin',
        # the Combox's own order (its boot script)
@@ -64,7 +73,7 @@ def wanted(path: str) -> bool:
     """is this file of the Combox for the image?  Never the key material, the accounts, or the raw copy of a partition that holds them all again"""
     base = os.path.basename(path).lower()
     secret = base.startswith(('transportkey', 'drm_', 'rootcert', 'cert.xml')) or base in ('shadow', 'passwd') or base.endswith(('.key', '.crt', '.pem', '.imagefs.bin'))
-    return path in BUILD_ONLY or not (secret or base == '.script' or base.endswith('.a') or path.startswith(LEFT_OUT) or '..' in path.split('/'))
+    return path in BUILD_ONLY or not (secret or base == '.script' or base.endswith('.a') or path.startswith(LEFT_OUT) and path.removeprefix('HBMedia/') not in MEDIA or '..' in path.split('/'))
 
 
 def import_(dump: str, swedir: str):
@@ -105,16 +114,28 @@ def spec() -> dict:
         with open(src, 'rb') as f:
             elf = f.read(4) == b'\x7fELF'
         files[path] = dict({'path': path, 'src': src, 'mode': '0o555' if elf else '0o444'}, **({'align': 4096} if elf else {}))
-    for d, _, names in os.walk(FILES):
-        for n in names:
-            path = os.path.relpath(os.path.join(d, n), FILES)
-            if path not in BUILD_ONLY:
-                add(path, os.path.join(d, n))
+    # the image's directory has no room for the media player's partition: it comes as one file, which combox.sh unpacks
+    archive = os.path.join(HOME, 'media.tar')
+    with tarfile.open(archive, 'w', format=tarfile.USTAR_FORMAT) as tar:
+        for d, _, names in sorted(os.walk(FILES)):
+            for n in sorted(names):
+                path = os.path.relpath(os.path.join(d, n), FILES)
+                if path.startswith('HBMedia/'):
+                    info = tar.gettarinfo(os.path.join(d, n), path)
+                    info.uid, info.gid, info.mtime = 0, 0, 1280000000
+                    info.uname = info.gname = ''
+                    info.mode = 0o755
+                    with open(os.path.join(d, n), 'rb') as f:
+                        tar.addfile(info, f)
+                elif path not in BUILD_ONLY:
+                    add(path, os.path.join(d, n))
+    add('etc/media.tar', archive)
     for f in s['files']:
         if f['path'] in SHARED and (f['path'] == 'bin/ksh' or f['path'] not in files):
             files[f['path']] = f
     add('etc/combox.sh', os.path.join(paths.GUEST_BOOT, 'combox.sh'))
     add('usr/bin/fake-mlb', os.path.join(paths.GUEST_FAKES, 'mlb', 'build', 'fake-mlb'))
+    add('usr/bin/fake-dspipc', os.path.join(paths.GUEST_FAKES, 'dspipc', 'build', 'fake-dspipc'))   # /dev/pci: where the sound hardware is
     add('usr/bin/qidle', os.path.join(paths.GUEST_DRIVERS, 'build', 'qidle'))   # an idle Combox leaves the host's processor alone
     add('etc/inic.txt', os.path.join(paths.GUEST_FAKES, 'mlb', 'inic.txt'))
     # what the two programs trace (combox.sh, TRACE): per topic a byte of levels, 1, the byte again; 22 = errors and notes, 62 = also what they do
@@ -127,24 +148,30 @@ def spec() -> dict:
         add('etc/persistTrace%s.bin' % n, levels)
     with open(os.path.join(FILES, 'HBTools/coding/CodingValues.def'), 'rb') as f:
         coding = bytearray(f.read())
-    for byte, bits in CODING:
-        coding[4 + byte] |= bits                                 # after the version
+    for byte, bits, value in CODING:
+        coding[4 + byte] = coding[4 + byte] & ~bits | value      # after the version
     with open(os.path.join(HOME, 'CodingValues.cod'), 'wb') as f:
         f.write(coding)
     add('etc/CodingValues.cod', f.name)
     s['files'] = list(files.values())
-    s['links'] = [{'path': 'usr/lib/ldqnx.so.2', 'target': '/proc/boot/libc.so.2'}, {'path': 'bin/sh', 'target': '/bin/ksh'},
+    s['links'] = [{'path': 'usr/lib/ldqnx.so.2', 'target': '/proc/boot/libc.so.2'}, {'path': 'bin/sh', 'target': '/bin/ksh'}, {'path': 'tmp', 'target': '/dev/shmem'},
                   # libpal_core asks for this name; the dump has the library, with the same function, under the other one only
                   {'path': 'proc/boot/libhbsystime_posix_1_0.so', 'target': '/proc/boot/libhbsystime_shm_1_0.so'},
                   # where the phone subsystem's configuration has the character tables; the files are in the tools partition
                   {'path': 'HBRemBoard/tm', 'target': '/HBTools/tm'},
+                  # where the media player's database looks for the sort orders of the languages
+                  *({'path': 'usr/lib/' + n, 'target': '/HBRemBoard/lib/' + n} for n in ('libthirdparty_qdb_icu_3_5.so', 'libasiacollation.so')),
+                  # the media player's partition and its other name
+                  {'path': 'HBMedia', 'target': '/ram/HBMedia'}, {'path': 'HBProject', 'target': '/ram/HBMedia'},
                   # BMW_APPL writes the name both ways; HBPersistence.dir has the folders of both in one partition
                   {'path': 'HBpersistence', 'target': '/ram/HBPersistence'}]
     s['links'] += [{'path': n, 'target': '/ram/' + n} for n in WRITABLE]
     s['bootstrap'][0]['src'] = os.path.join(FILES, 'proc/boot/procnto-instr')
     for step in s['script']:
-        if step.get('path') == '/proc/boot/devc-sersci':          # the second line is the Bluetooth chip's: raw, as APPL_Startup.cfg has it
-            step['argv'] = [{'-e': '-E'}.get(x, x) if i > step['argv'].index('scif1') else x for i, x in enumerate(step['argv'])]
+        if step.get('path') == '/proc/boot/devc-sersci':
+            # the second line is the Bluetooth chip's: raw, with 16 KB for what comes in, as APPL_Startup.cfg has it
+            n = step['argv'].index('scif1') + 1
+            step['argv'] = step['argv'][:n] + ['-I16384'] + [{'-e': '-E'}.get(x, x) for x in step['argv'][n:]]
         if 'env' in step:
             step['env'] = ENV + ['TERM=vt100', 'HOME=/']
     s['_comment'] = 'made by emulator/combox.py'
@@ -153,7 +180,7 @@ def spec() -> dict:
 
 def build():
     os.makedirs(HOME, exist_ok=True)
-    for d in (paths.GUEST_STARTUP, paths.GUEST_DRIVERS, os.path.join(paths.GUEST_FAKES, 'mlb')):
+    for d in (paths.GUEST_STARTUP, paths.GUEST_DRIVERS, os.path.join(paths.GUEST_FAKES, 'mlb'), os.path.join(paths.GUEST_FAKES, 'dspipc')):
         subprocess.run(['sh', os.path.join(d, 'build.sh')], check=True, stdout=subprocess.DEVNULL)
     if os.path.exists(IMAGE):
         os.remove(IMAGE)                                         # a failed build leaves none
@@ -165,9 +192,9 @@ def build():
 
 class Bluetooth(threading.Thread):
     """the Bluetooth chip on its serial line, and a phone.  bt.bin: what the Combox sends the chip, bt.log: both directions, in words"""
-    def __init__(self, q: Qemu, out: str, visits: bool):
+    def __init__(self, q: Qemu, out: str, visits: bool, songs=()):
         super().__init__(daemon=True)
-        self.visits = visits
+        self.visits, self.songs = visits, songs
         if not importlib.util.find_spec('bumble'):
             raise SystemExit("the simulated Bluetooth chip needs Bumble: pip install 'bumble==0.0.236' (or this project with [combox])")
         self.q, self.out, self.phone = q, out, None
@@ -188,7 +215,7 @@ class Bluetooth(threading.Thread):
             self.phone = phone
             if self.visits:
                 self.visit = self.loop.create_task(phone.visit())
-        await combox_bt.serve(self.q.key_path, ADDRESS, copy, ready)
+        await combox_bt.serve(self.q.key_path, ADDRESS, copy, ready, self.songs)
 
     def do(self, what, timeout: float = 40):
         """what(phone), in the phone's thread; its result, or the error"""
@@ -202,13 +229,14 @@ class Bluetooth(threading.Thread):
 
 
 class Combox:
-    """the Combox in its own emulator, without a window, and what is behind it (Bluetooth).  link: TCP port of the CIC's end of the network"""
-    def __init__(self, out: str, link: int = 0):
+    """the Combox in its own emulator, without a window, and what is behind it (Bluetooth).  link: TCP port of the CIC's end of the network; songs: the phone's;
+    heard: its sound goes to the system's default output, as the CIC's with a window"""
+    def __init__(self, out: str, link: int = 0, songs=(), heard: bool = False):
         os.makedirs(out, exist_ok=True)
         self.q = Qemu(paths.QEMU_BIN, IMAGE, out, False, [
-            '-chardev', 'socket,id=most,host=127.0.0.1,port=%d,reconnect-ms=500' % link, '-device', 'cic-hostpipe,chardev=most,addr=0x06000000'] if link else [])
+            '-chardev', 'socket,id=most,host=127.0.0.1,port=%d,reconnect-ms=500' % link, '-device', 'cic-hostpipe,chardev=most,addr=0x06000000'] if link else [], sound=Qemu.sound(heard, 'combox-'))
         try:
-            self.bt = Bluetooth(self.q, out, visits=bool(link))      # beside a CIC the phone pairs by itself
+            self.bt = Bluetooth(self.q, out, visits=bool(link), songs=songs)      # beside a CIC the phone pairs by itself
         except BaseException:
             self.q.stop()
             raise
@@ -269,6 +297,9 @@ def test() -> int:
                 '240E': 'music over Bluetooth', 'DC02': 'online connections', 'DD02': 'online data', 'DD03': 'online data, provisioning'}
     pids, seen, caller, contact = 'pidin -F "PIDS %a %N"', {}, '+493023125009', '+493023125002'
     first_call = b'\0\1'
+    # until its list of services on the network has Bluetooth (54.00); how soon depends on how busy the computer is
+    ready = ('up=; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25; do while read -r l; do case "$l" in *"01 00 01 00 00 0c "*" 54 00"*) up=1;; esac; '
+             'done < mlb.txt; [ -n "$up" ] && break; sleep 1; done')
 
     def wait(bt, event, seconds):
         end = time.time() + seconds
@@ -293,7 +324,7 @@ def test() -> int:
     def end(bt):
         time.sleep(4)
         seen['phone'] = bt.phone.events
-    text = session([pids,
+    text = session([pids, ready,
                     # subscribe to Bluetooth and telephone, ask each for its functions; Bluetooth on, visible, open for pairing
                     most((0x54, 0, 1, 0, b'\0\1\0'), (0x50, 2, 1, 0, b'\0\1\0'), (0x54, 0, 0, 1, b''), (0x50, 2, 0, 1, b''), (0x51, 0, 0, 1, b''), (0x54, 0, 0x200, 0, b'\1')), 'sleep 2',
                     most((0x54, 0, 0x420, 0, b'\1'), (0x54, 0, 0x421, 0, b'\1')), pair,
@@ -329,7 +360,7 @@ def test() -> int:
                 events[6:] == ['dialled: ' + contact, 'call'] and cic(0x50, 2, 0x25A, 12, b'Ben Example'), str(events)),
                ('call states as in the car: ringing 1, call 2, none 0, dialling 3, call 2', [x for i, x in enumerate(states) if i == 0 or x != states[i - 1]] == [0, 1, 2, 0, 3, 2], str(states))]
     for what, ok, got in checks:
-        console.good(what) if ok else console.bad('%s: %s' % (what, got or 'no'))
+        console.good('PASS ' + what) if ok else console.bad('FAIL %s: %s' % (what, got or 'no'))
     return 0 if all(ok for _, ok, _ in checks) else 1
 
 

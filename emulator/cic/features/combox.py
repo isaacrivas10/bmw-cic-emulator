@@ -21,7 +21,8 @@ def missing() -> str:
 
 
 class Combox:
-    def __init__(self, out: str):
+    def __init__(self, out: str, heard: bool = False):
+        self.heard = heard                                       # its sound goes where the CIC's goes with a window
         self.out, self.port, self.machine, self.over = os.path.join(out, 'combox'), free_ports(1)[0], None, False
         self.lack = missing()
         self.lock = threading.Lock()
@@ -45,7 +46,7 @@ class Combox:
         with self.lock:
             if self.over:
                 return
-            self.machine = combox.Combox(self.out, self.port)
+            self.machine = combox.Combox(self.out, self.port, heard=self.heard)
         if self.machine.boot():
             console.say('Combox started in the background (log: %s).' % self.out)
         elif not self.over:
@@ -60,8 +61,20 @@ class Combox:
             self.machine.bt.do(lambda p: p.ring(number.strip()))
         elif word == 'hangup' and phone.call:
             self.machine.bt.do(lambda p: p.hang_up())
+        elif word in ('play', 'pause'):
+            try:
+                if not phone.music.source:
+                    return 'ERR its music is not connected to the car'
+                if number:
+                    import combox_bt
+                    new = combox_bt.song(os.path.expanduser(number.strip()))
+                    self.machine.bt.do(lambda p: p.music.choose(new))
+                else:
+                    self.machine.bt.do(lambda p: p.music.play(word == 'play'))
+            except ValueError as e:
+                return 'ERR %s' % e
         elif word:
-            return 'ERR phone [ring NUMBER | hangup]: %s' % ('a call is on' if phone.call else 'no call' if phone.ag else 'it is not connected to the car')
+            return 'ERR phone [ring NUMBER | hangup | play [FILE] | pause]: %s' % ('a call is on' if phone.call else 'no call' if phone.ag else 'it is not connected to the car')
         return '\n'.join(phone.events) or 'nothing yet'
 
     def stop(self):

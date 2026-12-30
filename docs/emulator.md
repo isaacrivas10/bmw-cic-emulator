@@ -57,6 +57,7 @@ is reported as FORBIDDEN; a new plugin directory inside a `mount -uw` window is 
 
 `key NAMES [--hold S]` (enter MENU BACK OPTION RADIO CD NAV TEL up right down left) · `rot N` · `shot [NAME]` · `sh COMMAND` (guest shell) ·
 `logs [console|mtp|aa|apps] [-n N]` · `wait-line PATTERN` · `wait-quiet` · `inj LINE` (a fake-mtp line, for example `rot 1` or `click`) ·
+`phone [ring NUMBER | hangup | play [FILE] | pause]` (the simulated phone behind the Combox; alone it shows what the phone has seen last) ·
 `reset` (IOC reset; disks keep their state) · `status` · `quit`.
 
 ## Snapshots
@@ -92,6 +93,7 @@ Replaced, because the hardware or the other control units are absent:
 | OTF trace agent | `fake-otf` | accepts and logs trace writes |
 | coding store | `fake-eeprom` | serves `/dev/eeprom/Coding/...` from files generated from the profile's coding; writes are dropped and logged |
 | video capture | `devg-qsm501` | the I2C and capture functions the car's own `dev-videoctrl` calls; its video decoder chip is a register stand-in |
+| sound hardware (SH7785 DMA, FPGA channels) | QEMU (patch 0043) | the car's own `io-audio` and driver run on it; heard on the system's default output (`[sound] output` in `cic.toml`; silent with `--headless`). Navigation speech, speech output, and the Bluetooth music of the Combox, each at its volume ([SOUND.md](research/SOUND.md)) |
 | video DSP (DM642) | `fake-dspipc` | `/dev/dspipc/dm642.0` as the car's `libdspipc.so` uses it, with the chip's picture size limit; decoding is done on the Mac |
 | video displayable | `fake-root` | registers displayable 28, as `CicHighEceUsaRoot` does |
 | phone on USB | QEMU `usb-android` | a phone with the Android Open Accessory switch, plugged in while the `adb forward` exists; the car's `io-usb` drives it |

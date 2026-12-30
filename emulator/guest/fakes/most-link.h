@@ -2,9 +2,11 @@
  * QEMU cic-hostpipe (patch 0024) at LINK_PHYS, and QEMU joins the two (emulator/cic/features/combox.py).  Lines of text, numbers in hex:
  *   M FB INST FKT OP DATA    one message, to or from the function block FB.INST in the Combox (DATA without spaces, "-" = none)
  *   G FBINST FBINST ..       the function blocks the Combox has announced, all of them, after every change
+ *   V OUT VOLUME             how loud the amplifier plays an output of the Combox: its number in QEMU's sound device (0043), 0 to 10000 (65536)
  *   H                        "I have just started": the Combox answers with G
  * A line that was cut (a unit that starts while the other one talks) is left out. */
 #include <stdint.h>
+#include <pthread.h>
 #include <sys/mman.h>
 #define LINK_PHYS 0x06000000ul
 #define LINK_WIN 0x10000
@@ -21,10 +23,12 @@ static int link_open(void)
 static int link_up(void) { return link_map && (LINK_REG(8) & 1); }
 static void link_send(const char *s, int n)                    /* one line, with its end; without a partner it is lost */
 {
-    int i;
+    static pthread_mutex_t mx = PTHREAD_MUTEX_INITIALIZER; int i;
     if (!link_up() || n > LINK_WIN) return;
+    pthread_mutex_lock(&mx);
     for (i = 0; i < n; i++) link_map[LINK_WIN + i] = s[i];
     LINK_REG(0x10) = n;
+    pthread_mutex_unlock(&mx);
 }
 static void link_message(int fb, int inst, int fkt, int op, const unsigned char *d, int n)
 {

@@ -63,6 +63,7 @@ Keys, typed into the QEMU window (click it once if it has no focus):
 | Q / E, or , / . | turn the knob left / right |
 | 1 2 3 4 5 6 7 | MENU, BACK, OPTION, RADIO, CD, NAV, TEL |
 | Space, Ctrl | fire (Doom) |
+| + (also =) and - | volume; M mutes |
 | Esc | long press |
 | Backspace, Delete | BACK held long |
 | F12 | quit |
@@ -88,11 +89,15 @@ where the app platform has been installed, as on the car (see [car-setup.md](car
 
 The example car has a Combox. Its own software runs in the background beside the CIC, with a simulated phone; `cic image build` and `cic run` do
 everything. To use it: Telephone, switch Bluetooth on, "Add new phone", and enter 1234 with the controller; the
-simulated phone pairs by itself. To have it called, from a second terminal (`phone hangup` ends the call, `phone` alone lists what the phone has seen):
+simulated phone pairs by itself. To have it called, from a second terminal (`cic ctl phone hangup` ends the call, `cic ctl phone` alone shows what the phone has seen last):
 
 ```sh
-printf 'phone ring +493023125009\n' | nc -U -w 2 var/ctl/car-*.sock
+cic ctl phone ring +493023125009
 ```
+
+Its music: in the options of the Bluetooth page (controller to the right), "Configure Bluetooth", tick "Bluetooth audio" once, before the phone is paired. Then choose the
+phone under CD/Multimedia, External devices: it plays a short melody on your computer's speakers. `+`, `-` and `M` in the window are the volume knob. `cic ctl phone play FILE`
+plays a music file of yours (needs `ffmpeg`), `cic ctl phone pause` and `cic ctl phone play` stop and go on.
 
 `cic test combox` does all of this by itself. A profile imported before 2026-12-29 has to be imported again: its coding does not name the telephone yet.
 

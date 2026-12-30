@@ -62,6 +62,10 @@ add etc/passwd "$BB/passwd"; add etc/shadow "$BB/shadow"; add etc/group "$BB/gro
 add usr/sbin/unit-trip "$G/build/unit-trip"; add etc/hddmgr.conf "$DR/etc/hddmgr.conf"
 add usr/bin/mirror-rx "$GUEST_MIRROR_RX/build/mirror-rx"; add usr/bin/p_mirror "$CAR_MIRROR/build/p_mirror"; add usr/bin/p_ch4 "$GUEST_TOOLS/p_ch4/build/p_ch4"
 add usr/bin/gfxhog "$GUEST_TOOLS/gfxhog/build/gfxhog"           # cic test gfxmem: takes the graphics memory
+add usr/bin/tone "$GUEST_TOOLS/tone/build/tone"                 # cic test sound
+# the car's sound system, on QEMU's model of the FPGA's sound channels (0043)
+for f in io-audio deva-ctrl-hb_fpga.so; do [ -f "$AA_CARFS/$f" ] || { echo "missing $AA_CARFS/$f (a profile imported before 2026-12-29: import it again)"; exit 2; }; done
+add sbin/io-audio "$AA_CARFS/io-audio"; add lib/dll/deva-ctrl-hb_fpga.so "$AA_CARFS/deva-ctrl-hb_fpga.so"
 # the car's own dev-videoctrl (/dev/videoctrl) with its configuration; what CicHighEceUsaRoot registers for video comes from fake-root
 add usr/bin/dev-videoctrl "$CARFS/ifs/dev-videoctrl"; add etc/videoctrl-L6.cfg "$CARFS/ifs/videoctrl-L6.cfg"
 add usr/bin/fake-root "$GUEST_FAKES/root/build/fake-root"; add usr/bin/vctl "$GUEST_FAKES/root/build/vctl"

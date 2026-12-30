@@ -1,0 +1,491 @@
+From: emu sound
+Subject: r2d/sh7785: the car's sound hardware: the DMA controller and the Harman FPGA's playback channels
+
+diff -Nru a/hw/sh4/cic-sound.c b/hw/sh4/cic-sound.c
+--- a/hw/sh4/cic-sound.c	1969-12-31 18:00:00
++++ b/hw/sh4/cic-sound.c	2026-12-29 12:50:07
+@@ -0,0 +1,407 @@
++/*
++ * The car's sound hardware, as its own io-audio (deva-ctrl-hb_fpga.so) uses it (CIC emulator only):
++ *
++ * 1. The DMA controller of the SH7785 (DMAC0 at 0xfc808000: channels 0-5, DMAC1 at 0xfcc08000: 6-11).  Only what auto-request transfers
++ *    need: SAR, DAR, TCR, CHCR with DE, TE, IE, the transfer size and the two address modes.  A transfer is done at once.
++ *
++ * 2. The playback channels of the Harman FPGA (on the car behind PCI 10ee:7534, BAR 0; here at 0x06800000).  The registers are those the
++ *    driver reads and writes, their meaning is read from its code.  Of each channel, at its offset:
++ *      0x0000 the FIFO (a write anywhere below 0x8000 appends)       0x8000 control: 4 empties the FIFO
++ *      0x8004 status: 0x80 no room for another block, 0x20 empty     0x8008 feature: 0x80 stereo, 0x04 11025 Hz, 0x02 22050 Hz, else 44100 Hz
++ *      0x800c size of the buffer / 64                                0x8010 interrupts on: 0x01 room for a block, 0x20 empty
++ *      0x8018 interrupts seen, cleared by writing 1                  0x801c interrupts allowed
++ *      0x8024 size of a block / 4 (16 bits)
++ *    The rates and the channels of the outputs other than FABNavi and FABSDS are ASSUMED (a car's register was never read).
++ *    The Combox has the same FPGA (10ee:b019) with outputs of its own.
++ *
++ * 3. An addition of the emulator, not in the car: 0x3ff000 + 4 * output is its volume, 0 to 0x10000, for the emulated amplifier.
++ *
++ * The FIFOs run on the machine's clock, not on the host's sound card, so the guest behaves the same without one.
++ */
++#include "qemu/osdep.h"
++#include "hw/sh4/cic-sound.h"
++#include "hw/sh4/sh.h"
++#include "migration/vmstate.h"
++#include "qapi/error.h"
++#include "qemu/audio.h"
++#include "qemu/timer.h"
++#include "system/address-spaces.h"
++
++/* ---- the DMA controller ---- */
++#define CHCR_DE     0x00000001
++#define CHCR_TE     0x00000002
++#define CHCR_IE     0x00000004
++
++typedef struct {
++    uint32_t reg[12][4];                /* SAR, DAR, TCR, CHCR */
++    uint32_t dmaor[2];
++    qemu_irq *irq;
++    MemoryRegion mr[2], a7[2];
++    struct { void *s; int n; } half[2];
++} DmacState;
++
++static int dmac_channel(hwaddr off)     /* 0-5 of one controller; -1: another register */
++{
++    if (off >= 0x20 && off < 0x60) {
++        return (off - 0x20) >> 4;
++    }
++    return off >= 0x70 && off < 0x90 ? 4 + ((off - 0x70) >> 4) : -1;
++}
++
++static void dmac_run(DmacState *s, int ch)
++{
++    static const int unit[8] = { 1, 2, 4, 16, 32, 0, 0, 0 };
++    uint32_t *r = s->reg[ch], c = r[3], n = unit[((c >> 3) & 3) | ((c >> 18) & 4)];
++    uint32_t left = r[2] ? r[2] : 0x1000000;
++    int dm = (c >> 14) & 3, sm = (c >> 12) & 3;
++    uint8_t buf[32];
++
++    if (!(c & CHCR_DE) || (c & CHCR_TE) || !(s->dmaor[ch / 6] & 1) || ((c >> 8) & 15) != 4 || !n) {
++        return;                         /* off, done, or not the auto-request kind */
++    }
++    for (; left; left--) {
++        address_space_read(&address_space_memory, r[0] & 0x1fffffff, MEMTXATTRS_UNSPECIFIED, buf, n);
++        address_space_write(&address_space_memory, r[1] & 0x1fffffff, MEMTXATTRS_UNSPECIFIED, buf, n);
++        r[0] += sm == 1 ? n : sm == 2 ? -n : 0;
++        r[1] += dm == 1 ? n : dm == 2 ? -n : 0;
++    }
++    r[2] = 0;
++    r[3] |= CHCR_TE;
++}
++
++static void dmac_irq(DmacState *s, int ch)
++{
++    uint32_t c = s->reg[ch][3];
++
++    qemu_set_irq(s->irq[ch], (c & CHCR_TE) && (c & CHCR_IE));
++}
++
++static uint64_t dmac_read(void *opaque, hwaddr off, unsigned size)
++{
++    DmacState *s = ((typeof(s->half[0]) *)opaque)->s;
++    int half = ((typeof(s->half[0]) *)opaque)->n, ch = dmac_channel(off);
++
++    return ch >= 0 ? s->reg[half * 6 + ch][(off >> 2) & 3] : off == 0x60 ? s->dmaor[half] : 0;
++}
++
++static void dmac_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
++{
++    DmacState *s = ((typeof(s->half[0]) *)opaque)->s;
++    int half = ((typeof(s->half[0]) *)opaque)->n, ch = dmac_channel(off), i;
++
++    if (ch >= 0) {
++        uint32_t *r = &s->reg[half * 6 + ch][(off >> 2) & 3];
++        if ((off & 12) == 12) {         /* TE can only be cleared */
++            val = (val & ~(uint64_t)CHCR_TE) | (val & *r & CHCR_TE);
++        }
++        *r = val;
++        if ((off & 12) == 12) {
++            dmac_run(s, half * 6 + ch);
++            dmac_irq(s, half * 6 + ch);
++        }
++    } else if (off == 0x60) {
++        s->dmaor[half] = val & 0xffff;
++        for (i = half * 6; i < half * 6 + 6; i++) {
++            dmac_run(s, i);
++            dmac_irq(s, i);
++        }
++    }
++}
++
++static const MemoryRegionOps dmac_ops = {
++    .read = dmac_read,
++    .write = dmac_write,
++    .valid.min_access_size = 2,
++    .valid.max_access_size = 4,
++    .endianness = DEVICE_NATIVE_ENDIAN,
++};
++
++static const VMStateDescription vmstate_dmac = {
++    .name = "sh7785-dmac",
++    .version_id = 1,
++    .minimum_version_id = 1,
++    .fields = (const VMStateField[]) {
++        VMSTATE_UINT32_2DARRAY(reg, DmacState, 12, 4),
++        VMSTATE_UINT32_ARRAY(dmaor, DmacState, 2),
++        VMSTATE_END_OF_LIST()
++    }
++};
++
++void sh7785_dmac_init(MemoryRegion *sysmem, qemu_irq *dmint)
++{
++    static const hwaddr base[2] = { 0xfc808000, 0xfcc08000 };
++    DmacState *s = g_new0(DmacState, 1);
++    int i;
++
++    s->irq = g_memdup2(dmint, 12 * sizeof(*dmint));
++    for (i = 0; i < 2; i++) {
++        s->half[i].s = s;
++        s->half[i].n = i;
++        memory_region_init_io(&s->mr[i], NULL, &dmac_ops, &s->half[i], "sh7785-dmac", 0x90);
++        memory_region_add_subregion(sysmem, base[i], &s->mr[i]);
++        memory_region_init_alias(&s->a7[i], NULL, "sh7785-dmac-a7", &s->mr[i], 0, 0x90);
++        memory_region_add_subregion(sysmem, A7ADDR(base[i]), &s->a7[i]);
++    }
++    vmstate_register_any(NULL, &vmstate_dmac, s);
++}
++
++/* ---- the FPGA's sound channels ---- */
++#define SND_BASE    0x06800000
++#define SND_SIZE    0x00400000
++#define SND_AMP     0x003ff000
++#define OUTS        8
++#define FIFO        8192                /* two of the largest blocks */
++#define TICK_NS     (5 * SCALE_MS)
++#define HOST_RING   65536               /* bytes on their way to the host, at most 250 ms are kept there */
++
++static const struct { const char *name; uint32_t offset; int rate, voices; } outs[OUTS] = {
++    { "FABNavi", 0x180000, 22050, 1 }, { "FABSDS", 0x160000, 22050, 1 }, { "FABSys1", 0x2a0000, 44100, 2 },
++    { "FABSys2", 0x2c0000, 44100, 2 }, { "FABDMB", 0x280000, 44100, 2 },
++    /* the Combox's; its SDS is where the CIC has FABSDS */
++    { "AuxOut", 0x200000, 44100, 2 }, { "MicOut", 0x140000, 22050, 1 }, { "Aux2Out", 0x220000, 44100, 2 },
++};
++
++typedef struct {
++    uint8_t fifo[FIFO];
++    uint32_t rd, cnt, block;            /* block: bytes */
++    uint32_t enable, seen, allow, volume;
++    int64_t t0;                         /* the clock up to which the FIFO was played */
++    /* the host's side, not part of the machine's state */
++    uint8_t ring[HOST_RING];
++    uint32_t hrd, hcnt;
++    SWVoiceOut *voice;
++    struct SndState *s;
++} SndOut;
++
++typedef struct SndState {
++    SndOut out[OUTS];
++    MemoryRegion mr;
++    AudioBackend *be;
++    QEMUTimer *timer;
++    qemu_irq irq;
++} SndState;
++
++static int out_frame(SndOut *o)
++{
++    return 2 * outs[o - o->s->out].voices;
++}
++
++static uint32_t out_status(SndOut *o)
++{
++    return (o->cnt + o->block > FIFO ? 0x80 : 0) | (o->cnt ? 0 : 0x20);
++}
++
++static void snd_irq(SndState *s)
++{
++    int i, on = 0;
++
++    for (i = 0; i < OUTS; i++) {
++        SndOut *o = &s->out[i];
++        uint32_t st = out_status(o);
++        if (o->enable) {
++            o->seen |= (st & 0x80 ? 0 : 1) | (st & 0x20);
++        }
++        on |= o->seen & o->enable & o->allow;
++    }
++    qemu_set_irq(s->irq, on != 0);
++}
++
++static void out_host(void *opaque, int avail)
++{
++    SndOut *o = opaque;
++
++    while (avail > 0 && o->hcnt) {
++        uint32_t n = MIN(MIN(o->hcnt, (uint32_t)avail), HOST_RING - o->hrd);
++        size_t w = audio_be_write(o->s->be, o->voice, o->ring + o->hrd, n);
++        if (!w) {
++            break;
++        }
++        o->hrd = (o->hrd + w) % HOST_RING;
++        o->hcnt -= w;
++        avail -= w;
++    }
++    if (!o->hcnt) {                     /* QEMU mixes only as much as every active voice has given */
++        audio_be_set_active_out(o->s->be, o->voice, false);
++    }
++}
++
++static void out_play(SndOut *o, uint32_t n)     /* n bytes leave the FIFO: to the host at the amplifier's volume */
++{
++    uint32_t most = outs[o - o->s->out].rate / 4 * out_frame(o), i;
++
++    for (i = 0; i < n; i += 2) {
++        int16_t v = lduw_le_p(o->fifo + o->rd);
++        o->rd = (o->rd + 2) % FIFO;
++        if (o->voice && o->volume && o->hcnt + 2 <= most) {
++            stw_le_p(o->ring + (o->hrd + o->hcnt) % HOST_RING, v * (int)o->volume / 0x10000);
++            o->hcnt += 2;
++        }
++    }
++    o->cnt -= n;
++    if (o->voice && o->hcnt >= most / 5) {      /* 50 ms in hand before it starts */
++        audio_be_set_active_out(o->s->be, o->voice, true);
++    }
++}
++
++static void snd_run(SndState *s)
++{
++    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++    int i, busy = 0;
++
++    for (i = 0; i < OUTS; i++) {
++        SndOut *o = &s->out[i];
++        int64_t frames = muldiv64(now - o->t0, outs[i].rate, NANOSECONDS_PER_SECOND);
++        uint32_t n = MIN(frames * out_frame(o), (int64_t)o->cnt) / out_frame(o) * out_frame(o);
++        if (n) {
++            out_play(o, n);
++        }
++        o->t0 = o->cnt ? o->t0 + muldiv64(frames, NANOSECONDS_PER_SECOND, outs[i].rate) : now;
++        busy |= o->cnt || o->enable;
++    }
++    snd_irq(s);
++    if (busy) {
++        timer_mod(s->timer, now + TICK_NS);
++    }
++}
++
++static void snd_tick(void *opaque)
++{
++    snd_run(opaque);
++}
++
++static uint64_t snd_read(void *opaque, hwaddr off, unsigned size)
++{
++    SndState *s = opaque;
++    int i;
++
++    if (off >= SND_AMP) {
++        i = (off - SND_AMP) >> 2;
++        return i < OUTS ? s->out[i].volume : 0;
++    }
++    for (i = 0; i < OUTS; i++) {
++        SndOut *o = &s->out[i];
++        if (off - outs[i].offset >= 0x10000) {
++            continue;
++        }
++        switch (off - outs[i].offset) {
++        case 0x8004: snd_run(s); return out_status(o);
++        case 0x8008: return (outs[i].voices == 2 ? 0x80 : 0) | (outs[i].rate == 11025 ? 4 : outs[i].rate == 22050 ? 2 : 0);
++        case 0x800c: return FIFO / 2 / 64;
++        case 0x8010: return o->enable;
++        case 0x8018: return o->seen & o->allow;
++        case 0x801c: return o->allow;
++        case 0x8024: return o->block / 4;
++        }
++    }
++    return 0;
++}
++
++static void snd_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
++{
++    SndState *s = opaque;
++    int i;
++
++    if (off >= SND_AMP) {
++        i = (off - SND_AMP) >> 2;
++        if (i < OUTS) {
++            snd_run(s);
++            s->out[i].volume = MIN(val, 0x10000);
++        }
++        return;
++    }
++    for (i = 0; i < OUTS; i++) {
++        SndOut *o = &s->out[i];
++        hwaddr r = off - outs[i].offset;
++        if (r >= 0x10000) {
++            continue;
++        }
++        if (r < 0x8000) {               /* a block arrives in one go, from the DMA controller */
++            if (!o->cnt) {
++                o->t0 = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++            }
++            for (; size && o->cnt < FIFO; size--, val >>= 8) {
++                o->fifo[(o->rd + o->cnt++) % FIFO] = val;
++            }
++        } else if (r == 0x8000) {
++            if (val & 4) {
++                o->rd = o->cnt = 0;
++            }
++        } else if (r == 0x8010) {
++            o->enable = val & 0xff;
++        } else if (r == 0x8018) {
++            o->seen &= ~val;
++        } else if (r == 0x801c) {
++            o->allow = val & 0xff;
++        } else if (r == 0x8024) {
++            o->block = MIN((val & 0xffff) * 4, FIFO / 2);
++        }
++        if (r >= 0x8000) {
++            snd_irq(s);
++        }
++        if (!timer_pending(s->timer)) {
++            timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + TICK_NS);
++        }
++        return;
++    }
++}
++
++static const MemoryRegionOps snd_ops = {
++    .read = snd_read,
++    .write = snd_write,
++    .valid.min_access_size = 1,
++    .valid.max_access_size = 8,
++    .impl.min_access_size = 1,
++    .impl.max_access_size = 8,
++    .endianness = DEVICE_LITTLE_ENDIAN,
++};
++
++static const VMStateDescription vmstate_out = {
++    .name = "cic-sound-out",
++    .version_id = 1,
++    .minimum_version_id = 1,
++    .fields = (const VMStateField[]) {
++        VMSTATE_BUFFER(fifo, SndOut),
++        VMSTATE_UINT32(rd, SndOut),
++        VMSTATE_UINT32(cnt, SndOut),
++        VMSTATE_UINT32(block, SndOut),
++        VMSTATE_UINT32(enable, SndOut),
++        VMSTATE_UINT32(seen, SndOut),
++        VMSTATE_UINT32(allow, SndOut),
++        VMSTATE_UINT32(volume, SndOut),
++        VMSTATE_INT64(t0, SndOut),
++        VMSTATE_END_OF_LIST()
++    }
++};
++
++static const VMStateDescription vmstate_snd = {
++    .name = "cic-sound",
++    .version_id = 1,
++    .minimum_version_id = 1,
++    .fields = (const VMStateField[]) {
++        VMSTATE_STRUCT_ARRAY(out, SndState, OUTS, 1, vmstate_out, SndOut),
++        VMSTATE_TIMER_PTR(timer, SndState),
++        VMSTATE_END_OF_LIST()
++    }
++};
++
++void cic_sound_init(MemoryRegion *sysmem, qemu_irq irq)
++{
++    SndState *s = g_new0(SndState, 1);
++    int i;
++
++    s->irq = irq;
++    s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, snd_tick, s);
++    s->be = audio_get_default_audio_be(NULL);           /* the system's default output, or what -audio says */
++    for (i = 0; i < OUTS; i++) {
++        SndOut *o = &s->out[i];
++        struct audsettings as = { outs[i].rate, outs[i].voices, AUDIO_FORMAT_S16, false };
++        o->s = s;
++        o->block = FIFO / 2;
++        if (s->be) {
++            o->voice = audio_be_open_out(s->be, NULL, outs[i].name, o, out_host, &as);
++        }
++    }
++    memory_region_init_io(&s->mr, NULL, &snd_ops, s, "cic-sound", SND_SIZE);
++    memory_region_add_subregion(sysmem, SND_BASE, &s->mr);
++    vmstate_register_any(NULL, &vmstate_snd, s);
++}
+diff -Nru a/hw/sh4/meson.build b/hw/sh4/meson.build
+--- a/hw/sh4/meson.build	2026-12-29 12:35:57
++++ b/hw/sh4/meson.build	2026-12-29 12:35:57
+@@ -4,6 +4,6 @@
+   'sh7785.c',
+   'sh7750_regnames.c',
+ ))
+-sh4_ss.add(when: 'CONFIG_R2D', if_true: files('r2d.c', 'cic-keys.c', 'cic-hostpipe.c'))
++sh4_ss.add(when: 'CONFIG_R2D', if_true: files('r2d.c', 'cic-keys.c', 'cic-hostpipe.c', 'cic-sound.c'))
+ 
+ hw_arch += {'sh4': sh4_ss}
+diff -Nru a/hw/sh4/r2d.c b/hw/sh4/r2d.c
+--- a/hw/sh4/r2d.c	2026-12-29 12:35:56
++++ b/hw/sh4/r2d.c	2026-12-29 12:35:57
+@@ -29,6 +29,7 @@
+ #include "qemu/error-report.h"
+ #include "target/sh4/cpu.h"
+ #include "hw/core/sysbus.h"
++#include "hw/sh4/cic-sound.h"
+ #include "hw/sh4/sh.h"
+ #include "system/reset.h"
+ #include "system/runstate.h"
+@@ -461,6 +462,10 @@
+     sysbus_mmio_map(busdev, 0, 0x04a00000);
+     sysbus_connect_irq(busdev, 0, &fpga->irq[KEY]);
+     fpga->irlmsk |= irqtab[KEY].msk;
++
++    /* CIC emu (patch 0043): the Harman FPGA's sound channels, interrupt 7 as on the car */
++    cic_sound_init(address_space_mem, &fpga->irq[RTC_T]);
++    fpga->irlmsk |= irqtab[RTC_T].msk;
+ 
+     /* Todo: register on board registers */
+     memset(&boot_params, 0, sizeof(boot_params));
+diff -Nru a/hw/sh4/sh7785.c b/hw/sh4/sh7785.c
+--- a/hw/sh4/sh7785.c	2026-12-29 12:35:57
++++ b/hw/sh4/sh7785.c	2026-12-29 12:35:57
+@@ -16,6 +16,7 @@
+ #include "hw/core/irq.h"
+ #include "hw/core/qdev-properties.h"
+ #include "hw/core/qdev-properties-system.h"
++#include "hw/sh4/cic-sound.h"
+ #include "hw/sh4/sh.h"
+ #include "hw/timer/tmu012.h"
+ #include "system/system.h"
+@@ -492,6 +493,15 @@
+     tmu012_init(sysmem, A7ADDR(0xffdc0000),
+                 TMU012_FEAT_3CHAN | TMU012_FEAT_NOCAPT, SH7785_PCLK_HZ,
+                 intc->irqs[TMU3], intc->irqs[TMU4], intc->irqs[TMU5], NULL);
++
++    /* CIC emu (patch 0043): the DMA controller */
++    {
++        qemu_irq dmint[12];
++        for (int i = 0; i < 12; i++) {
++            dmint[i] = intc->irqs[i < 6 ? DMAC0_DMINT0 + i : DMAC1_DMINT6 + i - 6];
++        }
++        sh7785_dmac_init(sysmem, dmint);
++    }
+ 
+     /* SCIF0 and SCIF1 (-serial 0 / -serial 1) */
+     sh7785_scif_init(sysmem, intc, "scif0", 0xffea0000, serial_hd(0),
+diff -Nru a/include/hw/sh4/cic-sound.h b/include/hw/sh4/cic-sound.h
+--- a/include/hw/sh4/cic-sound.h	1969-12-31 18:00:00
++++ b/include/hw/sh4/cic-sound.h	2026-12-29 12:35:57
+@@ -0,0 +1,13 @@
++/* The car's sound hardware on this board (CIC emulator): see cic-sound.c */
++#ifndef HW_SH4_CIC_SOUND_H
++#define HW_SH4_CIC_SOUND_H
++
++#include "hw/core/irq.h"
++#include "system/memory.h"
++
++/* the SH7785's DMA controller; dmint: the interrupts of its 12 channels */
++void sh7785_dmac_init(MemoryRegion *sysmem, qemu_irq *dmint);
++/* the sound channels of the Harman FPGA; irq: the FPGA's line for playback */
++void cic_sound_init(MemoryRegion *sysmem, qemu_irq irq);
++
++#endif

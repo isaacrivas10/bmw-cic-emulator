@@ -1,7 +1,7 @@
 """The control socket: how anything outside `cic run` drives a running unit (windowed or headless).
 
 Server (inside `cic run`): a unix socket, one command per line, reply lines ended by a line '.'.  Commands:
-  key NAME..            tap keys (enter, BACK, MENU, OPTION, RADIO, CD, NAV, TEL, up/right/down/left, quit = BACK held long)
+  key NAME..            tap keys (enter, BACK, MENU, OPTION, RADIO, CD, NAV, TEL, up/right/down/left, quit = BACK held long, vol+, vol-, mute)
   hold NAME SECS        hold a key               rot N             knob detents (+ clockwise, - counter-clockwise)
   button NAME [SECS]    a button that reaches the HMI over MOST: voice, phone (steering wheel), fav1..fav8 (favourites; 3 s stores)
   shot [NAME]           screenshot, replies the .png path (the .ppm lies beside it)
@@ -13,7 +13,8 @@ Server (inside `cic run`): a unix socket, one command per line, reply lines ende
   reset                 IOC reset (reboot; disks keep their state), returns when the HMI menu is back
   shadow live|dump|stats|status      shadow-mode feeder (runs started with --shadow)
   aa disconnect         drop the phone connection as a USB unplug would (runs started with --enable-apps)
-  phone [ring NUMBER | hangup]       the simulated phone behind the Combox: somebody calls it, the caller hangs up; replies what it has seen so far
+  phone [ring NUMBER | hangup | play [FILE] | pause]    the simulated phone behind the Combox: somebody calls it, the caller hangs up, its music (FILE: a music
+                        file, needs ffmpeg); replies what it has seen so far
   status                JSON: readiness, unit, ports, boot timings, snapshot, resets, AA and shadow facts
   quit                  end the emulator
 Client: `Client` below, and the `cic ctl` command."""

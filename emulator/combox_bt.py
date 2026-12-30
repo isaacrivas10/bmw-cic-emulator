@@ -4,11 +4,14 @@ Google's Bumble (Apache-2.0, https://github.com/google/bumble).  docs/research/C
 The Combox's own software is on one side of the chip.  The other side is the air: a Bumble LocalLink, with a phone on it."""
 import asyncio
 import logging
+import json
 import os
+import shutil
 import struct
+import subprocess
 from types import SimpleNamespace
 
-from bumble import core, hci, hfp, lmp, rfcomm
+from bumble import a2dp, avc, avdtp, avrcp, core, hci, hfp, lmp, rfcomm, sdp
 from bumble.controller import Controller
 from bumble.device import Device, DeviceConfiguration
 from bumble.hci import HCI_ErrorCode as Err
@@ -122,6 +125,13 @@ class Chip(Controller):
     # -- the air -----------------------------------------------------------------------------------------------------------------------------
     def peer(self, address):
         return self.link.find_classic_controller(address)
+
+    def on_link_acl_data(self, sender_address, transport, data):
+        """what came over the air, in pieces no longer than the longest packet of Bluetooth 2.0 (DH5); the Combox takes no longer ones"""
+        handle = self.handle_of(sender_address)
+        for i in range(0, len(data) if handle else 0, 339):
+            part = data[i:i + 339]
+            self.send_hci_packet(hci.HCI_AclDataPacket(handle, 1 if i else 2, 0, len(part), part))
 
     def handle_of(self, address):
         c = self.classic_connections.get(address)
@@ -240,9 +250,16 @@ class Chip(Controller):
         self.send_lmp_packet(address, lmp.LmpNotAccepted(lmp.Opcode.LMP_HOST_CONNECTION_REQ, reason))
         self.on_classic_connection_complete(address, reason)
 
-    def do_040a(self, op, p):                                    # refuse a connection
+    def do_040a(self, op, p):                                    # refuse a connection, or only the sound of a call: the Combox uses both commands for that
         self.status(op)
-        self.refuse(hci.Address(p[:6], hci.Address.PUBLIC_DEVICE_ADDRESS), p[6])
+        address = hci.Address(p[:6], hci.Address.PUBLIC_DEVICE_ADDRESS)
+        if address in self.sco_links and not self.sco_links[address].handle:
+            link = self.sco_links.pop(address)
+            self.send_lmp_packet(address, lmp.LmpNotAcceptedExt(lmp.Opcode.LMP_ESCO_LINK_REQ & 0xFF, p[6]))
+            self.on_classic_sco_connection_complete(address, p[6], link.link_type)
+        else:
+            self.refuse(address, p[6])
+    do_042a = do_040a
 
     def on_hci_remote_name_request_command(self, command):
         if self.peer(command.bd_addr):
@@ -345,9 +362,175 @@ class HandsFree(hfp.AgProtocol):
                 self.read_buffer = rest
 
 
+OWN_SONG = ('Emulator song', 'Emulator phone', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'combox_song.sbc'))
+
+
+def song(path: str = '') -> tuple[str, str, bytes]:
+    """a song for the phone, title, artist and sound: any music file, for which it needs ffmpeg; '' = its own one"""
+    if not path:
+        with open(OWN_SONG[2], 'rb') as f:
+            return OWN_SONG[0], OWN_SONG[1], f.read()
+    if not os.path.isfile(path):
+        raise ValueError('there is no file %s' % path)
+    if not (shutil.which('ffmpeg') and shutil.which('ffprobe')):
+        raise ValueError('a music file needs ffmpeg, which is not installed here')
+    sound = subprocess.run(['ffmpeg', '-v', 'error', '-i', path, '-map', '0:a:0', '-ar', '44100', '-ac', '2', '-c:a', 'sbc', '-b:a', '320k', '-f', 'sbc', '-'], capture_output=True)
+    if sound.returncode or not sound.stdout:
+        raise ValueError('ffmpeg cannot read %s: %s' % (path, sound.stderr.decode(errors='replace').strip()[-200:]))
+    about = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format_tags=title,artist', '-of', 'json', path], capture_output=True, text=True).stdout
+    tags = {k.lower(): v for k, v in json.loads(about or '{}').get('format', {}).get('tags', {}).items()}
+    return tags.get('title') or os.path.splitext(os.path.basename(path))[0], tags.get('artist', ''), sound.stdout
+
+
+class Remote(avrcp.Protocol):
+    """Bumble's target of a remote control, and what is playing: title, artist, how long (it has no answer to that)"""
+    def __init__(self, music):
+        super().__init__(music.delegate)
+        self.music = music
+
+    def _on_command_pdu(self, pdu_id, pdu):
+        log.info('MUSIC is asked %s %s', getattr(pdu_id, 'name', pdu_id), pdu.hex())
+        if pdu_id != avrcp.PduId.GET_ELEMENT_ATTRIBUTES:
+            return super()._on_command_pdu(pdu_id, pdu)
+        label, self.receive_command_state = self.receive_command_state.transaction_label, None
+        wanted = avrcp.Command.from_bytes(pdu_id, pdu).attribute_ids
+        self.send_avrcp_response(label, avc.ResponseFrame.ResponseCode.IMPLEMENTED_OR_STABLE, avrcp.GetElementAttributesResponse(
+            [avrcp.MediaAttribute(a, avrcp.CharacterSetId.UTF_8, v) for a, v in self.music.tags().items() if not wanted or a in wanted]))
+
+
+class Buttons(avrcp.Delegate):
+    """the car's buttons for the music"""
+    def __init__(self, music):
+        super().__init__([avrcp.EventId.PLAYBACK_STATUS_CHANGED, avrcp.EventId.TRACK_CHANGED])
+        self.music, self.current_track_uid = music, 1
+
+    async def on_key_event(self, key, pressed, data):
+        if pressed:
+            await self.music.button(key)
+
+
+class Music:
+    """the phone's music: songs as files of SBC frames (44100 Hz, stereo), sent to the car as a stream, one after the other, over and over"""
+    RATE, FRAME = 44100, 128                                     # samples in one SBC frame
+
+    def __init__(self, phone, songs: list):
+        self.phone, self.songs, self.at, self.source, self.pump, self.playing = phone, songs, 0, None, None, False   # songs: (title, artist, SBC data)
+        self.sent = 0                                            # packets, for the tests
+        self.delegate = Buttons(self)
+        self.remote = Remote(self)
+
+    @staticmethod
+    def size(data):
+        """bytes of a frame: 16 blocks, 8 subbands, two voices; [2]: the bitpool"""
+        return 12 + 2 * data[2]
+
+    def listen(self, device):
+        """what the car finds and connects to"""
+        self.remote.listen(device)
+        avdtp.Listener.for_device(device).on('connection', self.opened)
+        device.sdp_service_records[0x10002] = a2dp.make_audio_source_service_sdp_records(0x10002, (1, 2))
+        device.sdp_service_records[0x10003] = avrcp.TargetServiceSdpRecord(0x10003, (1, 2), (1, 3), avrcp.TargetFeatures.CATEGORY_1).to_service_attributes()
+        device.sdp_service_records[0x10004] = avrcp.ControllerServiceSdpRecord(0x10004, (1, 2), (1, 3), avrcp.ControllerFeatures.CATEGORY_1).to_service_attributes()
+
+    def opened(self, protocol):
+        S = a2dp.SbcMediaCodecInformation
+        self.source = protocol.add_source(avdtp.MediaCodecCapabilities(avdtp.AVDTP_AUDIO_MEDIA_TYPE, a2dp.CodecType.SBC, S(
+            S.SamplingFrequency.SF_44100, S.ChannelMode.STEREO, S.BlockLength.BL_16, S.Subbands.S_8, S.AllocationMethod.LOUDNESS, 2, 53)), self)
+
+    async def connect(self):
+        """once the calls are connected the phone offers its music by itself; the car waits 5 s for that before it closes its pairing page"""
+        if self.source:
+            return
+        try:
+            protocol = await avdtp.Protocol.connect(self.phone.connection)
+            self.opened(protocol)
+            await protocol.discover_remote_endpoints()
+            stream = await protocol.create_stream(self.source, protocol.find_remote_sink_by_codec(avdtp.AVDTP_AUDIO_MEDIA_TYPE, a2dp.CodecType.SBC))
+            await stream.open()
+            await self.remote.connect(self.phone.connection)
+            self.phone.note('music')
+        except Exception as e:                                   # the car has Bluetooth music switched off
+            self.source = None
+            log.info('MUSIC not connected: %r', e)
+
+    # -- the stream (Bumble's MediaPacketPump, with a clock in samples) -------------------------------------------------------------------------
+    async def start(self, channel):
+        await self.stop()
+        self.phone.note('song: ' + self.songs[self.at][0])
+        self.pump = asyncio.get_running_loop().create_task(self.stream(channel))
+
+    async def stop(self):
+        if self.pump:
+            self.pump.cancel()
+            self.pump = None
+
+    async def stream(self, channel):
+        begin, frames, number = asyncio.get_running_loop().time(), 0, 0
+        while True:
+            data = self.songs[self.at][2]
+            size = self.size(data)
+            many = min((channel.peer_mtu - 13) // size, 7)
+            for i in range(0, len(data) - size + 1, many * size):
+                part = data[i:i + many * size]
+                n = len(part) // size
+                await asyncio.sleep(begin + frames * self.FRAME / self.RATE - asyncio.get_running_loop().time())
+                channel.write(struct.pack('>BBHII', 0x80, 96, number & 0xFFFF, frames * self.FRAME & 0xFFFFFFFF, 1) + bytes((n,)) + part)
+                frames, number, self.sent = frames + n, number + 1, self.sent + 1
+            self.skip(1)
+
+    # -- what is playing -----------------------------------------------------------------------------------------------------------------------
+    def tags(self):
+        title, artist, data = self.songs[self.at]
+        size, a = self.size(data), avrcp.MediaAttributeId
+        return {a.TITLE: title, a.ARTIST_NAME: artist, a.ALBUM_NAME: 'Emulator phone', a.TRACK_NUMBER: str(self.at + 1), a.TOTAL_NUMBER_OF_TRACKS: str(len(self.songs)),
+                a.PLAYING_TIME: str(len(data) // size * self.FRAME * 1000 // self.RATE)}
+
+    def skip(self, by):
+        self.at = (self.at + by) % len(self.songs)
+        self.delegate.current_track_uid = self.at + 1
+        self.phone.note('song: ' + self.songs[self.at][0])
+        self.remote.notify_track_changed(self.at + 1)
+
+    async def button(self, key):
+        O = avc.PassThroughFrame.OperationId
+        log.info('MUSIC button %s', key.name)
+        if key in (O.PLAY, O.PAUSE, O.STOP):                     # the answer to the button first, then the music: the Combox stops what starts before
+            asyncio.get_running_loop().call_later(0.5 if key == O.PLAY else 0, lambda: asyncio.ensure_future(self.play(key == O.PLAY)))
+        elif key in (O.FORWARD, O.BACKWARD):
+            self.skip(1 if key == O.FORWARD else -1)
+            if self.pump:
+                await self.start(self.source.stream.rtp_channel)
+
+    async def choose(self, new):
+        """the owner picks this song on the phone: it is played now"""
+        self.songs, self.at = [new, *(x for x in self.songs if x[0] != new[0])], 0
+        self.skip(0)
+        if self.pump:
+            await self.start(self.source.stream.rtp_channel)
+        else:
+            await self.play()
+
+    async def play(self, on=True):
+        """plays or pauses, as the owner does on the phone or the car with its button"""
+        S, stream = avrcp.PlayStatus, self.source and self.source.stream
+        if not stream:
+            return self.phone.note('music: the car has not opened the stream')
+        if on and stream.state == avdtp.State.OPEN:
+            await stream.start()
+        elif not on and stream.state == avdtp.State.STREAMING:
+            await stream.stop()
+        self.delegate.playback_status = S.PLAYING if on else S.PAUSED
+        self.remote.notify_playback_status_changed(self.delegate.playback_status)
+
+
 class PhoneDevice(Device):
     """a Bumble device that knows its PIN: the car asks for it before there is a connection"""
     pin = '0000'
+
+    def services(self, pattern):
+        """the services in which every UUID of the pattern is found; Bumble takes any of them, and the car then reads the wrong one's version"""
+        return {handle: service for handle, service in self.sdp_service_records.items()
+                if all(any(sdp.ServiceAttribute.is_uuid_in_value(u.value, a.value) for a in service) for u in pattern.value)}
 
     def on_pin_code_request(self, address):
         pin = self.pin.encode()
@@ -357,12 +540,14 @@ class PhoneDevice(Device):
 
 class Phone:
     """a phone with hands-free calls.  `calls`: what happened, in words"""
-    def __init__(self, link, address='02:00:00:00:0F:01', name='Emulator phone'):
+    def __init__(self, link, songs=(), address='02:00:00:00:0F:01', name='Emulator phone'):
         self.name, self.keys, self.events, self.ag, self.connection, self.call, self.ringing = name, {}, [], None, None, None, None
         self.link = link
         chip = Chip('phone', link=link, public_address=address)
         self.device = PhoneDevice(host=Host(chip, AsyncPipeSink(chip)), config=DeviceConfiguration(
             name=name, address=hci.Address(address), class_of_device=0x5A020C, le_enabled=False, classic_enabled=True, classic_ssp_enabled=False, classic_sc_enabled=False))
+        self.music = Music(self, list(songs) or [song()])
+        self.device.sdp_server.match_services = self.device.services
         f, i = hfp.AgFeature, hfp.AgIndicatorState
         self.config = hfp.AgConfiguration(
             supported_ag_features=[f.REJECT_CALL, f.ENHANCED_CALL_STATUS, f.THREE_WAY_CALLING],
@@ -384,11 +569,16 @@ class Phone:
         await self.device.power_on()
         channel = rfcomm.Server(self.device).listen(self.hands_free)
         self.device.sdp_service_records = {0x10001: hfp.make_ag_sdp_records(0x10001, channel, self.config, hfp.ProfileVersion.V1_5)}
+        self.music.listen(self.device)
 
     def connected(self, connection):
         self.connection = connection
         self.note('connected')
-        connection.on('disconnection', lambda reason: self.note('disconnected'))
+        connection.on('disconnection', self.disconnected)
+
+    def disconnected(self, reason):
+        self.note('disconnected')
+        self.music.source = None
 
     async def search(self) -> dict:
         """the visible devices: address -> name"""
@@ -420,12 +610,17 @@ class Phone:
     # -- hands-free ---------------------------------------------------------------------------------------------------------------------------
     def hands_free(self, dlc):
         self.ag = ag = HandsFree(dlc, self.config)
-        ag.on('slc_complete', lambda: 'hands-free' in self.events or self.note('hands-free'))
+        ag.on('slc_complete', self.ready)
         ag.on('dial', self.dial)
         ag.on('answer', self.answer)
         ag.on('hang_up', self.hang_up)
         for indicator, value in ((hfp.AgIndicator.SERVICE, 1), (hfp.AgIndicator.SIGNAL, 4), (hfp.AgIndicator.BATTERY_CHARGE, 5)):
             next(s for s in ag.ag_indicators if s.indicator == indicator).current_status = value
+
+    def ready(self):
+        if 'hands-free' not in self.events:
+            self.note('hands-free')
+        asyncio.get_running_loop().create_task(self.music.connect())
 
     def show(self, status, direction=None, number=None):
         """the call as the car sees it; None: no call"""
@@ -472,6 +667,8 @@ class Phone:
     def hang_up(self):
         self.note('call ended')
         self.show(None)
+        for link in list(self.device.sco_links.values()):        # the channel for the voices; the car has room for one
+            asyncio.get_running_loop().create_task(link.disconnect())
 
     async def sound(self):
         """the channel for the voices"""
@@ -503,7 +700,7 @@ class Uart:
             pass                                                 # the emulator ended
 
 
-async def serve(path: str, address: str, copy, ready):
+async def serve(path: str, address: str, copy, ready, songs=()):
     """the chip on the serial line of the emulator, the socket `path`; what the Combox sends also goes to the file `copy`; ready(phone) when it runs"""
     while True:
         try:
@@ -514,7 +711,7 @@ async def serve(path: str, address: str, copy, ready):
     uart, link = Uart(reader, writer), LocalLink()
     chip = Chip('chip', link=link, public_address=address)
     chip.host = uart
-    phone = Phone(link)
+    phone = Phone(link, songs)
     await phone.start()
     ready(phone)
     await uart.run(chip, copy)

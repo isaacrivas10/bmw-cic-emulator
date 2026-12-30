@@ -1,5 +1,6 @@
 """The `cic` command line: argument parsing and help text only; the work is in the other modules."""
 import json
+import os
 import subprocess
 from enum import Enum
 from typing import Annotated, Optional
@@ -87,16 +88,16 @@ def ctl_main(ctx: typer.Context, unit: Annotated[str, typer.Option('--unit', hel
     ctx.obj = unit
 
 
-def _ctl(ctx: typer.Context, line: str, timeout: float | None = 900):
+def _ctl(ctx: typer.Context, line: str, timeout: float | None = 900, last: int = 0):
     from . import control
     r = control.Client.for_unit(ctx.obj).send(line, timeout)
-    console.say(r)
+    console.say('\n'.join(r.splitlines()[-last:]))
     if r.startswith('ERR'):
         raise typer.Exit(1)
 
 
 @ctl_app.command()
-def key(ctx: typer.Context, names: Annotated[list[str], typer.Argument(help='enter MENU BACK OPTION RADIO CD NAV TEL up right down left esc quit')],
+def key(ctx: typer.Context, names: Annotated[list[str], typer.Argument(help='enter MENU BACK OPTION RADIO CD NAV TEL up right down left esc quit vol+ vol- mute')],
         hold: Annotated[Optional[float], typer.Option('--hold', help='hold the key this many seconds')] = None):
     """Tap one or more keys (or hold one)."""
     _ctl(ctx, ('hold %s %s' % (names[0], hold)) if hold is not None else 'key ' + ' '.join(names))
@@ -126,6 +127,15 @@ def logs(ctx: typer.Context, which: Annotated[str, typer.Argument(help='console,
          n: Annotated[int, typer.Option('-n', help='last N lines')] = 40):
     """Show the console, fake-mtp, Android Auto app or platform supervisor log."""
     _ctl(ctx, 'logs %s %d' % (which, n))
+
+
+@ctl_app.command()
+def phone(ctx: typer.Context, action: Annotated[str, typer.Argument(help='ring NUMBER, hangup, play [FILE], pause; nothing: only show')] = '',
+          what: Annotated[str, typer.Argument(help='the number that calls, or a music file (needs ffmpeg)')] = ''):
+    """Use the simulated phone; prints what it has seen last."""
+    if action == 'play' and what:
+        what = os.path.abspath(os.path.expanduser(what))
+    _ctl(ctx, ' '.join(('phone', action, what)).strip(), last=10)
 
 
 @ctl_app.command('wait-line')
