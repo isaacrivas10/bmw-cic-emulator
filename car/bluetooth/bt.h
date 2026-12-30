@@ -10,16 +10,47 @@
 #define BT_CMD_MS      2000         /* a command without an answer after this: the controller is started again */
 #define BT_VISIBLE_S   180          /* how long the CIC can be found after "make visible" */
 #define BT_NAME_MAX    48
-#define BT_QUEUE       16
+#define BT_QUEUE       24
+#define BT_PHONES      8            /* phones remembered; a ninth is refused until the user removes one */
+#define BT_LINKS       4            /* connected at once */
+#define BT_CHANS       8            /* channels per connection */
+#define BT_MTU         1017         /* the largest packet we take on a channel */
+#define BT_ACL_MAX     1021
+#define BT_OUT         32           /* packets waiting for the controller */
+#define BT_ANSWER_MS   30000        /* the user has this long to confirm the code */
+#define BT_PAGE_FIRST  5000         /* a remembered phone is called this long after the start, then after growing pauses */
+#define BT_PAGE_MAX    120000
 
 enum { BT_OFF = 0, BT_STARTING, BT_READY, BT_FAILED };
+
+struct bt_phone { uint8_t used, keytype, addr[6], key[16]; char name[32]; uint32_t seen; };        /* seen: larger = connected later */
+
+enum { CH_FREE = 0, CH_ASKED, CH_CONFIG, CH_OPEN };
+struct bt_chan {
+    uint8_t  state, mine, theirs, conf_sent;                            /* mine/theirs: that side's settings are agreed */
+    uint16_t psm, cid, peer, mtu;                                       /* cid ours, peer theirs, mtu what they take */
+};
+#define RF_N 4                      /* serial connections per phone */
+enum { RF_FREE = 0, RF_ASKED, RF_OPEN };
+struct rf_dlc { uint8_t state, nr, credits; uint16_t mtu; unsigned may_send, given; };     /* may_send: frames the phone takes now; given: what it may send us */
+#define BT_CH_WIRELESS 8            /* our serial channel for the start of wireless Android Auto (also in sdp.c) */
+enum { LK_FREE = 0, LK_CALLING, LK_UP };
+struct bt_link {
+    uint8_t  state, addr[6], enc, paired;                               /* paired: its key is one the user confirmed */
+    uint16_t handle; unsigned on_air;                                   /* packets the controller has not finished */
+    uint8_t  sig_id;
+    uint8_t  rx[4 + BT_MTU]; unsigned have;                             /* a packet that arrives in pieces */
+    struct bt_chan ch[BT_CHANS];
+    uint16_t rf_cid, rf_mtu; struct rf_dlc rf[RF_N];                    /* the serial session: the phone's channel number, 0 = none */
+};
 
 struct bt;
 struct bt_ops {
     void (*cmd)(struct bt *b, const uint8_t *p, unsigned len);          /* one HCI command: opcode, length, parameters */
     void (*acl)(struct bt *b, const uint8_t *p, unsigned len);          /* one ACL packet */
     void (*log)(struct bt *b, const char *text);
-    void (*state)(struct bt *b);                                        /* state or visible changed */
+    void (*state)(struct bt *b);                                        /* state, visible, the code to confirm or a connection changed */
+    void (*save)(struct bt *b);                                         /* the remembered phones changed */
 };
 
 struct bt {
@@ -39,6 +70,16 @@ struct bt {
     struct { uint8_t p[3 + 255]; unsigned len; } q[BT_QUEUE]; unsigned qn;
     int      busy; uint16_t busy_op; uint32_t busy_t;
     uint32_t now;
+    /* phones, connections, pairing */
+    struct bt_phone phone[BT_PHONES]; uint32_t seen;
+    struct bt_link  link[BT_LINKS];
+    struct { uint8_t on, ask, yes, addr[6]; uint32_t code, t; } pair;    /* ask: the code waits for the user */
+    unsigned acl_len, acl_n, acl_free;                                  /* the controller's packet buffers */
+    struct { uint8_t link; uint16_t len; uint8_t p[4 + BT_ACL_MAX]; } out[BT_OUT]; unsigned out_n;
+    uint32_t page_at, page_wait; unsigned page_nr;
+    unsigned dropped;
+    struct { struct bt_link *link; char name[33], password[64], bssid[18], ip[16]; unsigned port; uint8_t rx[600], tx[300]; unsigned have, txlen, txat; } aa;
+    int      wireless;                                                  /* the start of wireless Android Auto is offered */
 };
 
 void bt_init(struct bt *b, const struct bt_ops *ops, const uint8_t *fw, unsigned fwlen, const uint8_t *cfg, unsigned cfglen, const char *name);
@@ -47,6 +88,44 @@ void bt_stop(struct bt *b);                                             /* it is
 void bt_event(struct bt *b, const uint8_t *e, unsigned len, uint32_t now);      /* one HCI event: code, length, parameters */
 void bt_tick(struct bt *b, uint32_t now);                               /* ten times a second */
 void bt_make_visible(struct bt *b, unsigned seconds);                   /* 0 = at once hidden again */
+
+void bt_acl(struct bt *b, const uint8_t *p, unsigned len, uint32_t now);        /* one ACL packet from the controller */
+void bt_answer(struct bt *b, int yes);                                  /* the user's answer to the code */
+void bt_wireless(struct bt *b, const char *name, const char *password, const char *bssid, const char *ip, unsigned port);        /* offer the start of wireless Android Auto; name NULL: no */
+void bt_forget(struct bt *b, unsigned nr);                              /* a remembered phone removed by the user */
+
+/* between the files */
+void bt_say(struct bt *b, const char *fmt, ...);
+void bt_cmd(struct bt *b, unsigned op, const void *par, unsigned len);
+#define OP(ogf, ocf) ((ogf) << 10 | (ocf))
+void conn_event(struct bt *b, unsigned code, const uint8_t *e, unsigned len);   /* conn.c: connections and pairing */
+void conn_reset(struct bt *b);
+void conn_tick(struct bt *b);
+struct bt_phone *phone_find(struct bt *b, const uint8_t *addr);
+void link_hangup(struct bt *b, struct bt_link *l, unsigned reason);
+void l2_receive(struct bt *b, struct bt_link *l, unsigned start, const uint8_t *p, unsigned len);        /* l2cap.c */
+int  l2_send(struct bt *b, struct bt_link *l, unsigned cid, const uint8_t *p, unsigned len);             /* 0, or -1: no room */
+void out_pump(struct bt *b);
+struct bt_chan *l2_open(struct bt *b, struct bt_link *l, unsigned psm);         /* NULL: no place; else chan_open or chan_closed follows */
+void l2_close(struct bt *b, struct bt_link *l, struct bt_chan *c);
+int  chan_wanted(struct bt *b, unsigned psm);                           /* chan.c: which service a channel belongs to */
+void chan_open(struct bt *b, struct bt_link *l, struct bt_chan *c);
+void chan_closed(struct bt *b, struct bt_link *l, const struct bt_chan *c);
+void chan_receive(struct bt *b, struct bt_link *l, struct bt_chan *c, const uint8_t *p, unsigned len);
+void rf_receive(struct bt *b, struct bt_link *l, struct bt_chan *c, const uint8_t *p, unsigned len);     /* rfcomm.c */
+void rf_reset(struct bt *b, struct bt_link *l);
+int  rf_send(struct bt *b, struct bt_link *l, unsigned channel, const uint8_t *p, unsigned len);         /* -1: not open, or the phone takes nothing now */
+unsigned rf_room(struct bt_link *l, unsigned channel);
+int  serial_wanted(struct bt *b, unsigned channel);                                                     /* chan.c */
+void serial_opened(struct bt *b, struct bt_link *l, unsigned channel);
+void serial_closed(struct bt *b, struct bt_link *l, unsigned channel);
+void serial_data(struct bt *b, struct bt_link *l, unsigned channel, const uint8_t *p, unsigned len);
+void serial_room(struct bt *b, struct bt_link *l, unsigned channel);
+void wireless_opened(struct bt *b, struct bt_link *l);                                                  /* wireless.c */
+void wireless_closed(struct bt *b, struct bt_link *l);
+void wireless_data(struct bt *b, struct bt_link *l, const uint8_t *p, unsigned len);
+void wireless_room(struct bt *b, struct bt_link *l);
+void sdp_receive(struct bt *b, struct bt_link *l, struct bt_chan *c, const uint8_t *p, unsigned len);    /* sdp.c */
 
 /* rtlfw.c: the part of Realtek's file that fits this chip's ROM version; 0, or -1: not a file we understand */
 int  rtlfw_find(const uint8_t *fw, unsigned len, unsigned rom, const uint8_t **patch, unsigned *patchlen, uint8_t version[4]);

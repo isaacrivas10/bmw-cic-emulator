@@ -39,12 +39,14 @@ static void c_cmd(struct bt *b, const uint8_t *p, unsigned len)
     case 0x0c1a: scanv = p[3]; reply(op, r, 1); break;
     case 0x1009: memcpy(r + 1, "\x01\x02\x03\x04\x05\x06", 6); reply(op, r, 7); break;
     case 0x0c01: OK(p[2] == 8); reply(op, r, 1); break;
+    case 0x080f: OK(p[2] == 2); reply(op, r, 1); break;
+    case 0x1005: r[1] = 0xfd; r[2] = 3; r[4] = 8; reply(op, r, 8); break;
     case 0x0c24: OK(p[2] == 3); reply(op, r, 1); break;
     case 0x0c56: OK(p[2] == 1 && p[3] == 1); reply(op, r, 1); break;
     default: printf("unknown command %04x\n", op); OK(0);
     }
 }
-static const struct bt_ops OPS = { c_cmd, c_acl, c_log, c_state };
+static const struct bt_ops OPS = { c_cmd, c_acl, c_log, c_state, NULL };
 static void pump(void) { while (pendlen) { uint8_t e[300]; unsigned n = pendlen; memcpy(e, pend, n); pendlen = 0; bt_event(&B, e, n, T); } }
 static void fresh(const char *name) { pendlen = gotlen = pieces = lastseen = scanv = names = loaded = mute = refuse = states = 0; logs[0] = 0; bt_init(&B, &OPS, fw, fwlen, cfg, cfglen, name); }
 
@@ -82,9 +84,9 @@ int main(int argc, char **argv)
     bt_make_visible(&B, 180); pump(); bt_make_visible(&B, 0); pump(); OK(!B.visible && scanv == 2);
 
     CASE("every command left without an answer, or refused: said so, given up in time, and the next start works");
-    { static const unsigned ops[] = { 0x0c03, 0x1001, 0xfc6d, 0xfc20, 0x0c01, 0x0c13, 0x0c24, 0x0c56, 0x0c52, 0x0c1a, 0x1009 };
-      for (i = 0; i < 22; i++) {
-        fresh("BMW CIC"); if (i < 11) mute = ops[i]; else refuse = ops[i - 11];
+    { static const unsigned ops[] = { 0x0c03, 0x1001, 0xfc6d, 0xfc20, 0x0c01, 0x0c13, 0x0c24, 0x0c56, 0x0c52, 0x0c1a, 0x080f, 0x1005, 0x1009 };
+      for (i = 0; i < 26; i++) {
+        fresh("BMW CIC"); if (i < 13) mute = ops[i]; else refuse = ops[i - 13];
         bt_start(&B, T); pump(); for (j = 0; j < 25; j++) { T += 100; bt_tick(&B, T); pump(); }
         OK(B.state == BT_FAILED && !B.qn && !B.busy && logs[0]);
         bt_make_visible(&B, 180); OK(!B.visible);
