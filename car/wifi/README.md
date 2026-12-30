@@ -13,7 +13,8 @@ reached sshd. Not yet run on the car, not yet part of the installer, starts by h
   the CIC opened. All else is dropped in `link.c`: telnet, FTP, the cable address, the car's other networks. BMW's firewall is not relied
   on: its rules name only `ppp0` and did not apply to a newly made interface (emulator).
 - **One device at a time**, WPA2, address `192.168.50.2`; it gets no router and no DNS, so a phone keeps its own internet.
-- **Quiet devices:** cicwifi asks the device every 20 s whether it is there and drops it after 90 s without a sign.
+- **No device is thrown out**, however quiet it is. cicwifi asks it every 4 s whether it is there: only one that has not been heard for 10 s
+  (out of range, switched off) can be replaced by another.
 - **Keys:** `seed` (32 random bytes from the Mac) is replaced at every start. Without it cicwifi does not start.
 - **pppd** loads BMW's `npm-pppmgr.so` into the running `io-net`. That needs the user's go-ahead on the car (CLAUDE.md, G2b condition 6).
 - **pty:** 256 bytes fit towards `pppd`, and BMW's module reads only whole frames, so larger packets go in as IP fragments.

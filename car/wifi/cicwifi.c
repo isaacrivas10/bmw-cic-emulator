@@ -133,8 +133,8 @@ static void end_old_pppd(void) {                               /* one a killed c
     fclose(f); unlink(PIDFILE);
 }
 static pid_t start_pppd(const char *tty) {
-    char *a[] = {pppd_path, (char *)tty, "115200", "nodetach", "noauth", "local", "nocrtscts", "nodefaultroute", "noproxyarp", "noccp", "novj", "lcp-echo-interval", "5",
-                 "lcp-echo-failure", "3", "192.168.50.1:192.168.50.2", getenv("CICWIFI_DEBUG") ? "debug" : 0, 0};
+    char *a[] = {pppd_path, (char *)tty, "115200", "nodetach", "noauth", "local", "nocrtscts", "nodefaultroute", "noproxyarp", "noccp", "novj", "lcp-echo-interval", "15",
+                 "lcp-echo-failure", "8", "192.168.50.1:192.168.50.2", getenv("CICWIFI_DEBUG") ? "debug" : 0, 0};
     struct inheritance in; int nul = open("/dev/null", O_RDWR), fds[3] = {nul, 1, 1}; pid_t p; FILE *f;
     if (nul < 0) return -1;
     memset(&in, 0, sizeof in); in.flags = SPAWN_SETSIGDEF | SPAWN_SETGROUP; in.pgroup = SPAWN_NEWPGROUP; sigemptyset(&in.sigdefault); sigaddset(&in.sigdefault, SIGTERM); sigaddset(&in.sigdefault, SIGHUP);
@@ -163,7 +163,7 @@ static void *ppp_main(void *arg) {
         pthread_mutex_lock(&link_lock);
         if (n > 0) link_from_ppp(&L, b, n, t);
         if (t >= tick + 2) { tick = t; link_ppp_tick(&L); }
-        if (t >= alive + 20) { alive = t; link_keepalive(&L); }
+        if (t >= alive + 4) { alive = t; link_keepalive(&L); }
         int u = L.ipcp_up == 3; struct link_stats st = L.st;
         pthread_mutex_unlock(&link_lock);
         if (u != up) { up = u; LOGI(TAG, "network interface %s", u ? "up: the CIC is 192.168.50.1" : "down"); if (u) wait_s = 1; }
