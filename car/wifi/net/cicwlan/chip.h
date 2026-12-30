@@ -30,12 +30,13 @@ struct chip {
     unsigned channel;
     uint8_t  ep_mgmt, ep_data, ep_high;
     int      running;
+    struct { unsigned n, lost, repeats, repeats_max, rate[9]; } rpt;       /* the firmware's reports on frames we sent, one of 8 */
 };
 
 /* several data frames in one USB transfer: the chip takes 3 at most (rtw88: usb_tx_agg_desc_num) */
 #define CHIP_BUNDLE_MAX  3
 #define CHIP_BUNDLE_SIZE 5120
-struct chip_bundle { uint8_t *buf; unsigned len, n; };                                  /* buf: CHIP_BUNDLE_SIZE bytes; empty: len = n = 0 */
+struct chip_bundle { uint8_t *buf; unsigned len, n, total; };                           /* buf: CHIP_BUNDLE_SIZE bytes; empty: len = n = 0 */
 
 /* chip.c: sequences on the hardware */
 int  chip_start(struct chip *c, const struct chip_io *io, const uint8_t *fw, unsigned fwlen, const uint8_t mac[6], unsigned channel);
@@ -51,7 +52,8 @@ int  chip_fw_check(const uint8_t *fw, unsigned len);                            
 void chip_txdesc(uint8_t d[CHIP_TXDESC], const uint8_t *frame, unsigned len, unsigned qsel, unsigned rate, int beacon);
 int  chip_bundle_add(struct chip_bundle *b, const uint8_t *frame, unsigned len);       /* 0, or -1: no room, send this one first */
 unsigned chip_bundle_end(struct chip_bundle *b);                                       /* ready to send: its length in bytes */
-int  chip_rx_next(const uint8_t *buf, unsigned len, unsigned *off, const uint8_t **frame, unsigned *flen);   /* 1 frame, 0 other, -1 end */
+int  chip_rx_next(const uint8_t *buf, unsigned len, unsigned *off, const uint8_t **frame, unsigned *flen);   /* 1 frame, 2 firmware message, 0 other, -1 end */
+void chip_message(struct chip *c, const uint8_t *m, unsigned len);
 int  chip_efuse_step(const uint8_t *phy, unsigned have, unsigned *pos, uint8_t *log);  /* 1 go on, 0 end of map, -1 need more bytes, -2 broken */
 int  chip_txpower(const uint8_t base5g[14], int ofdm_diff, unsigned channel, uint8_t idx[8]);   /* 0, or -1: no trustworthy value */
 int  chip_table(struct chip *c, const uint32_t *t, unsigned npairs, void (*put)(struct chip *, uint32_t addr, uint32_t data));

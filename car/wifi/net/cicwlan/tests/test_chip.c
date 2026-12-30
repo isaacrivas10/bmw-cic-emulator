@@ -169,7 +169,7 @@ int main(int argc, char **argv)
     OK(chip_rx_next(buf, n + 24 + 2 + 30, &off, &fr, &flen) == -1);
     for (i = 0; i < n + 56; i++) { off = 0; r = chip_rx_next(buf, i, &off, &fr, &flen); OK(r == -1 || (r == 1 && i >= 24 + 32 + 60)); }
     buf[1] = 0x40; off = 0; OK(chip_rx_next(buf, 400, &off, &fr, &flen) == 0 && off == n);       /* damaged on the air */
-    buf[1] = 0; buf[11] = 0x10; off = 0; OK(chip_rx_next(buf, 400, &off, &fr, &flen) == 0);      /* a firmware message */
+    buf[1] = 0; buf[11] = 0x10; off = 0; OK(chip_rx_next(buf, 400, &off, &fr, &flen) == 2 && flen == 60);      /* a firmware message */
     buf[11] = 0; buf[0] = 0; off = 0; OK(chip_rx_next(buf, 400, &off, &fr, &flen) == -1);        /* length 0: no endless loop */
     buf[0] = 0xff; buf[1] = 0x3f; off = 0; OK(chip_rx_next(buf, 400, &off, &fr, &flen) == -1);   /* longer than the transfer */
     buf[0] = 10; buf[1] = 0; off = 0; OK(chip_rx_next(buf, 400, &off, &fr, &flen) == 0);                     /* too short for a frame */
@@ -178,6 +178,7 @@ int main(int argc, char **argv)
         z = z * 1664525u + 1013904223u; len = (z >> 8) % 3000;
         for (j = 0; j < len; j += 4) { z = z * 1664525u + 1013904223u; memcpy(buf + j, &z, 4); if ((j & 63) == 0) { buf[j + 1] &= 0x07; buf[j + 2] &= 0x07; } }
         for (off = 0, k = 0; (r = chip_rx_next(buf, len, &off, &fr, &flen)) >= 0; k++) {
+            if (r == 2) OK(fr >= buf && fr + flen <= buf + len);
             if (r == 1) { OK(fr >= buf && fr + flen + 4 <= buf + len); if (flen) { volatile uint8_t t = fr[0] ^ fr[flen - 1]; (void)t; } }
             if (k > 400) break;
         }

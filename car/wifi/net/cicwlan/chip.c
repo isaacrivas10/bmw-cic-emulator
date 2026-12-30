@@ -32,7 +32,7 @@ const char *chip_error(void) { return errtext; }
 
 static void say(struct chip *c, const char *fmt, ...)
 {
-    char b[200];
+    char b[300];
     va_list ap;
     va_start(ap, fmt); vsnprintf(b, sizeof b, fmt, ap); va_end(ap);
     if (c->io.log) c->io.log(c->io.ctx, b);
@@ -138,8 +138,9 @@ void chip_txdesc(uint8_t d[CHIP_TXDESC], const uint8_t *frame, unsigned len, uns
     memset(w, 0, sizeof w);
     w[0] = (len & 0xffff) | (qsel == QSEL_H2C ? 0 : CHIP_TXDESC << 16);
     w[1] = (qsel & 0x1f) << 8;
-    if (kind) {                                         /* a real 802.11 frame (1), the beacon (2); 0 = firmware, commands */
+    if (kind) {                                         /* a real 802.11 frame (1; 3 with a report), the beacon (2); 0 = firmware, commands */
         if (frame[4] & 1) w[0] |= 1u << 24;             /* to a group */
+        if (kind == 3) w[2] |= 1u << 19;                /* the firmware tells how it went: chip_message() */
         w[0] |= 1u << 26;                               /* the last piece */
         w[1] |= 7u << 16;                               /* rate table "G": legacy rates */
         w[3] |= 1u << 8;                                /* the rate is the one given here */
@@ -158,6 +159,23 @@ void chip_txdesc(uint8_t d[CHIP_TXDESC], const uint8_t *frame, unsigned len, uns
     d[28] = x; d[29] = x >> 8;
 }
 
+/* A message from the firmware: ff, count, kind.  Kind 0f is the report on a frame we sent (rtw88: C2H_CCX_RPT, which has the
+ * place of the result; those of repeats and last rate are from what we measured: a device that is not there gives 32 and
+ * 6 Mbit/s, one that answers 0 and 24 Mbit/s). */
+void chip_message(struct chip *c, const uint8_t *m, unsigned len)
+{
+    unsigned r;
+
+    if (len < 16 || m[0] != 0xff || m[2] != 0x0f) return;
+    c->rpt.n++;
+    if (m[11] & 0xc0) c->rpt.lost++;
+    r = m[12] & 0x3f;
+    c->rpt.repeats += r;
+    if (r > c->rpt.repeats_max) c->rpt.repeats_max = r;
+    r = m[13] & 0x7f;
+    c->rpt.rate[r >= 4 && r < 12 ? r - 4 : 8]++;
+}
+
 int chip_is_data(const uint8_t *frame) { return (frame[0] & 0x0c) == 0x08 && !(frame[0] & 0x40); }
 
 int chip_bundle_add(struct chip_bundle *b, const uint8_t *frame, unsigned len)
@@ -166,7 +184,7 @@ int chip_bundle_add(struct chip_bundle *b, const uint8_t *frame, unsigned len)
 
     if (b->n >= CHIP_BUNDLE_MAX || len < 10 || at + CHIP_TXDESC + len > CHIP_BUNDLE_SIZE) return -1;
     memset(b->buf + b->len, 0, at - b->len);
-    chip_txdesc(b->buf + at, frame, len, QSEL_BE, RATE_24M, 1);
+    chip_txdesc(b->buf + at, frame, len, QSEL_BE, RATE_24M, ++b->total % 8 ? 1 : 3);
     memcpy(b->buf + at + CHIP_TXDESC, frame, len);
     b->len = at + CHIP_TXDESC + len;
     b->n++;
@@ -200,7 +218,7 @@ int chip_rx_next(const uint8_t *buf, unsigned len, unsigned *off, const uint8_t 
     if (!plen || total > len - *off) return -1;
     *frame = buf + *off + head;
     *off += (total + 7) & ~7u;
-    if (w2 & (1u << 28)) return 0;                      /* a message from the firmware */
+    if (w2 & (1u << 28)) { *flen = plen; return 2; }    /* a message from the firmware */
     if (w0 & ((1u << 14) | (1u << 15))) return 0;       /* damaged on the air */
     if (plen < 4 + 10) return 0;
     *flen = plen - 4;                                   /* without the checksum at the end */
@@ -856,6 +874,10 @@ void chip_debug(struct chip *c)
         (unsigned)r32(REG_FWHW_TXQ_CTRL), (unsigned)r32(REG_FIFOPAGE_CTRL_2), (unsigned)r32(REG_MCUFW_CTRL));
     say(c, "chip: RCR %08x FLT0 %04x FLT1 %04x FLT2 %04x SYS_FUNC_EN %04x RF_CTRL %02x RF18 %05x RFECTL %08x LED_CFG %08x", (unsigned)r32(REG_RCR), r16(REG_RXFLTMAP0), r16(REG_RXFLTMAP1),
         r16(REG_RXFLTMAP2), r16(REG_SYS_FUNC_EN), r8(REG_RF_CTRL), (unsigned)rf_r(c, 0x18), (unsigned)r32(REG_RFECTL), (unsigned)r32(REG_LED_CFG));
+    say(c, "chip: reports on %u sent frames: %u lost, %u.%02u repeats each, %u at most; ended at 6/9/12/18/24/36/48/54 Mbit/s: %u/%u/%u/%u/%u/%u/%u/%u, other %u", c->rpt.n, c->rpt.lost,
+        c->rpt.n ? c->rpt.repeats / c->rpt.n : 0, c->rpt.n ? c->rpt.repeats * 100 / c->rpt.n % 100 : 0, c->rpt.repeats_max, c->rpt.rate[0], c->rpt.rate[1], c->rpt.rate[2], c->rpt.rate[3],
+        c->rpt.rate[4], c->rpt.rate[5], c->rpt.rate[6], c->rpt.rate[7], c->rpt.rate[8]);
+    memset(&c->rpt, 0, sizeof c->rpt);
     crc = r32(REG_CRC_OFDM); cca = r32(REG_CCA_OFDM);
     say(c, "chip: receiver: OFDM frames good %u, bad %u, carrier seen %u, false alarms %u; free pages hi %08x lo %08x normal %08x public %08x",
         (unsigned)(crc & 0xffff), (unsigned)(crc >> 16), (unsigned)(cca >> 16), r16(REG_FA_OFDM),

@@ -4,7 +4,7 @@
  *   cnsock udpsink PORT SECONDS          count what arrives
  *   cnsock tcpsend IP PORT BYTES         connect out, send, close
  *   cnsock tcpsink PORT                  take one connection, count until it closes
- *   cnsock http PORT                     speed test for a phone: GET = 5 MB down, PUT (curl -T file) = up, answers with the speed
+ *   cnsock http PORT [WINDOW]            speed test for a phone: GET = 5 MB down, PUT (curl -T file) = up, answers with the speed
  */
 #include <errno.h>
 #include <stdio.h>
@@ -110,6 +110,10 @@ int main(int argc, char **argv)
     }
     if (!strcmp(argv[1], "http")) {
         int c;
+        if (argc > 3) {                                 /* before listen(): the window is agreed when the connection opens */
+            i = atoi(argv[3]);
+            if (setsockopt(s, SOL_SOCKET, SO_SNDBUF, &i, sizeof i) || setsockopt(s, SOL_SOCKET, SO_RCVBUF, &i, sizeof i)) perror("window");
+        }
         signal(SIGCHLD, SIG_IGN); signal(SIGPIPE, SIG_IGN);
         setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
         a.sin_port = htons(atoi(argv[2]));

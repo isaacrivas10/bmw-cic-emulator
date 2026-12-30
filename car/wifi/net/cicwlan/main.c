@@ -55,7 +55,7 @@ static uint32_t now_ms(void)
 
 void app_log(const char *fmt, ...)
 {
-    char b[240];
+    char b[360];
     va_list ap;
     int n = snprintf(b, sizeof b, "cicwlan %7.1f ", now_ms() / 1000.0 - 1.0);
     va_start(ap, fmt); n += vsnprintf(b + n, sizeof b - n - 1, fmt, ap); va_end(ap);

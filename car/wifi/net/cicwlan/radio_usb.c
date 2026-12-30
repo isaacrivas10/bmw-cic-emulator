@@ -54,6 +54,7 @@ static struct {
     uint8_t *buf_ctl, *buf_out, *buf_in[RX_N];
     int in_flight[RX_N];
     unsigned retry_in, retry_wait, rx_errors, rx_transfers, rx_frames, rx_other, rx_ms_max, rx_len_max, tx_transfers, tx_frames, tx_full;
+    unsigned rx_big, rx_again, rx_rate[9];  /* large data frames received; repeated ones; by rate 6 ... 54 Mbit/s, other */
     int cur;                                /* the bundle being filled, -1 = none */
     struct chip chip;
 } R = { .mu = PTHREAD_MUTEX_INITIALIZER, .out_mu = PTHREAD_MUTEX_INITIALIZER, .cur = -1 };
@@ -308,7 +309,7 @@ void radio_pulse(int value)
     struct ev e;
     usbd_device_instance_t inst;
     const uint8_t *f;
-    unsigned off, flen, ms;
+    unsigned off, at, flen, ms;
     struct timespec t0, t1;
     int r, guard;
 
@@ -339,8 +340,14 @@ void radio_pulse(int value)
             if (e.len > R.rx_len_max) R.rx_len_max = e.len;
             clock_gettime(CLOCK_MONOTONIC, &t0);
             if (e.len <= RX_SIZE && R.up)
-                for (off = 0, guard = 0; guard < 64 && (r = chip_rx_next(R.buf_in[e.n], e.len, &off, &f, &flen)) >= 0; guard++) {
-                    if (r == 1) { R.rx_frames++; app_rx(f, flen); } else R.rx_other++;
+                for (off = 0, guard = 0; guard < 64 && (at = off, r = chip_rx_next(R.buf_in[e.n], e.len, &off, &f, &flen)) >= 0; guard++) {
+                    if (r == 1) {
+                        if (flen > 1000) {
+                            unsigned rate = R.buf_in[e.n][at + 12] & 0x7f;
+                            R.rx_big++; R.rx_again += (f[1] & 0x08) != 0; R.rx_rate[rate >= 4 && rate < 12 ? rate - 4 : 8]++;
+                        }
+                        R.rx_frames++; app_rx(f, flen);
+                    } else { R.rx_other++; if (r == 2) chip_message(&R.chip, f, flen); }
                 }
             clock_gettime(CLOCK_MONOTONIC, &t1);
             ms = (unsigned)((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000);
@@ -461,5 +468,8 @@ void radio_debug(void)
     app_log("stick: present %d, attached %d, up %d; receive transfers %u with %u frames and %u other units; longest handling of one, answers included: %u ms, largest %u bytes",
             R.present, R.attached, R.up, R.rx_transfers, R.rx_frames, R.rx_other, R.rx_ms_max, R.rx_len_max);
     app_log("stick: sent %u data frames in %u transfers, dropped %u because it was busy", R.tx_frames, R.tx_transfers, R.tx_full);
+    app_log("stick: received %u large data frames, %u of them repeats; at 6/9/12/18/24/36/48/54 Mbit/s: %u/%u/%u/%u/%u/%u/%u/%u, other %u", R.rx_big, R.rx_again, R.rx_rate[0],
+            R.rx_rate[1], R.rx_rate[2], R.rx_rate[3], R.rx_rate[4], R.rx_rate[5], R.rx_rate[6], R.rx_rate[7], R.rx_rate[8]);
+    R.rx_big = R.rx_again = 0; memset(R.rx_rate, 0, sizeof R.rx_rate);
     if (R.up && !R.broken) chip_debug(&R.chip);
 }
