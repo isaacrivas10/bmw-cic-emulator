@@ -132,7 +132,8 @@ void conn_event(struct bt *b, unsigned code, const uint8_t *e, unsigned len)
         if (!(l = by_handle(b, (e[1] | e[2] << 8) & 0xfff))) break;
         if (e[0]) {
             bt_say(b, "a phone could not prove that it was paired (%02x)", e[0]);
-            if (e[0] == 0x06) bt_say(b, "it has forgotten the CIC: remove it here and pair again");
+            if (e[0] == 0x06 && b->visible) { bt_say(b, "it has forgotten the CIC: it may pair again now, with the code"); break; }      /* until then it can do nothing but ask what we can do */
+            if (e[0] == 0x06) bt_say(b, "it has forgotten the CIC: make the CIC visible and pair again");
             link_hangup(b, l, 0x05); break;
         }
         p[0] = l->handle; p[1] = l->handle >> 8; p[2] = 1; bt_cmd(b, ENCRYPT, p, 3);
@@ -190,7 +191,7 @@ void conn_event(struct bt *b, unsigned code, const uint8_t *e, unsigned len)
         if (!(l = by_addr(b, e))) break;
         n = e[22];
         if (!b->pair.on || memcmp(b->pair.addr, e, 6) || !b->pair.yes || (n != 5 && n != 8)) {      /* 5, 8: made with the code */
-            if ((ph = phone_find(b, e)) && n == 6) { memcpy(ph->key, e + 6, 16); save(b); break; }   /* a remembered phone renews its key */
+            if ((ph = phone_find(b, e)) && n == 6 && l->enc && l->paired) { memcpy(ph->key, e + 6, 16); save(b); break; }   /* a remembered phone renews its key */
             bt_say(b, "a key without the user's yes was not taken"); link_hangup(b, l, 0x05); break;
         }
         remember(b, l, e + 6, n);

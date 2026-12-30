@@ -142,6 +142,13 @@ int main(void)
     left(0x0b); calls(1); connected(1, 0x0b); { uint8_t d[3] = { 6, 0x0b, 0 }; ev(0x06, d, 3); pump(); } OK(last_op == 0x0406 && phones() == 1); left(0x0b);
     who(3); ev_a(0x17, 3, NULL, 0); OK(last_op == 0x040c);
 
+    CASE("a phone that has forgotten us pairs again while we are visible: same place, new key, only with the code; a renewed key only when encrypted");
+    bt_make_visible(&B, 180); pump(); calls(1); connected(1, 0x0b); n = count[0x0406]; { uint8_t d[3] = { 6, 0x0b, 0 }; ev(0x06, d, 3); pump(); } OK(count[0x0406] == n && B.link[0].state == LK_UP && !B.link[0].enc);
+    sent(0x0b, 200); OK(open_chan(0x0b, 3, 0x71, 672, 1000) == 0);
+    ev_a(0x31, 1, NULL, 0); ev_a(0x33, 1, "\x05\x00\x00\x00", 4); { uint8_t k[17]; memset(k, 0x77, 16); k[16] = 5; ev_a(0x18, 1, k, 17); OK(B.phone[0].key[0] == 0x41 && last_op == 0x0406); } left(0x0b);
+    bt_make_visible(&B, 180); pump(); calls(1); connected(1, 0x0b); ev_a(0x31, 1, NULL, 0); ev_a(0x33, 1, "\x05\x00\x00\x00", 4); bt_answer(&B, 1); pump(); { uint8_t k[17]; memset(k, 0x77, 16); k[16] = 8; ev_a(0x18, 1, k, 17); } OK(phones() == 1 && B.phone[0].key[0] == 0x77 && B.phone[0].keytype == 8);
+    { uint8_t k[17]; memset(k, 0x55, 16); k[16] = 6; ev_a(0x18, 1, k, 17); OK(B.phone[0].key[0] == 0x77); left(0x0b); calls(1); connected(1, 0x0b); encrypted(0x0b); ev_a(0x18, 1, k, 17); OK(B.phone[0].key[0] == 0x55 && B.phone[0].keytype == 8); left(0x0b); }
+
     CASE("eight phones; the ninth is refused and none is thrown out; one removed by the user makes room; all are there after a restart");
     for (i = 2; i <= 8; i++) { pairs(i, 0x10 + i); left(0x10 + i); } OK(phones() == 8);
     bt_make_visible(&B, 180); pump(); calls(9); connected(9, 0x20); n = count[0x0434]; ev_a(0x31, 9, NULL, 0); OK(count[0x0434] == n + 1 && phones() == 8); left(0x20);
