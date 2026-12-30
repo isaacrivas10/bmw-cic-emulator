@@ -133,6 +133,30 @@ int main(int argc, char **argv)
     for (i = 0, k = 0; i < 16; i++) k ^= d[2 * i] | d[2 * i + 1] << 8;
     OK(k == 0);
 
+    CASE("several data frames in one transfer: three at most, each with its own 48 bytes, the first says how many");
+    {
+        static uint8_t bb[CHIP_BUNDLE_SIZE], one[CHIP_TXDESC], fr1[2400];
+        struct chip_bundle b = { bb, 0, 0 };
+        unsigned lens[3] = { 1564, 77, 1500 }, at[3], q, h;
+        for (i = 0; i < 2400; i++) fr1[i] = i * 7;
+        fr1[0] = 0x08; fr1[1] = 0x02; fr1[4] = 2;
+        for (q = 0; q < 3; q++) { OK(chip_bundle_add(&b, fr1, lens[q]) == 0); at[q] = b.len - lens[q] - CHIP_TXDESC; OK(at[q] % 8 == 0 && b.n == q + 1); }
+        OK(chip_bundle_add(&b, fr1, 100) == -1 && b.n == 3);                     /* a fourth: no */
+        OK(chip_bundle_end(&b) == at[2] + CHIP_TXDESC + 1500);
+        for (q = 0; q < 3; q++) {
+            chip_txdesc(one, fr1, lens[q], 0, 8, 1);
+            if (q) OK(!memcmp(bb + at[q], one, CHIP_TXDESC)); else OK(!memcmp(bb, one, 28) && bb[31] == 3 && bb[30] == 0);
+            OK(!memcmp(bb + at[q] + CHIP_TXDESC, fr1, lens[q]));
+            for (i = 0, h = 0; i < 16; i++) h ^= bb[at[q] + 2 * i] | bb[at[q] + 2 * i + 1] << 8;
+            OK(h == 0);
+        }
+        b.len = b.n = 0; OK(chip_bundle_add(&b, fr1, 100) == 0 && chip_bundle_end(&b) == 148);     /* one alone: as before bundles */
+        chip_txdesc(one, fr1, 100, 0, 8, 1); OK(!memcmp(bb, one, CHIP_TXDESC));
+        b.len = b.n = 0; OK(chip_bundle_add(&b, fr1, 9) == -1 && chip_bundle_add(&b, fr1, 5073) == -1 && b.n == 0);
+        for (q = 0; q < 2; q++) OK(chip_bundle_add(&b, fr1, 2400) == 0); OK(chip_bundle_add(&b, fr1, 2400) == -1 && b.len <= CHIP_BUNDLE_SIZE);
+        fr1[0] = 0x88; OK(chip_is_data(fr1)); fr1[0] = 0x48; OK(!chip_is_data(fr1)); fr1[0] = 0xb0; OK(!chip_is_data(fr1));
+    }
+
     CASE("what the chip hands us: frames in a row, cut and nonsense lengths");
     memset(buf, 0, 400);
     buf[0] = 60; buf[2] = 4; buf[3] = 0;                                         /* 60 bytes, 32 of signal data */
@@ -226,9 +250,9 @@ int main(int argc, char **argv)
     printf("    start: %u register accesses, %u ms of waiting asked for, %u bulk transfers\n", transfers, slept, bulk_n);
     memset(buf, 0, 200); buf[0] = 0x80; memset(buf + 4, 0xff, 6);
     OK(chip_beacon(&c, buf, 108) == 0 && beacon_on && last_bulk_len == 48 + 108 && last_bulk[5] == 16);
-    buf[0] = 0x08; buf[4] = 2; OK(chip_tx(&c, buf, 100) == 0 && last_bulk_ep == 2 && last_bulk[16] == 8);     /* data: endpoint 3, 24 Mbit/s */
+    buf[4] = 2; OK(c.ep_data == 2);     /* bundles go to endpoint 3 */
     buf[0] = 0x50; OK(chip_tx(&c, buf, 100) == 0 && last_bulk_ep == 0 && last_bulk[16] == 4);
-    zero_pkts = 0; buf[0] = 0x08; OK(chip_tx(&c, buf, 512 - 48) == 0 && zero_pkts == 1 && chip_tx(&c, buf, 1024 - 48) == 0 && zero_pkts == 2 && chip_tx(&c, buf, 465) == 0 && zero_pkts == 2);
+    zero_pkts = 0; OK(chip_tx(&c, buf, 512 - 48) == 0 && zero_pkts == 1 && chip_tx(&c, buf, 1024 - 48) == 0 && zero_pkts == 2 && chip_tx(&c, buf, 465) == 0 && zero_pkts == 2);
     OK(chip_tx(&c, buf, 5000) == -1 && chip_tx(&c, buf, 9) == -1 && chip_beacon(&c, buf, 2000) == -1);
     chip_stop(&c); OK(!c.running && !beacon_on && efuse_writes == 0 && chip_tx(&c, buf, 100) == -1);
 

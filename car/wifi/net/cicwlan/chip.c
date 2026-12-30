@@ -158,6 +158,34 @@ void chip_txdesc(uint8_t d[CHIP_TXDESC], const uint8_t *frame, unsigned len, uns
     d[28] = x; d[29] = x >> 8;
 }
 
+int chip_is_data(const uint8_t *frame) { return (frame[0] & 0x0c) == 0x08 && !(frame[0] & 0x40); }
+
+int chip_bundle_add(struct chip_bundle *b, const uint8_t *frame, unsigned len)
+{
+    unsigned at = (b->len + 7) & ~7u;                   /* each frame's 48 bytes start at a multiple of 8 */
+
+    if (b->n >= CHIP_BUNDLE_MAX || len < 10 || at + CHIP_TXDESC + len > CHIP_BUNDLE_SIZE) return -1;
+    memset(b->buf + b->len, 0, at - b->len);
+    chip_txdesc(b->buf + at, frame, len, QSEL_BE, RATE_24M, 1);
+    memcpy(b->buf + at + CHIP_TXDESC, frame, len);
+    b->len = at + CHIP_TXDESC + len;
+    b->n++;
+    return 0;
+}
+
+unsigned chip_bundle_end(struct chip_bundle *b)         /* the first one says how many there are; its check value again */
+{
+    uint8_t *d = b->buf;
+    unsigned i, x = 0;
+
+    if (b->n > 1) {
+        d[31] = b->n; d[28] = d[29] = 0;
+        for (i = 0; i < 16; i++) x ^= d[2 * i] | d[2 * i + 1] << 8;
+        d[28] = x; d[29] = x >> 8;
+    }
+    return b->len;
+}
+
 /* one unit of a bulk-in transfer: a received frame (1), something else (0), or the end (-1) */
 int chip_rx_next(const uint8_t *buf, unsigned len, unsigned *off, const uint8_t **frame, unsigned *flen)
 {
@@ -619,10 +647,11 @@ static int mac_init(struct chip *c)
     clr32(REG_WMAC_OPTION_FUNCTION + 4, BIT(8) | BIT(9));
     w8(REG_RXDMA_MODE, BIT_DMA_BURST_CNT | BIT_DMA_MODE | ((c->io.maxpkt == 512 ? BIT_DMA_BURST_SIZE_512 : BIT_DMA_BURST_SIZE_64) << 4));
     set16(REG_TXDMA_OFFSET_CHK, BIT_DROP_DATA_EN);
-    /* received frames are handed to USB one by one (rtw88 sets this from its watchdog: "dynamic_rx_agg", off) */
+    /* received frames are bundled: a transfer ends when it has 3 pages of 4 KB, or after a while (rtw88: 5 pages, the same
+       while, and only when there is much traffic).  3 pages and the frame that fills them stay below our 16 KB buffer. */
     set8(REG_TXDMA_PQ_MAP, BIT_RXDMA_AGG_EN);
     clr8(REG_RXDMA_AGG_PG_TH + 3, BIT(7));
-    w16(REG_RXDMA_AGG_PG_TH, 0x0100);
+    w16(REG_RXDMA_AGG_PG_TH, 0x2003);
     return c->err ? -1 : 0;
 }
 
@@ -802,9 +831,8 @@ int chip_beacon(struct chip *c, const uint8_t *frame, unsigned len)
 
 int chip_tx(struct chip *c, const uint8_t *frame, unsigned len)
 {
-    int data = (frame[0] & 0x0c) == 0x08 && !(frame[0] & 0x40);
     if (!c->running || len < 10 || len > 2400) return -1;
-    return send(c, data ? c->ep_data : c->ep_mgmt, frame, len, data ? QSEL_BE : QSEL_MGMT, data ? RATE_24M : RATE_6M, 1);
+    return send(c, c->ep_mgmt, frame, len, QSEL_MGMT, RATE_6M, 1);
 }
 
 /* radio off.  Also when a register access failed before: as far as the stick still answers. */

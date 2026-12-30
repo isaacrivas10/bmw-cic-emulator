@@ -28,7 +28,9 @@ const uint8_t *app_firmware(unsigned *len);
 int  radio_setup(int coid);                            /* start looking for it; 0 or -1 */
 void radio_pulse(int value);                           /* main thread, for each PULSE_RADIO */
 void radio_tick(void);                                 /* main thread, ten times a second */
-int  radio_tx(const uint8_t *frame, unsigned len);
+int  radio_tx(const uint8_t *frame, unsigned len);     /* data frames are collected: radio_flush() sends them */
+void radio_flush(void);                                /* after each round of the main loop */
+int  radio_room(void);                                 /* 0: busy, no more frames from the CIC now; PULSE_RADIO comes when there is room */
 int  radio_beacon(const uint8_t *frame, unsigned len);
 void radio_debug(void);                                /* main thread: a look at the radio for the log */
 void radio_shutdown(void);                             /* radio off, for a clean exit */

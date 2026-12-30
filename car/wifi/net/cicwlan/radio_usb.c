@@ -1,8 +1,8 @@
 /* radio_usb.c -- the stick on QNX: libusbdi (BMW's io-usb) below, chip.c above.
  *
  * libusbdi calls us from its own thread: when the stick is plugged in or pulled out, and when a transfer is done.
- * The functions for the stick and for receiving only note the fact in a small queue and send a pulse; the one for
- * sending only wakes io_out().  Attaching, every register access, every transfer we start: main thread only.
+ * The functions for the stick and for receiving only note the fact in a small queue and send a pulse; the ones for
+ * sending only note that a transfer is back.  Attaching, every register access, every transfer we start: main thread only.
  * Every transfer we wait for has a time limit.
  */
 #include <errno.h>
@@ -15,17 +15,22 @@
 #include "radio.h"
 #include "chip.h"
 
-#define RX_N        2
+#define RX_N        8
 /* 16 KB at most: a larger transfer is split into two parts for the USB controller.  A received frame ends the first part
  * and we get it, but the second part stays with the controller and takes the next frame, which we never see.  With
  * 32 KB every second frame was lost (2026-12-30, recording of the USB traffic against our own log). */
 #define RX_SIZE     16384
 #define CTL_MS      500
 #define OUT_MS      500
+#define TX_N        8                       /* bundles of data frames; */
+#define TX_KEEP     4                       /*   this many are kept free for frames of our own (login, DHCP, what waited for a sleeper) */
+#define TX_BUSY     2                       /* with this many on their way a bundle that is not full waits for more frames */
+#define TX_MS       5000                    /* a device out of range is tried many times: the chip may be full for a while */
 #define RETRY_TICKS 50                      /* 5 s before a failed start is tried again; doubled each time up to 80 s */
 
 enum { EV_INSERT = 1, EV_REMOVE, EV_RX };
 struct ev { uint8_t what, n; uint16_t gen; uint32_t len; };
+struct slot { struct usbd_urb *urb, *urb_end; struct chip_bundle b; int pending; };        /* pending: transfers not back yet */
 
 static struct {
     int coid;
@@ -33,9 +38,11 @@ static struct {
     pthread_mutex_t mu;                     /* guards q, qn and inst_new only */
     struct ev q[16]; unsigned qn;
     usbd_device_instance_t inst_new;
-    pthread_mutex_t out_mu;                 /* guards out_busy and out_ok only */
+    pthread_mutex_t out_mu;                 /* guards out_busy, out_ok, tx_failed, tx_tell, tx[].pending only */
     pthread_cond_t out_cv;
     int out_busy, out_ok;
+    struct slot tx[TX_N];                   /* .pending is guarded by out_mu; the rest is the main thread's while pending is 0 */
+    int tx_failed, tx_tell;                 /* a transfer failed; the main thread wants a pulse when one is back */
     /* main thread only from here */
     usbd_device_instance_t inst;
     int present, attached, up, broken;
@@ -46,9 +53,10 @@ static struct {
     struct usbd_urb *urb_ctl, *urb_out, *urb_in[RX_N];
     uint8_t *buf_ctl, *buf_out, *buf_in[RX_N];
     int in_flight[RX_N];
-    unsigned retry_in, retry_wait, rx_errors, rx_transfers, rx_frames, rx_other, rx_ms_max;
+    unsigned retry_in, retry_wait, rx_errors, rx_transfers, rx_frames, rx_other, rx_ms_max, rx_len_max, tx_transfers, tx_frames, tx_full;
+    int cur;                                /* the bundle being filled, -1 = none */
     struct chip chip;
-} R = { .mu = PTHREAD_MUTEX_INITIALIZER, .out_mu = PTHREAD_MUTEX_INITIALIZER };
+} R = { .mu = PTHREAD_MUTEX_INITIALIZER, .out_mu = PTHREAD_MUTEX_INITIALIZER, .cur = -1 };
 
 static void post(unsigned what, unsigned n, unsigned gen, uint32_t len)        /* any thread */
 {
@@ -89,7 +97,65 @@ static void on_out(struct usbd_urb *urb, struct usbd_pipe *pipe, void *handle)
     pthread_mutex_unlock(&R.out_mu);
 }
 
+static void on_data(struct usbd_urb *urb, struct usbd_pipe *pipe, void *handle)
+{
+    uint32_t status = 0, len = 0;
+    int tell;
+    usbd_urb_status(urb, &status, &len);
+    pthread_mutex_lock(&R.out_mu);
+    R.tx[(uintptr_t)handle].pending--;
+    if ((status & USBD_URB_STATUS_MASK) != USBD_STATUS_CMP) R.tx_failed = 1;
+    tell = R.tx_tell || R.tx_failed; R.tx_tell = 0;
+    pthread_cond_signal(&R.out_cv);
+    pthread_mutex_unlock(&R.out_mu);
+    if (tell) MsgSendPulse(R.coid, -1, PULSE_RADIO, 0);
+}
+
 /* ---- main thread ---- */
+static unsigned tx_busy_locked(void) { unsigned i, n = 0; for (i = 0; i < TX_N; i++) n += R.tx[i].pending > 0; return n; }
+
+static int tx_submit(void)                  /* the bundle being filled goes out; does not wait */
+{
+    struct slot *s = &R.tx[R.cur];
+    void *h = (void *)(uintptr_t)R.cur;
+    unsigned len = chip_bundle_end(&s->b);
+    int end = R.maxpkt && len % R.maxpkt == 0;          /* then an empty transfer tells the chip "that was all" */
+
+    R.tx_transfers++; R.tx_frames += s->b.n;
+    R.cur = -1;
+    s->b.len = s->b.n = 0;
+    pthread_mutex_lock(&R.out_mu); s->pending = 1 + end; pthread_mutex_unlock(&R.out_mu);
+    usbd_setup_bulk(s->urb, URB_DIR_OUT, s->b.buf, len);
+    if (usbd_io(s->urb, R.out[R.chip.ep_data], on_data, h, TX_MS) != EOK) {
+        pthread_mutex_lock(&R.out_mu); s->pending = 0; pthread_mutex_unlock(&R.out_mu);
+        return -1;
+    }
+    if (end) {
+        usbd_setup_bulk(s->urb_end, URB_DIR_OUT, s->b.buf, 0);
+        if (usbd_io(s->urb_end, R.out[R.chip.ep_data], on_data, h, TX_MS) != EOK) {
+            pthread_mutex_lock(&R.out_mu); s->pending--; pthread_mutex_unlock(&R.out_mu);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static void tx_drain(void)                  /* the transfers were aborted: until all are back, half a second at most */
+{
+    struct timespec t;
+    unsigned left;
+
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    if ((t.tv_nsec += 500000000) >= 1000000000) { t.tv_sec++; t.tv_nsec -= 1000000000; }
+    pthread_mutex_lock(&R.out_mu);
+    while (tx_busy_locked() && pthread_cond_timedwait(&R.out_cv, &R.out_mu, &t) == EOK) ;
+    left = tx_busy_locked();
+    R.tx_failed = R.tx_tell = 0;
+    pthread_mutex_unlock(&R.out_mu);
+    if (left) app_log("stick: %u transfers did not come back; their buffers stay unused", left);
+    if (R.cur >= 0) { R.tx[R.cur].b.len = R.tx[R.cur].b.n = 0; R.cur = -1; }
+}
+
 static int out_wait(unsigned ms)            /* until the stick has taken the transfer; 0 = not within ms */
 {
     struct timespec t;
@@ -156,6 +222,8 @@ static void detach(void)
     R.broken = 0;
     if (R.in) usbd_abort_pipe(R.in);        /* the receive transfers come back as failed; their events carry the old count */
     memset(R.in_flight, 0, sizeof R.in_flight);
+    if (R.nout > R.chip.ep_data && R.out[R.chip.ep_data]) usbd_abort_pipe(R.out[R.chip.ep_data]);
+    tx_drain();
     if (R.in) usbd_close_pipe(R.in);
     for (i = 0; i < R.nout; i++) if (R.out[i]) usbd_close_pipe(R.out[i]);
     if (R.ctl) usbd_close_pipe(R.ctl);
@@ -268,6 +336,7 @@ void radio_pulse(int value)
             if (e.len == 0xffffffffu) { if (++R.rx_errors >= 8) { R.rx_errors = 0; R.broken = 1; } else rx_submit(e.n); break; }
             R.rx_errors = 0;
             R.rx_transfers++;
+            if (e.len > R.rx_len_max) R.rx_len_max = e.len;
             clock_gettime(CLOCK_MONOTONIC, &t0);
             if (e.len <= RX_SIZE && R.up)
                 for (off = 0, guard = 0; guard < 64 && (r = chip_rx_next(R.buf_in[e.n], e.len, &off, &f, &flen)) >= 0; guard++) {
@@ -284,6 +353,10 @@ void radio_pulse(int value)
 
 void radio_tick(void)
 {
+    int bad;
+
+    pthread_mutex_lock(&R.out_mu); bad = R.tx_failed; pthread_mutex_unlock(&R.out_mu);
+    if (bad && R.up) R.broken = 1;
     /* a failure is only noted where it happens (that can be deep inside the access point's code); acted on here */
     if (R.broken) failed("the stick stopped answering");
     if (R.retry_in && --R.retry_in == 0) start();
@@ -292,8 +365,49 @@ void radio_tick(void)
 int radio_tx(const uint8_t *frame, unsigned len)
 {
     if (!R.up || R.broken) return -1;
-    if (chip_tx(&R.chip, frame, len)) { R.broken = 1; return -1; }
+    if (!chip_is_data(frame)) {
+        if (chip_tx(&R.chip, frame, len)) { R.broken = 1; return -1; }
+        return 0;
+    }
+    for (;;) {
+        if (R.cur < 0) {                    /* a free bundle */
+            int i;
+            pthread_mutex_lock(&R.out_mu);
+            for (i = 0; i < TX_N && R.tx[i].pending; i++) ;
+            pthread_mutex_unlock(&R.out_mu);
+            if (i == TX_N) { R.tx_full++; return -1; }  /* like any network that is full: this frame is lost */
+            R.cur = i;
+        }
+        if (!chip_bundle_add(&R.tx[R.cur].b, frame, len)) break;
+        if (!R.tx[R.cur].b.n) return -1;    /* a length we never send */
+        if (tx_submit()) { R.broken = 1; return -1; }
+    }
+    if (R.tx[R.cur].b.n == CHIP_BUNDLE_MAX && tx_submit()) { R.broken = 1; return -1; }
     return 0;
+}
+
+/* A bundle that is not full goes out at once while the stick has little to do, else when a transfer is back: so it
+ * fills up by itself under load, and nothing waits when there is none. */
+void radio_flush(void)
+{
+    int busy;
+
+    if (R.cur < 0 || !R.tx[R.cur].b.n || !R.up || R.broken) return;
+    pthread_mutex_lock(&R.out_mu);
+    if ((busy = tx_busy_locked() >= TX_BUSY)) R.tx_tell = 1;
+    pthread_mutex_unlock(&R.out_mu);
+    if (!busy && tx_submit()) R.broken = 1;
+}
+
+int radio_room(void)
+{
+    int room;
+
+    if (!R.up || R.broken) return 1;        /* the frames are dropped then, not kept */
+    pthread_mutex_lock(&R.out_mu);
+    if (!(room = TX_N - tx_busy_locked() > TX_KEEP)) R.tx_tell = 1;
+    pthread_mutex_unlock(&R.out_mu);
+    return room;
 }
 
 int radio_beacon(const uint8_t *frame, unsigned len)
@@ -325,6 +439,10 @@ int radio_setup(int coid)
     R.urb_ctl = usbd_alloc_urb(NULL); R.urb_out = usbd_alloc_urb(NULL);
     R.buf_ctl = usbd_alloc(64); R.buf_out = usbd_alloc(8192);
     for (i = 0; i < RX_N; i++) { R.urb_in[i] = usbd_alloc_urb(NULL); R.buf_in[i] = usbd_alloc(RX_SIZE); if (!R.urb_in[i] || !R.buf_in[i]) e = -1; }
+    for (i = 0; i < TX_N; i++) {
+        R.tx[i].urb = usbd_alloc_urb(NULL); R.tx[i].urb_end = usbd_alloc_urb(NULL); R.tx[i].b.buf = usbd_alloc(CHIP_BUNDLE_SIZE);
+        if (!R.tx[i].urb || !R.tx[i].urb_end || !R.tx[i].b.buf) e = -1;
+    }
     if (e || !R.urb_ctl || !R.urb_out || !R.buf_ctl || !R.buf_out) { app_log("no memory from io-usb"); return -1; }
     return 0;
 }
@@ -340,7 +458,8 @@ void radio_shutdown(void)
 
 void radio_debug(void)
 {
-    app_log("stick: present %d, attached %d, up %d; receive transfers %u with %u frames and %u other units; longest handling of one, answers included: %u ms",
-            R.present, R.attached, R.up, R.rx_transfers, R.rx_frames, R.rx_other, R.rx_ms_max);
+    app_log("stick: present %d, attached %d, up %d; receive transfers %u with %u frames and %u other units; longest handling of one, answers included: %u ms, largest %u bytes",
+            R.present, R.attached, R.up, R.rx_transfers, R.rx_frames, R.rx_other, R.rx_ms_max, R.rx_len_max);
+    app_log("stick: sent %u data frames in %u transfers, dropped %u because it was busy", R.tx_frames, R.tx_transfers, R.tx_full);
     if (R.up && !R.broken) chip_debug(&R.chip);
 }

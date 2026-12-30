@@ -90,8 +90,27 @@ the unit (frames are kept while it sleeps); Wi-Fi off and on at the phone; `kill
 | `tests/emu.sh` (46 cases; PASS on its last two runs, the last with the final build) | see the script; 4 simulated phones, 25 pings each at once: all back; SIGKILL during traffic: link down at once, io-net alive |
 | CIC to a simulated phone, encrypted, as fast as the CIC sends | 1.7 to 2.1 Mbit/s (AES in software on the emulated CPU, and the test's TCP connection) |
 | a real Android phone, one session of 14 minutes | joined at the first try once fault 3 below was fixed; ping answered; no disconnect, also over about 4 minutes with the screen off, ping answered after it |
-| speed with that phone, 5 MB over TCP (`cnsock http`, port 20080) | CIC to phone 2.3 Mbit/s, phone to CIC 2.6 Mbit/s |
+| speed with that phone, 5 MB over TCP (`cnsock http`, port 20080), one frame per USB transfer | CIC to phone 2.3 Mbit/s, phone to CIC 2.6 Mbit/s |
+| to the stick, 1500-byte group frames (`bench_air.c`) | one frame per transfer: 4.4 Mbit/s; bundles: 18.0 Mbit/s, 0.67 ms per frame, about what a frame needs on the air at 24 Mbit/s |
+| from the stick, loopback mode 0x0b (`bench_air.c`) | 2000 of 2000 back, twice, 14.7 and 20.3 Mbit/s with 6 and 9 frames on their way; with 16 on their way 22 Mbit/s with 8 receive transfers, 9 to 12 with 4. Without a limit the chip's 16 KB buffer overflows and frames are lost |
+| 300 frames to a device that is not there | 68 ms each (the chip repeats every frame many times); the radio stays on |
+| stick pulled out during such traffic, put back | removed, found, radio on again, traffic goes on |
 | the unit over both sessions with the stick (48 and 39 minutes) | 0 resets, 0 watchdog failures, guard report 0 FORBIDDEN in both |
+
+## How frames go over USB (2026-12-30)
+
+Each USB transfer costs a fixed wait. One frame per transfer, each waited for, was 2.7 ms per frame to send; the CIC's own work
+is small beside it (`tests/bench.c`, emulator: encrypt 0.35 ms, decrypt 0.39 ms, through `/dev/cicnet` 0.13 ms per 1500 bytes).
+
+- **To the stick**: up to 3 data frames in one transfer (the chip's limit in rtw88), up to 4 transfers of the CIC's traffic on
+  their way, 4 more kept for frames of our own. The main loop does not wait for them. A bundle that is not full goes out at once
+  while the stick has little to do. When it is busy, frames stay in the module's queue (`radio_room()`). Login and other
+  management frames still go one by one and are waited for: the login's first message must not overtake the "yes, joined".
+- **From the stick**: the chip bundles frames up to 3 pages of 4 KB or about 1 ms (`REG_RXDMA_AGG_PG_TH` = 0x2003; the largest
+  transfer seen was 12992 bytes, below the 16 KB rule). 8 transfers wait for it at any time.
+
+`tests/bench_air.c` measures both with the stick and without a phone; for receiving it uses the chip's loopback mode 0x0b, in
+which sent frames come back as received ones.
 
 ## Three faults (2026-12-30, fixed): two in how we used the USB library, one in the chip's settings
 
@@ -116,8 +135,11 @@ network's name, 40 MHz, EDCA and beacon timing, more elements in the beacon, the
 
 ## Known weaknesses
 
-- **Slow**: 2.3 to 2.6 Mbit/s with a phone in the emulator. How much of that is the emulator is not measured. One packet per
-  USB transfer in both directions (rtw88 bundles them).
+- **Speed with a phone since the bundles: not measured yet.**
+- A device that walked away while the CIC still sends to it holds up the others: 68 ms for each frame until TCP gives up.
+- **Quick replugging can leave the stick unseen** (emulator): the car's `io-usb` then takes no new USB device at all until the unit
+  restarts. It also happens without any program of ours running, so it is not cicwlan; whether it is the emulator's USB
+  controller or `io-usb` itself, and so whether the car does it, is untested.
 - **One phone, one session.** Untested: a second real phone, hours, range, coming back by itself after the radio was off.
 - After `kill -9`, and when the stick loses its USB connection but keeps power, the chip may go on sending its beacon
   by itself until cicwlan starts it again; nobody can join meanwhile.

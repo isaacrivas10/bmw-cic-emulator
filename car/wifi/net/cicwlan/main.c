@@ -226,7 +226,7 @@ int main(int argc, char **argv)
     struct cicnet_mac m;
     struct _pulse p;
     timer_t timer;
-    int chid, n, policy, i;
+    int chid, n, policy, i, node_waits = 0;
     unsigned ticks = 0, joined = 0, failed = 0;
 
     clock_gettime(CLOCK_MONOTONIC, &A.t0);
@@ -260,12 +260,17 @@ int main(int argc, char **argv)
         switch (p.code) {
         case PULSE_RADIO:
             radio_pulse(p.value.sival_int);
+            if (node_waits && radio_room()) MsgSendPulse(A.coid, -1, PULSE_NODE, 0);
             break;
         case PULSE_NODE:
-            for (i = 0; i < 64 && (n = read(A.node, frame, sizeof frame)) > 0; i++) {
+            node_waits = 0;
+            for (i = 0; i < 64; i++) {
+                if (!radio_room()) { node_waits = 1; break; }
+                if ((n = read(A.node, frame, sizeof frame)) <= 0) break;
                 A.down_frames++;
                 if (A.up) wl_down(&W, frame, n, now_ms());
             }
+            if (node_waits) break;                      /* goes on when the radio has room again */
             if (i == 64) MsgSendPulse(A.coid, -1, PULSE_NODE, 0);          /* more may wait: after the other pulses */
             else if (ionotify(A.node, _NOTIFY_ACTION_POLLARM, _NOTIFY_COND_INPUT, &ev) & _NOTIFY_COND_INPUT)
                 MsgSendPulse(A.coid, -1, PULSE_NODE, 0);                   /* one came in between */
@@ -281,6 +286,7 @@ int main(int argc, char **argv)
                             failed, W.st.eapol_rx, W.st.mic_wrong, W.st.eapol_bad);
                 }
             }
+            if (node_waits && radio_room()) MsgSendPulse(A.coid, -1, PULSE_NODE, 0);
             if (++ticks % 10 == 0) status();
             break;
         case PULSE_DEBUG:                               /* kill -USR1: the radio's state into the log */
@@ -290,6 +296,7 @@ int main(int argc, char **argv)
             A.quit = 1;
             break;
         }
+        radio_flush();
     }
     app_log("ending: radio off");
     app_radio_down();
