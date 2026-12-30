@@ -74,7 +74,7 @@ dump) and `carfs.map` (which local input is made from which item). Import verifi
 | `hmi-rw/` (optional) | 2 MB | the HMI's own rw store (`/usr/Hmi/data/rw`: registry, statistics, app cache); when present the image seeds the HMI with it, else the HMI starts with an empty store |
 | `hbdata/hmi/res/ResDB.vehicle-argb8888-f13` | 1.9 MB | the vehicle resource of the car's series (inside the seed) |
 
-Not needed: `fs0p0`, `fs0p4`, `fs0p7` (the emulator boots its own startup code and image), and everything else under `/etc`, `/usr`, `/bin`
+Not needed: `fs0p0`, `fs0p4`, `fs0p7` (the emulator boots its own startup code and image; only `cic run --recovery` needs a dump of the whole flash), and everything else under `/etc`, `/usr`, `/bin`
 of the car. Not from the car: the QNX 6.3.2 SDK (`third_party/downloads/qnx632-sdk`: compiler and a few SDK-only files the image build takes straight from it: `devf-ram`, `flashctl`, the IDE
 and NIC drivers ...) and, for native Android Auto, `third_party/bmw-cic-androidauto`, both under their own licences.
 

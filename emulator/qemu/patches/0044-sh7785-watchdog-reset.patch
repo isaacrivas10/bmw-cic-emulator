@@ -1,0 +1,40 @@
+--- a/hw/sh4/sh7785.c	2026-12-30 04:28:33
++++ b/hw/sh4/sh7785.c	2026-12-30 04:28:33
+@@ -19,6 +19,7 @@
+ #include "hw/sh4/sh.h"
+ #include "hw/timer/tmu012.h"
+ #include "system/system.h"
++#include "system/runstate.h"
+ #include "target/sh4/cpu.h"
+ #include "migration/vmstate.h"
+ 
+@@ -258,6 +259,10 @@
+ /* CPG FRQCR (kept as plain storage) */
+ #define CPG_FRQCR_ADDR     0xffc80000
+ 
++/* WDTCSR: written as a longword with H'A5 in bits 31-24 */
++#define WDT_CSR_ADDR       0xffcc0004
++#define WDT_CSR_TME_WTIT   0xc0       /* started, in watchdog mode */
++
+ typedef struct SH7785State {
+     struct intc_desc *intc;
+     MemoryRegion intc_ctl;
+@@ -402,6 +407,18 @@
+         s->frqcr = 0;
+         return;
+     }
++    if (addr == WDT_CSR_ADDR && size == 4 && val >> 24 == 0xa5 &&
++        (val & WDT_CSR_TME_WTIT) == WDT_CSR_TME_WTIT) {
++        /*
++         * CIC emu (patch 0044): the watchdog resets the CPU when it runs out.
++         * The car's kernel uses it only to reboot: it starts it and spins, so
++         * there is no count to model. Still logged: programs around QEMU
++         * see the reboot by this line.
++         */
++        sh7785_unimp("on-chip", size, addr, val, true);
++        qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
++        return;
++    }
+     sh7785_unimp("on-chip", size, addr, val, true);
+ }
+ 

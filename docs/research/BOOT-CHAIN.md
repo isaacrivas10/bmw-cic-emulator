@@ -294,3 +294,24 @@ read-write, the USB script launcher, `flashit` and `/opt/bin/cmp`. Each start al
 **Raw writes to `/dev/fs0`:** `devf-generic` unmounts all flash file systems first (`f3s_raw_write`), so `/mnt/EFS_RO` and
 `/mnt/HBpersistence` go away under a running system. It mounts them again on close only if a driver option bit is set
 (`0x08043696`). **PROVEN**; which option that is: **UNKNOWN**.
+
+### Recovery system run in the emulator (2026-12-30)
+
+`cic run --recovery` (`docs/emulator.md`): BMW's own kernel, boot script, `devf-generic`, `Bootloader`, USB and script launcher from our dump, on an
+emulated copy of the flash chip. The IOC, MOST and the EEPROM values are stand-ins. **PROVEN-EMU** means seen there; nothing here ran on a car.
+
+| flash at the start | wake-up reason | after about half a minute | label |
+|---|---|---|---|
+| tag = 4 zero bytes | 5, 10, 42 | tag back, sector identical to the dump | **PROVEN-EMU** |
+| tag = 4 zero bytes | 1 | tag still cleared | **PROVEN-EMU** |
+| tag = 4 times `ff` | 10 | tag back | **PROVEN-EMU** |
+| whole FPGA sector erased | 10 | still erased: BMW's code does not repair it | **PROVEN-EMU** |
+
+This confirms the code reading above. Which wake-up reason a real IOC reports after a restart stays **UNKNOWN**.
+
+- **USB stick:** the launcher decodes `copie_scr.sh` to `/HBpersistence/copie_scr.sh` and runs it with the stick's folder as its argument. It
+  ignores a stick whose attach event comes in the first 10 s after its own start ("SWITCH BREAK LK" in `sloginfo`), so one that is already in at
+  the start is not run. **PROVEN** (`proc_scriptlauncher` `0x08041be0`) and **PROVEN-EMU**.
+- **Network:** en0 asks for an address over DHCP and also takes one by itself, starting at `169.254.199.99` (`netinit.sh -d -a`). With a DHCP server on the
+  cable the unit can be reached at the address it hands out. **PROVEN** (script); DHCP **PROVEN-EMU**.
+- **Restart:** `sysmgr_reboot()` starts the CPU's watchdog in watchdog mode and waits for it (our copy of the car's callout, `0x8801129c`). **PROVEN**

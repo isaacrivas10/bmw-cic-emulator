@@ -17,12 +17,13 @@ class Emu:
     def __init__(self, test: 'Test', label: str, name: str, enable_apps: bool = False, ephemeral: bool = True, fresh: bool = False,
                  snapshot: str = 'auto', env: dict | None = None, shadow: str = '', aa_conf: str | None = None, image: str | None = None,
                  watchdog: str = 'car', wait_ready: bool = True, slots: int | None = None, delete_unit: bool = True, phone: bool = False,
-                 profile: str | None = None):
+                 profile: str | None = None, recovery: str | None = None, stick: str | None = None, wake: int | None = None):
         self.test, self.name, self.ephemeral, self.delete_unit = test, name, ephemeral, delete_unit
         self.out = os.path.join(test.out, label)
         os.makedirs(self.out, exist_ok=True)
         cmd = [sys.executable, '-m', 'cic', 'run', name, '--headless', '--out', self.out, '--snapshot', snapshot, '--watchdog', watchdog]
-        for flag, val in (('--shadow', shadow), ('--aa-conf', aa_conf), ('--image', image)):
+        for flag, val in (('--shadow', shadow), ('--aa-conf', aa_conf), ('--image', image), ('--recovery', recovery), ('--stick', stick),
+                          ('--wake-reason', wake and str(wake))):
             if val:
                 cmd += [flag, val]
         if profile:
