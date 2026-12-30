@@ -42,7 +42,7 @@ static int loop(int ch, uint8_t *f, unsigned want, int nm, char **m)
         if (!set) { v = strtoul(m[k], NULL, 16); io_ctl(NULL, 0, 0x0103, &v, 1); set = 1; n = back = wrong = next = gaps = 0; t0 = now(); }
         while (n < want && radio_room() && n - next < window) { f[22] = n << 4; f[23] = n >> 4; radio_tx(f, 1564); n++; }
         radio_flush();
-        if ((back >= want || now() - t0 > 4000)) {
+        if ((back >= want || now() - t0 > (getenv("SECS") ? atoi(getenv("SECS")) : 4) * 1e3)) {
             printf("mode %s: sent %u, back %u (damaged %u) in %.0f ms = %.1f Mbit/s\n", m[k], n, back, wrong, t_back - t0, back ? back * 1500 * 8 / (t_back - t0) / 1e3 : 0);
             radio_debug(); k++; set = 0;
         }

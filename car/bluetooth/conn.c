@@ -222,11 +222,23 @@ static void call_next(struct bt *b)                     /* the remembered phones
     bt_cmd(b, CALL, p, 13);
 }
 
+/* Something new is offered: a phone asks what we can do when it connects, not later.  One that uses nothing of ours now is let go and
+ * called again a moment later. */
+void conn_news(struct bt *b)
+{
+    unsigned i, k;
+    for (i = 0; i < BT_LINKS; i++) {
+        struct bt_link *l = &b->link[i];
+        for (k = 0; k < RF_N && !l->rf[k].state; k++) ;
+        if (l->state == LK_UP && l->paired && k == RF_N && !b->pair.on) { bt_say(b, "a phone is called again: there is something new for it"); link_hangup(b, l, 0x13); }
+    }
+}
+
 void conn_tick(struct bt *b)
 {
     if (b->pair.ask && b->now - b->pair.t >= BT_ANSWER_MS) { bt_say(b, "nobody confirmed the code"); code_answer(b, 0); }
     if (b->pair.on && !b->pair.ask && b->now - b->pair.t >= 2 * BT_ANSWER_MS) pair_end(b);
-    if (!b->pair.on && !b->visible && (int32_t)(b->now - b->page_at) >= 0) call_next(b);
+    if (!b->hold && !b->pair.on && !b->visible && (int32_t)(b->now - b->page_at) >= 0) call_next(b);
 }
 
 void bt_acl(struct bt *b, const uint8_t *p, unsigned len, uint32_t now)

@@ -90,7 +90,7 @@ static void messages(struct bt *b, struct bt_link *l, const uint8_t *p, unsigned
 
 void rf_receive(struct bt *b, struct bt_link *l, struct bt_chan *c, const uint8_t *p, unsigned len)
 {
-    unsigned nr, kind, n, h = 3; struct rf_dlc *d; const uint8_t *v;
+    unsigned nr, kind, n, h = 3; struct rf_dlc *d = NULL; const uint8_t *v;
 
     if (len < 4 || !(p[0] & 1)) return;
     nr = p[0] >> 2; kind = p[1]; n = p[2] >> 1;

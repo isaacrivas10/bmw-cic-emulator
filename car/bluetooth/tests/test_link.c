@@ -217,6 +217,13 @@ int main(void)
       } }
     { char l[80]; memset(l, 'x', 79); l[79] = 0; bt_wireless(&B, l, "secret words", "02:43:49:43:00:01", "1.2.3.4", 1); OK(!B.wireless); bt_wireless(&B, "n", l, "02:43:49:43:00:01", "1.2.3.4", 1); OK(!B.wireless); bt_wireless(&B, "n", "short", "02:43:49:43:00:01", "1.2.3.4", 1); OK(!B.wireless); }
 
+    CASE("the offer comes while a phone is connected: called again, it can ask then; not while something runs; no calls while we are to wait");
+    B.wireless = 0; ready(); calls(1); connected(1, 0x0b); encrypted(0x0b); n = count[0x0406];
+    bt_wireless(&B, "CIC-test", "secret words", "02:43:49:43:00:01", "192.168.50.1", 5288); pump(); OK(count[0x0406] == n + 1 && last_op == 0x0406); left(0x0b);
+    n = count[0x0405]; run(5200); OK(count[0x0405] == n + 1);
+    serial_up(7, 127); n = count[0x0406]; bt_wireless(&B, NULL, "", "", "", 0); bt_wireless(&B, "CIC-test", "secret words", "02:43:49:43:00:01", "192.168.50.1", 5288); pump(); OK(count[0x0406] == n); left(0x0b);
+    ready(); B.hold = 1; n = count[0x0405]; run(60000); OK(count[0x0405] == n); B.hold = 0; run(300); OK(count[0x0405] == n + 1);
+
     CASE("noise on serial connections, 300000 frames with a right check value");
     for (i = 0; i < 300000; i++) {
         uint8_t p[300]; unsigned l, k, a, kd; static const uint8_t kinds[] = { 0x3f, 0x73, 0x1f, 0x53, 0xef, 0xff, 0xef, 0xff };

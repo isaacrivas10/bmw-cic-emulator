@@ -1,9 +1,11 @@
 /* main.c -- cicbt DIR: the CIC's Bluetooth on the stick (Realtek RTL8821CU, USB 0bda:c820, its interface 0).
  *
  *   DIR/bt.conf             name= (what phones show)
+ *   DIR/phones              the remembered phones and their keys (mode 600); written here only
+ *   /cicbt (RAM)            btshm.h: what the page shows and asks for
  *   DIR/rtl8821c_bt.bin, rtl8821c_bt.cfg   Realtek's firmware and settings file
  *   /dev/shmem/cicbt.status one line about the state
- *   kill -USR1              visible for 3 minutes (for tests; the page's button comes with pairing)
+ *   kill -USR1              visible for 3 minutes (for tests)
  *
  * One thread, one loop, as car/wifi/net/cicwlan: libusbdi calls us from its own thread, which only notes what came back
  * and sends a pulse.  The Wi-Fi driver uses the stick's interface 2 at the same time, in its own process. */
@@ -23,7 +25,7 @@
 #include <sys/neutrino.h>
 #include <sys/usbdi.h>
 #include "bt.h"
-#include "cicapps.h"
+#include "btshm.h"
 
 #define P_USB   (_PULSE_CODE_MINAVAIL + 1)
 #define P_TICK  (_PULSE_CODE_MINAVAIL + 2)
@@ -31,9 +33,15 @@
 #define EVT_SIZE 64                     /* one event arrives in pieces of 16 bytes; a short one ends it */
 #define ACL_SIZE 2048
 #define ACL_N    4
+#define OUT_N    16                     /* packets on their way to the stick; the controller never lets us have more than 12 */
+#define WIFI_CONF   "/mnt/hbuser/cicapps/apps/wifi/wifi.conf"
+#define WIFI_STATUS "/dev/shmem/cicwlan.status"
+#define AA_NOTE     "/dev/shmem/aa-wireless"            /* "PORT PID" while Android Auto waits for a phone on Wi-Fi (car/apps/aa/aa_net.c) */
+#define APPS        "/mnt/hbuser/cicapps/apps/"
+#define HOLD_MS     90000                                  /* at boot: this long at most until Wi-Fi and Android Auto are there too */
 #define CTL_MS   1000
 
-enum { EV_IN = 1, EV_OUT, EV_EVT, EV_ACL };
+enum { EV_IN = 1, EV_OUT, EV_EVT, EV_ACL, EV_SENT };
 struct ev { uint8_t what, n; uint16_t gen; uint32_t len; };
 
 static struct bt B;
@@ -42,18 +50,19 @@ static struct {
     uint8_t *fw, *cfg; unsigned fwlen, cfglen;
     int coid, quit;
     struct timespec t0;
-    volatile unsigned *beat;
+    BtShm *h; unsigned cmd_seq, page_beat, page_t; int page_seen;
+    char wifi[120];                                                     /* wireless Android Auto: what was offered last */
     struct usbd_connection *conn; int no_usb; unsigned look;
     pthread_mutex_t mu;                 /* guards q, qn, inst_new only */
-    struct ev q[32]; unsigned qn;
+    struct ev q[48]; unsigned qn;
     usbd_device_instance_t inst_new;
     /* main thread only */
     usbd_device_instance_t inst;
     int present, attached; unsigned gen, retry_in, retry_wait, errors;
     struct usbd_device *dev;
     struct usbd_pipe *ctl, *evt, *in, *out;
-    struct usbd_urb *u_ctl, *u_evt, *u_in[ACL_N], *u_out;
-    uint8_t *b_ctl, *b_evt, *b_in[ACL_N], *b_out;
+    struct usbd_urb *u_ctl, *u_evt, *u_in[ACL_N], *u_out[OUT_N];
+    uint8_t *b_ctl, *b_evt, *b_in[ACL_N], *b_out[OUT_N]; int busy[OUT_N];
     uint8_t event[2 + 255]; unsigned have;                              /* the event being put together */
 } A = { .mu = PTHREAD_MUTEX_INITIALIZER };
 
@@ -77,7 +86,7 @@ static void say(const char *fmt, ...)
 static void post(unsigned what, unsigned n, unsigned gen, uint32_t len)
 {
     pthread_mutex_lock(&A.mu);
-    if (A.qn < 32) { A.q[A.qn].what = what; A.q[A.qn].n = n; A.q[A.qn].gen = gen; A.q[A.qn].len = len; A.qn++; }
+    if (A.qn < 48) { A.q[A.qn].what = what; A.q[A.qn].n = n; A.q[A.qn].gen = gen; A.q[A.qn].len = len; A.qn++; }
     pthread_mutex_unlock(&A.mu);
     MsgSendPulse(A.coid, -1, P_USB, 0);
 }
@@ -104,9 +113,9 @@ static void detach(void)
     bt_stop(&B);
     if (A.evt) { usbd_abort_pipe(A.evt); usbd_close_pipe(A.evt); }
     if (A.in) { usbd_abort_pipe(A.in); usbd_close_pipe(A.in); }
-    if (A.out) usbd_close_pipe(A.out);
+    if (A.out) { usbd_abort_pipe(A.out); usbd_close_pipe(A.out); }
     if (A.ctl) usbd_close_pipe(A.ctl);
-    A.evt = A.in = A.out = A.ctl = NULL;
+    A.evt = A.in = A.out = A.ctl = NULL; memset(A.busy, 0, sizeof A.busy);
     if (A.dev) usbd_detach(A.dev);
     A.dev = NULL;
 }
@@ -130,7 +139,16 @@ static void op_cmd(struct bt *b, const uint8_t *p, unsigned len)
     usbd_setup_vendor(A.u_ctl, URB_DIR_OUT, 0, 0x20, 0, 0, A.b_ctl, len);         /* a class request to the device: how HCI commands travel */
     if (usbd_io(A.u_ctl, A.ctl, NULL, NULL, CTL_MS) != EOK) say("stick: a command did not go out");      /* bt_tick() then finds it unanswered */
 }
-static void op_acl(struct bt *b, const uint8_t *p, unsigned len) { }          /* comes with the connections (step 2) */
+static void op_acl(struct bt *b, const uint8_t *p, unsigned len)
+{
+    unsigned n;
+    for (n = 0; n < OUT_N && A.busy[n]; n++) ;
+    if (!A.attached || n == OUT_N || len > ACL_SIZE) { say("stick: a packet did not go out"); return; }
+    memcpy(A.b_out[n], p, len); A.busy[n] = 1;
+    usbd_setup_bulk(A.u_out[n], URB_DIR_OUT, A.b_out[n], len);
+    /* always with a function to call: without one it comes back before the stick has the data (car/wifi/net/cicwlan/README.md) */
+    if (usbd_io(A.u_out[n], A.out, on_done, (void *)(uintptr_t)(EV_SENT | n << 4 | (A.gen & 0xffff) << 8), 5000) != EOK) { A.busy[n] = 0; say("stick: a packet did not go out"); }
+}
 static void op_log(struct bt *b, const char *t) { say("%s", t); }
 static void op_state(struct bt *b)
 {
@@ -138,8 +156,95 @@ static void op_state(struct bt *b)
     char t[200]; int fd, n;
     n = snprintf(t, sizeof t, "state=%s visible=%d name=%s\n", W[b->state], b->visible, b->name);
     if ((fd = open("/dev/shmem/cicbt.status", O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) { write(fd, t, n); close(fd); }
+    if (A.h) {
+        unsigned i, k;
+        A.h->state = b->state; A.h->code = b->pair.code; A.h->ask = b->pair.ask;
+        for (i = 0; i < BT_PHONES; i++) {
+            for (k = 0; k < BT_LINKS && !(b->link[k].state == LK_UP && b->phone[i].used && !memcmp(b->link[k].addr, b->phone[i].addr, 6)); k++) ;
+            memcpy(A.h->phone[i].name, b->phone[i].name, sizeof A.h->phone[i].name); A.h->phone[i].connected = k < BT_LINKS; A.h->phone[i].used = b->phone[i].used;
+        }
+        A.h->gen++;
+    }
 }
-static const struct bt_ops OPS = { op_cmd, op_acl, op_log, op_state };
+
+/* DIR/phones: one line per phone: address, key, kind of key, when seen, name.  A new file in place of the old one: a power cut leaves one of the two. */
+static void op_save(struct bt *b)
+{
+    char p[260], t[270]; FILE *f; unsigned i, k; int fd, bad;
+    snprintf(p, sizeof p, "%s/phones", A.dir); snprintf(t, sizeof t, "%s.new", p);
+    if ((fd = open(t, O_WRONLY | O_CREAT | O_TRUNC, 0600)) < 0 || !(f = fdopen(fd, "w"))) { say("cannot write %s", t); if (fd >= 0) close(fd); return; }
+    for (i = 0; i < BT_PHONES; i++) if (b->phone[i].used) {
+        for (k = 0; k < 6; k++) fprintf(f, "%02x", b->phone[i].addr[k]);
+        fputc(' ', f);
+        for (k = 0; k < 16; k++) fprintf(f, "%02x", b->phone[i].key[k]);
+        fprintf(f, " %u %u %s\n", b->phone[i].keytype, (unsigned)b->phone[i].seen, b->phone[i].name);
+    }
+    bad = fflush(f) || ferror(f) || fsync(fd); if (fclose(f)) bad = 1;
+    if (bad || rename(t, p)) { say("the phones were not saved (%s)", strerror(errno)); unlink(t); }
+}
+static int hex(const char *s, uint8_t *o, unsigned n) { unsigned i, v; for (i = 0; i < n; i++) { if (sscanf(s + 2 * i, "%2x", &v) != 1) return -1; o[i] = v; } return 0; }
+static void load(struct bt *b)
+{
+    char p[260], l[160], a[16], k[40]; FILE *f; unsigned n = 0, type, seen; int at;
+    snprintf(p, sizeof p, "%s/phones", A.dir);
+    if (!(f = fopen(p, "r"))) return;
+    while (n < BT_PHONES && fgets(l, sizeof l, f)) {
+        struct bt_phone *ph = &b->phone[n];
+        l[strcspn(l, "\r\n")] = 0;
+        if (sscanf(l, "%12s %32s %u %u%n", a, k, &type, &seen, &at) != 4 || strlen(a) != 12 || strlen(k) != 32 || hex(a, ph->addr, 6) || hex(k, ph->key, 16)) { memset(ph, 0, sizeof *ph); continue; }
+        ph->keytype = type; ph->seen = seen; ph->used = 1; if (l[at] == ' ') snprintf(ph->name, sizeof ph->name, "%s", l + at + 1);
+        if (seen > b->seen) b->seen = seen;
+        n++;
+    }
+    fclose(f);
+    say("%u phones remembered", n);
+}
+
+/* the start of wireless Android Auto is offered while the CIC's Wi-Fi is on and Android Auto waits for a phone there */
+static void wireless(void)
+{
+    char l[256], name[40] = "", pw[70] = "", mac[20] = "", now[120]; FILE *f; int on = 0, port = 0, pid = 0; char *q;
+
+    if ((f = fopen(AA_NOTE, "r"))) { if (fscanf(f, "%d %d", &port, &pid) != 2 || port < 1 || port > 65535 || pid < 2 || (kill(pid, 0) && errno == ESRCH)) port = 0; fclose(f); }
+    if (port && (f = fopen(WIFI_STATUS, "r"))) { if (fgets(l, sizeof l, f)) on = !strncmp(l, "radio=1", 7); fclose(f); }
+    if (on && (f = fopen(WIFI_CONF, "r"))) {
+        while (fgets(l, sizeof l, f)) { l[strcspn(l, "\r\n")] = 0; if (!strncmp(l, "name=", 5)) snprintf(name, sizeof name, "%s", l + 5); if (!strncmp(l, "password=", 9)) snprintf(pw, sizeof pw, "%s", l + 9); }
+        fclose(f);
+    }
+    if (on && (f = fopen("/dev/cicnet", "r"))) {
+        if (fgets(l, sizeof l, f) && (q = strstr(l, "mac="))) snprintf(mac, sizeof mac, "%.2s:%.2s:%.2s:%.2s:%.2s:%.2s", q + 4, q + 6, q + 8, q + 10, q + 12, q + 14);
+        fclose(f);
+    }
+    on = on && *name && *pw && strlen(mac) == 17;
+    /* a phone being called at boot asks at once what we can do: both apps start at boot and are not there yet -> it is called later */
+    B.hold = !on && now_ms() < HOLD_MS && !access(APPS "wifi/BOOT", F_OK) && !access(APPS "aa/BOOT", F_OK) && access(APPS "wifi/DISABLE", F_OK) && access(APPS "aa/DISABLE", F_OK);
+    snprintf(now, sizeof now, "%d %s %s %d", on, name, mac, port);
+    if (strcmp(now, A.wifi)) { strcpy(A.wifi, now); say(on ? "wireless Android Auto is offered" : "wireless Android Auto is not offered now (it needs Wi-Fi on and Android Auto waiting for a phone)"); }
+    bt_wireless(&B, on ? name : NULL, pw, mac, "192.168.50.1", port);
+    memset(pw, 0, sizeof pw);
+}
+
+/* the page: what it asks for, and whether it is still there */
+static void page_tick(void)
+{
+    unsigned left = B.visible ? (B.visible_end - now_ms() + 999) / 1000 : 0;
+    if (!A.h) return;
+    A.h->beat++;
+    if (A.h->visible_s != left) { A.h->visible_s = left; A.h->gen++; }
+    if (A.h->cmd_seq != A.cmd_seq) {
+        A.cmd_seq = A.h->cmd_seq;
+        switch (A.h->cmd) {
+        case BTC_VISIBLE: bt_make_visible(&B, BT_VISIBLE_S); break;
+        case BTC_HIDE: bt_make_visible(&B, 0); break;
+        case BTC_YES: case BTC_NO: if (B.pair.ask && B.pair.code == A.h->arg) bt_answer(&B, A.h->cmd == BTC_YES); break;     /* only for the code the user saw */
+        case BTC_FORGET: bt_forget(&B, A.h->arg); break;
+        }
+        A.h->cmd_ack = A.cmd_seq;
+    }
+    if (A.h->page_beat != A.page_beat) { A.page_beat = A.h->page_beat; A.page_t = now_ms(); A.page_seen = 1; }
+    else if (A.page_seen && now_ms() - A.page_t > 60000) { say("the page's program is gone: ending"); A.quit = 1; }
+}
+static const struct bt_ops OPS = { op_cmd, op_acl, op_log, op_state, op_save };
 
 static void start(void)
 {
@@ -179,9 +284,10 @@ static void connect_usb(void)           /* io-usb may start long after us at boo
     memset(&parm, 0, sizeof parm);
     parm.vusb = USB_VERSION; parm.vusbd = USBD_VERSION; parm.ident = &ident; parm.funcs = &funcs; parm.connect_wait = 1; parm.evtprio = 9;
     if ((e = usbd_connect(&parm, &A.conn)) != EOK) { A.conn = NULL; say("no connection to io-usb (%d)", e); return; }
-    A.u_ctl = usbd_alloc_urb(NULL); A.u_evt = usbd_alloc_urb(NULL); A.u_out = usbd_alloc_urb(NULL);
-    A.b_ctl = usbd_alloc(512); A.b_evt = usbd_alloc(EVT_SIZE); A.b_out = usbd_alloc(ACL_SIZE);
-    e = !A.u_ctl || !A.u_evt || !A.u_out || !A.b_ctl || !A.b_evt || !A.b_out;
+    A.u_ctl = usbd_alloc_urb(NULL); A.u_evt = usbd_alloc_urb(NULL);
+    A.b_ctl = usbd_alloc(512); A.b_evt = usbd_alloc(EVT_SIZE);
+    e = !A.u_ctl || !A.u_evt || !A.b_ctl || !A.b_evt;
+    for (i = 0; i < OUT_N; i++) { A.u_out[i] = usbd_alloc_urb(NULL); A.b_out[i] = usbd_alloc(ACL_SIZE); e |= !A.u_out[i] || !A.b_out[i]; }
     for (i = 0; i < ACL_N; i++) { A.u_in[i] = usbd_alloc_urb(NULL); A.b_in[i] = usbd_alloc(ACL_SIZE); e |= !A.u_in[i] || !A.b_in[i]; }
     if (e) { say("no memory from io-usb"); usbd_disconnect(A.conn); A.conn = NULL; A.no_usb = 1; return; }
     say("waiting for the stick");
@@ -209,10 +315,15 @@ static void usb_pulse(void)
         switch (e.what) {
         case EV_IN: if (!A.present) { A.inst = inst; A.present = 1; A.retry_wait = 0; start(); } break;
         case EV_OUT: if (A.present && e.n == A.inst.devno) { say("stick: removed"); A.present = 0; A.retry_in = 0; detach(); } break;
+        case EV_SENT:
+            if (!A.attached || e.gen != (A.gen & 0xffff)) break;
+            A.busy[e.n] = 0;
+            if (e.len == 0xffffffffu && ++A.errors >= 8) { say("stick: its Bluetooth takes nothing"); later(); }
+            break;
         case EV_EVT: case EV_ACL:
             if (!A.attached || e.gen != (A.gen & 0xffff)) break;
             if (e.len == 0xffffffffu) { if (++A.errors >= 8) { say("stick: its Bluetooth stopped answering"); later(); break; } }
-            else { A.errors = 0; if (e.what == EV_EVT && e.len <= EVT_SIZE) got_event(A.b_evt, e.len); }
+            else { A.errors = 0; if (e.what == EV_EVT && e.len <= EVT_SIZE) got_event(A.b_evt, e.len); if (e.what == EV_ACL && e.len <= ACL_SIZE) bt_acl(&B, A.b_in[e.n], e.len, now_ms()); }
             if (A.attached && (e.what == EV_EVT ? listen_evt() : listen_acl(e.n)) != EOK) { say("stick: cannot listen"); later(); }
             break;
         }
@@ -221,7 +332,9 @@ static void usb_pulse(void)
 
 static void tick(void)
 {
-    if (A.beat) ++*A.beat;
+    static unsigned t;
+    page_tick();
+    if (t++ % 50 == 0) wireless();
     if (!A.conn) { if (!A.no_usb && ++A.look % 20 == 0) connect_usb(); return; }
     if (A.attached) {
         bt_tick(&B, now_ms());
@@ -245,7 +358,7 @@ static void on_signal(int s) { MsgSendPulse(A.coid, -1, P_SIG, s); }
 int main(int argc, char **argv)
 {
     struct sigevent ev; struct itimerspec it; struct _pulse p; struct sched_param sp; timer_t tm;
-    char line[200]; FILE *f; int ch, pol, fd; const char *slot = getenv("CICAPP_SLOT");
+    char line[200]; FILE *f; int ch, pol, fd;
 
     clock_gettime(CLOCK_MONOTONIC, &A.t0);
     if (argc != 2 || strlen(argv[1]) >= sizeof A.dir) { fprintf(stderr, "cicbt DIR\n"); return 2; }
@@ -257,12 +370,12 @@ int main(int argc, char **argv)
         fclose(f);
     }
     if (!(A.fw = file("rtl8821c_bt.bin", &A.fwlen)) || !(A.cfg = file("rtl8821c_bt.cfg", &A.cfglen))) return 1;
-    if (slot && (unsigned)atoi(slot) < CICAPPS_MAX && (fd = shm_open(CICAPPS_SHM, O_RDWR, 0)) >= 0) {       /* the supervisor's sign of life */
-        CicAppsShm *m = mmap(NULL, sizeof *m, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-        close(fd);
-        if (m != MAP_FAILED) { if (CICAPPS_VALID(m)) A.beat = &m->app[atoi(slot)].app_beat; else munmap(m, sizeof *m); }
+    if ((fd = shm_open(BTSHM, O_RDWR, 0)) >= 0) {       /* the page made it before it started us */
+        A.h = mmap(NULL, sizeof *A.h, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0); close(fd);
+        if (A.h == MAP_FAILED || !BTSHM_VALID(A.h)) A.h = NULL; else { A.h->pid = getpid(); A.cmd_seq = A.h->cmd_seq; }
     }
     bt_init(&B, &OPS, A.fw, A.fwlen, A.cfg, A.cfglen, A.name);
+    load(&B); op_state(&B);
     if ((ch = ChannelCreate(0)) < 0 || (A.coid = ConnectAttach(0, 0, ch, _NTO_SIDE_CHANNEL, 0)) < 0) return 1;
     signal(SIGTERM, on_signal); signal(SIGINT, on_signal); signal(SIGUSR1, on_signal); signal(SIGHUP, SIG_IGN); signal(SIGPIPE, SIG_IGN);
     SIGEV_PULSE_INIT(&ev, A.coid, SIGEV_PULSE_PRIO_INHERIT, P_TICK, 0);
@@ -278,5 +391,6 @@ int main(int argc, char **argv)
     say("ending");
     detach();
     if (A.conn) usbd_disconnect(A.conn);
+    if (A.h) { A.h->pid = 0; A.h->state = 0; A.h->gen++; }
     return 0;
 }

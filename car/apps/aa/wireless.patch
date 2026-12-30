@@ -1,0 +1,64 @@
+--- a/src/libcicaa/aa_usb_qnx.c	2026-12-30 17:05:34
++++ b/src/libcicaa/aa_usb_qnx.c	2026-12-30 17:05:34
+@@ -13,6 +13,7 @@
+ #include <sys/usbdi.h>
+ #include "aa_core.h"
+ #include "aa_usb.h"
++#include "aa_net.h"   /* a phone on the CIC's own Wi-Fi (car/apps/aa/aa_net.c) */
+ #include "aa_usb_recover.h"
+ 
+ #define GOOGLE_VID 0x18d1
+@@ -342,6 +343,7 @@
+     return rc;
+ }
+ 
++static void aa_usb_part_close(void);
+ int aa_usb_open(aa_log_fn lg, aa_status_fn st, int wait_s, aa_transport_t *t)
+ {
+     usbd_funcs_t funcs = {_USBDI_NFUNCS, ins, rem, 0};
+@@ -352,6 +354,8 @@
+     usbd_device_instance_t in;
+     int rc, s, switched = 0, asked_s = 0, was_reset = 0; unsigned asked_gen = 0;
+     LG = lg;
++    aa_net_wait(lg, 1);
++    if (aa_net_take(lg, st, 0, t)) return 0;
+ again:
+     take_bus();   /* the autoconnect watcher's connection is closed here, never reused */
+     if (g_conn && dead_restart() != 0) return -1;
+@@ -375,7 +379,7 @@
+                 lg("USB accessory left over from an old session -> USB reset of the phone");
+                 if (usbd_attach(g_conn, &in, 0, &g_acc) == 0) {
+                     aa_usb_reset();
+-                    aa_usb_close();
++                    aa_usb_part_close();
+                     sleep(3);
+                     goto again;
+                 }
+@@ -385,6 +389,7 @@
+             st("AA: AOA accessory detected");
+             sleep(1);
+             if (open_accessory(&in) == 0) {
++                aa_net_session();
+                 t->ctx = 0; t->send = t_send; t->recv = t_recv;
+                 return 0;
+             }
+@@ -403,7 +408,8 @@
+             snprintf(m, sizeof m, "AA: connect the phone (%d s)", wait_s - s);
+             st(m);
+         }
+-        sleep(1);
++        if (!switched) { if (aa_net_take(lg, st, 1000, t)) { aa_usb_part_close(); return 0; } }     /* a second, or a phone on Wi-Fi */
++        else sleep(1);
+     }
+     lg("USB no accessory after %d s", wait_s);
+     return -2;
+@@ -423,7 +429,8 @@
+     return rc;
+ }
+ 
+-void aa_usb_close(void)
++void aa_usb_close(void) { aa_net_close(); aa_usb_part_close(); }
++static void aa_usb_part_close(void)
+ {
+     g_rem_len = 0;
+     if (g_dead) {   /* nothing of it is touched (it may wait for a wedged io-usb); the connection stays for

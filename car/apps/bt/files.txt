@@ -1,0 +1,9 @@
+# files.txt -- the files of the app in /mnt/hbuser/cicapps/apps/bt, per target (car/platform/apppkg.py).
+# DEST                        MODE  IMAGE                               UNIT                                CAR
+app.conf                      644   app.conf                            app.conf                            app.conf
+bt.conf                       644   bt.conf                             bt.conf                             bt.conf
+bt                            755   build/bt                            build/bt                            build/bt
+cicbt                         755   build/cicbt                         build/cicbt                         build/cicbt
+rtl8821c_bt.bin               644   build/rtl8821c_bt.bin               build/rtl8821c_bt.bin               build/rtl8821c_bt.bin
+rtl8821c_bt.cfg               644   build/rtl8821c_bt.cfg               build/rtl8821c_bt.cfg               build/rtl8821c_bt.cfg
+LICENCE.rtlwifi_firmware.txt  644   build/LICENCE.rtlwifi_firmware.txt  build/LICENCE.rtlwifi_firmware.txt  build/LICENCE.rtlwifi_firmware.txt

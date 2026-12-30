@@ -8,7 +8,8 @@
 #   naaroute             route module (car/apps/aa/notes/route-module.md)
 #                        + naaroute.{imports,dis,strings,relplt} for car/apps/aa/audit_route.py
 #   libcicaa.so          libcicaa at $LIB_REV (third_party/bmw-cic-androidauto, PolyForm Noncommercial), extracted to build/lib/, AAP_DIR
-#                        re-pointed to the app directory by include/aap_paths.h.  Eight changes: nav-guidance.patch (the phone's
+#                        re-pointed to the app directory by include/aap_paths.h.  Nine changes: wireless.patch with aa_net.c (a phone on the CIC's
+#                        own Wi-Fi, beside the cable), nav-guidance.patch (the phone's
 #                        navigation for the hud app), its session thread runs at priority 10
 #                        at most (CLAUDE.md G2b), usb-reconnect.patch, session-recovery.patch, the UI width in HD, phone-status.patch
 #                        (the phone's telephone calls) with audio-offer.patch (speech output and microphone can be left out of what
@@ -53,6 +54,7 @@ f=$B/lib/src/libcicaa/cicaa.c; one $f "sp.sched_priority = 11;"
 sed "s/sp.sched_priority = 11;/sp.sched_priority = 10;/" $f > $f.n && mv $f.n $f
 patch -s -p1 -d "$B/lib" < "$HERE/usb-reconnect.patch"
 patch -s -p1 -d "$B/lib" < "$HERE/session-recovery.patch"
+patch -s -p1 -d "$B/lib" < "$HERE/wireless.patch"
 patch -s -p1 -d "$B/lib" < "$HERE/nav-guidance.patch"
 # HD: the width of the phone's UI from video.txt (naad: the window of the screen mode), not always 1280
 f=$B/lib/src/libcicaa/aa_core.c; one $f "mw = 0; mh = 240; dpi = 180; vfile = g_video_topleft = 1;"; one $f 'a->lg("AA HD 1280x720/30 UI 1280x480 top 180dpi");'
@@ -95,10 +97,11 @@ for f in /mb/library/*.c; do
   if [ ! -f $o ] || [ $f -nt $o ] || [ /aa/libcicaa/cicaa_config.h -nt $o ] || [ -n "$O" ]; then $CC $F $O -c $f -o $o 2>>obj/mbedtls-warn.txt; fi
   objs="$objs $o"
 done
-for n in aa_core aa_usb_qnx cicaa aa_video aa_video_native; do $CC $F -c /aa/libcicaa/$n.c -o obj/naa_$n.o; done
+for n in aa_core aa_usb_qnx cicaa aa_video aa_video_native; do $CC $F -I/w -c /aa/libcicaa/$n.c -o obj/naa_$n.o; done
+$CC $F -I/w -c /w/aa_net.c -o obj/naa_aa_net.o
 $CC $F -U__QNXNTO__ -c /aa/libcicaa/aa_usb_recover.c -o obj/naa_aa_usb_recover.o
-N="obj/naa_aa_core.o obj/naa_cicaa.o obj/naa_aa_video.o obj/naa_aa_video_native.o obj/naa_aa_usb_recover.o"
-$CC -m4 -ml -shared -Wl,-z,defs -Wl,-soname,libcicaa.so -o libcicaa.so $objs $N obj/naa_aa_usb_qnx.o -lusbdi -lasound -lgcc -lc
+N="obj/naa_aa_net.o obj/naa_aa_core.o obj/naa_cicaa.o obj/naa_aa_video.o obj/naa_aa_video_native.o obj/naa_aa_usb_recover.o"
+$CC -m4 -ml -shared -Wl,-z,defs -Wl,-soname,libcicaa.so -o libcicaa.so $objs $N obj/naa_aa_usb_qnx.o -lusbdi -lasound -lsocket -lgcc -lc
 ntosh-strip --strip-unneeded libcicaa.so
 echo "mbedTLS warnings (not shown): $(grep -c warning obj/mbedtls-warn.txt || true)"
 # ---- naad, naaroute ----

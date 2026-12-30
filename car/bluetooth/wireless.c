@@ -80,8 +80,10 @@ void wireless_data(struct bt *b, struct bt_link *l, const uint8_t *p, unsigned l
 /* what to offer: a name of 1 to 32, a password of 8 to 63 characters.  NULL: nothing is offered */
 void bt_wireless(struct bt *b, const char *name, const char *password, const char *bssid, const char *ip, unsigned port)
 {
+    int was = b->wireless;
     b->wireless = 0;
     if (!name || !*name || strlen(name) > 32 || strlen(password) < 8 || strlen(password) > 63 || strlen(bssid) != 17 || strlen(ip) > 15) return;
     strcpy(b->aa.name, name); strcpy(b->aa.password, password); strcpy(b->aa.bssid, bssid); strcpy(b->aa.ip, ip); b->aa.port = port;
     b->wireless = 1;
+    if (!was && b->state == BT_READY) conn_news(b);
 }

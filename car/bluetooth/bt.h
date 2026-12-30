@@ -77,6 +77,7 @@ struct bt {
     unsigned acl_len, acl_n, acl_free;                                  /* the controller's packet buffers */
     struct { uint8_t link; uint16_t len; uint8_t p[4 + BT_ACL_MAX]; } out[BT_OUT]; unsigned out_n;
     uint32_t page_at, page_wait; unsigned page_nr;
+    int      hold;                                                      /* 1: do not call phones yet */
     unsigned dropped;
     struct { struct bt_link *link; char name[33], password[64], bssid[18], ip[16]; unsigned port; uint8_t rx[600], tx[300]; unsigned have, txlen, txat; } aa;
     int      wireless;                                                  /* the start of wireless Android Auto is offered */
@@ -101,6 +102,7 @@ void bt_cmd(struct bt *b, unsigned op, const void *par, unsigned len);
 void conn_event(struct bt *b, unsigned code, const uint8_t *e, unsigned len);   /* conn.c: connections and pairing */
 void conn_reset(struct bt *b);
 void conn_tick(struct bt *b);
+void conn_news(struct bt *b);
 struct bt_phone *phone_find(struct bt *b, const uint8_t *addr);
 void link_hangup(struct bt *b, struct bt_link *l, unsigned reason);
 void l2_receive(struct bt *b, struct bt_link *l, unsigned start, const uint8_t *p, unsigned len);        /* l2cap.c */

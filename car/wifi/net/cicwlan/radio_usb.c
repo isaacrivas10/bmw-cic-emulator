@@ -496,6 +496,5 @@ void radio_debug(void)
     app_log("stick: sent %u data frames in %u transfers, dropped %u because it was busy", R.tx_frames, R.tx_transfers, R.tx_full);
     app_log("stick: received %u large data frames, %u of them repeats; at 6/9/12/18/24/36/48/54 Mbit/s: %u/%u/%u/%u/%u/%u/%u/%u, other %u", R.rx_big, R.rx_again, R.rx_rate[0],
             R.rx_rate[1], R.rx_rate[2], R.rx_rate[3], R.rx_rate[4], R.rx_rate[5], R.rx_rate[6], R.rx_rate[7], R.rx_rate[8]);
-    R.rx_big = R.rx_again = 0; memset(R.rx_rate, 0, sizeof R.rx_rate);
     if (R.up && !R.broken) chip_debug(&R.chip);
 }

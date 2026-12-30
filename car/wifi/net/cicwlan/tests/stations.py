@@ -340,7 +340,7 @@ def main():
         while time.time() < end and not air.dead:
             for s in ss:
                 k += 1
-                back += s.ping(k, timeout=0.3) is not None
+                back += s.ping(k & 0xffff, timeout=0.3) is not None
         print('pings %d, back %d, connection to cicwlan-test %s' % (k, back, 'lost' if air.dead else 'still there'))
         sys.exit(0)
 

@@ -113,6 +113,7 @@ static void answer(struct bt *b, unsigned op, const uint8_t *r, unsigned n)     
         if (n < 8) { fail(b, "buffer answer too short"); return; }
         b->acl_len = r[1] | r[2] << 8; b->acl_n = b->acl_free = r[4] | r[5] << 8;
         if (b->acl_len > BT_ACL_MAX) b->acl_len = BT_ACL_MAX;
+        if (b->acl_n > 12) b->acl_n = b->acl_free = 12;         /* no more than main.c has buffers for */
         if (b->acl_len < 27 || !b->acl_n) { fail(b, "no packet buffers"); return; }
         break;
     case HCI_ADDR:

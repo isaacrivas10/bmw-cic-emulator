@@ -878,7 +878,6 @@ void chip_debug(struct chip *c)
     say(c, "chip: reports on %u sent frames: %u lost, %u.%02u repeats each, %u at most; ended at 6/9/12/18/24/36/48/54 Mbit/s: %u/%u/%u/%u/%u/%u/%u/%u, other %u", c->rpt.n, c->rpt.lost,
         c->rpt.n ? c->rpt.repeats / c->rpt.n : 0, c->rpt.n ? c->rpt.repeats * 100 / c->rpt.n % 100 : 0, c->rpt.repeats_max, c->rpt.rate[0], c->rpt.rate[1], c->rpt.rate[2], c->rpt.rate[3],
         c->rpt.rate[4], c->rpt.rate[5], c->rpt.rate[6], c->rpt.rate[7], c->rpt.rate[8]);
-    memset(&c->rpt, 0, sizeof c->rpt);
     crc = r32(REG_CRC_OFDM); cca = r32(REG_CCA_OFDM);
     say(c, "chip: receiver: OFDM frames good %u, bad %u, carrier seen %u, false alarms %u; free pages hi %08x lo %08x normal %08x public %08x",
         (unsigned)(crc & 0xffff), (unsigned)(crc >> 16), (unsigned)(cca >> 16), r16(REG_FA_OFDM),
