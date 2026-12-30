@@ -760,10 +760,10 @@ int chip_start(struct chip *c, const struct chip_io *io, const uint8_t *fw, unsi
     h2c(c, 0x0D, 8 + 4, (c->fwtx_page - c->rsvd_boundary) << 16);                           /* where the firmware's own buffer starts */
     h2c(c, 0x11, 8 + 8, (c->rfe & 0x1f) | 4u << 8 | c->cut << 16 | 1u << 24 | 1u << 28);    /* board, one antenna, cut */
     antenna(c);
-    /* what we receive: frames to our address, to everybody (probe requests), nothing of other networks' data;
-       the chip adds the checksum (we cut it) and the signal data; no "all frames" mode */
-    w32(REG_RCR, BIT_APP_FCS | BIT_APP_MIC | BIT_APP_ICV | BIT_PKTCTL_DLEN | BIT_HTC_LOC_CTRL | BIT_APP_PHYSTS | BIT_AB | BIT_APM | BIT_VHT_DACK |
-                 BIT_CBSSID_DATA);                      /* data of other networks stays out */
+    /* what we receive: frames to our address, to everybody (probe requests), no "all frames" mode;
+       the chip adds the checksum (we cut it) and the signal data.  Not BIT_CBSSID_DATA ("only data of my network"): it is for a
+       device that joined a network, rtw88 never sets it, and data_rx() looks at the address itself */
+    w32(REG_RCR, BIT_APP_FCS | BIT_APP_MIC | BIT_APP_ICV | BIT_PKTCTL_DLEN | BIT_HTC_LOC_CTRL | BIT_APP_PHYSTS | BIT_AB | BIT_APM | BIT_VHT_DACK);
     w16(REG_RXFLTMAP0, 0x1c15);                         /* management: association, probe request, goodbye, authentication;
                                                            so no beacons or probe answers of other networks */
     w16(REG_RXFLTMAP1, BIT(10));                        /* control: only "give me a frame" from a sleeper */

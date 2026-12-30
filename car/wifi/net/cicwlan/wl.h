@@ -56,7 +56,7 @@ struct wl_ops {
 struct wl_stats {
     unsigned rx_short, rx_notours, rx_mgmt_bad, rx_unknown_sta, rx_plain_dropped, rx_mic_bad, rx_replay, rx_frag, rx_llc_bad;
     unsigned gate_up_drop, gate_down_drop, up, down, dhcp, arp_answered;
-    unsigned joined, refused_full, reused, left, join_timeout, eapol_bad, mic_wrong, handshake_ignored, psq_drop, bye_ignored, rekeyed;
+    unsigned joined, refused_full, reused, left, join_timeout, eapol_rx, eapol_bad, mic_wrong, handshake_ignored, psq_drop, bye_ignored, rekeyed;
     unsigned air_rx, air_tx, probes_answered;
 };
 

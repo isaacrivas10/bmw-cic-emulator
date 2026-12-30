@@ -202,14 +202,16 @@ static void on_signal(int s) { MsgSendPulse(A.coid, -1, s == SIGUSR1 ? PULSE_DEB
 
 static void status(void)
 {
-    static char last[400];
-    char b[400];
+    static char last[600];
+    char b[600];
     int fd, n;
 
     n = snprintf(b, sizeof b, "radio=%d channel=%u devices=%u joined=%u refused_full=%u reused=%u up=%u down=%u dropped_up=%u dropped_down=%u wrong_password=%u"
-                 " air_rx=%u air_tx=%u probes_answered=%u not_opened=%u replayed=%u\n",
+                 " air_rx=%u air_tx=%u probes_answered=%u not_opened=%u replayed=%u"
+                 " join_failed=%u login_frames=%u login_bad=%u login_ignored=%u bundles=%u\n",
                  A.up, A.channel, A.up ? wl_keyed(&W) : 0, W.st.joined, W.st.refused_full, W.st.reused, W.st.up, W.st.down, W.st.gate_up_drop, W.st.gate_down_drop, W.st.mic_wrong,
-                 W.st.air_rx, W.st.air_tx, W.st.probes_answered, W.st.rx_mic_bad, W.st.rx_replay);
+                 W.st.air_rx, W.st.air_tx, W.st.probes_answered, W.st.rx_mic_bad, W.st.rx_replay,
+                 W.st.join_timeout, W.st.eapol_rx, W.st.eapol_bad, W.st.handshake_ignored, W.st.rx_frag);
     if (!strcmp(b, last)) return;
     strcpy(last, b);
     if ((fd = open("/dev/shmem/cicwlan.status", O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) { write(fd, b, n); close(fd); }
@@ -225,7 +227,7 @@ int main(int argc, char **argv)
     struct _pulse p;
     timer_t timer;
     int chid, n, policy, i;
-    unsigned ticks = 0, joined = 0;
+    unsigned ticks = 0, joined = 0, failed = 0;
 
     clock_gettime(CLOCK_MONOTONIC, &A.t0);
     if (argc != 2 || strlen(argv[1]) >= sizeof A.dir) { fprintf(stderr, "cicwlan DIR\n"); return 2; }
@@ -273,6 +275,11 @@ int main(int argc, char **argv)
             if (A.up) {
                 wl_tick(&W, now_ms());
                 if (W.st.joined + W.st.reused != joined) { joined = W.st.joined + W.st.reused; app_log("devices joined so far: %u, now here: %u", W.st.joined, wl_keyed(&W)); }
+                if (W.st.join_timeout != failed) {
+                    failed = W.st.join_timeout;
+                    app_log("a device did not finish joining (%u so far; login messages received %u, wrong password %u, not understood %u)",
+                            failed, W.st.eapol_rx, W.st.mic_wrong, W.st.eapol_bad);
+                }
             }
             if (++ticks % 10 == 0) status();
             break;

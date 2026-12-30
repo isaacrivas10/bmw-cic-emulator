@@ -8,7 +8,7 @@ a 5 GHz access point and passes Ethernet frames to and from the CIC's interface 
 **Everything above the radio works end to end in the emulator against simulated phones: joining, the WPA2 handshake,
 encryption, the gate, the CIC's own network stack behind it.**
 **The radio starts from rtw88's knowledge alone, and the Mac next to it finds the network in every scan (92 of 92 with
-both faults below fixed). No real phone has joined yet; never run on a car.**
+the first two faults below fixed). One real Android phone joined through the stick and stayed connected (emulator); never run on a car.**
 
     phone ~ stick - cicwlan - /dev/cicnet - devn-cicnet.so in io-net - en1 (192.168.50.1)
               USB:  radio_usb.c (libusbdi)   chip.c (the chip)
@@ -89,9 +89,11 @@ the unit (frames are kept while it sleeps); Wi-Fi off and on at the phone; `kill
 | SIGTERM or SIGKILL, then start, stick not unplugged | starts (the chip is switched off and on first) |
 | `tests/emu.sh` (46 cases; PASS on its last two runs, the last with the final build) | see the script; 4 simulated phones, 25 pings each at once: all back; SIGKILL during traffic: link down at once, io-net alive |
 | CIC to a simulated phone, encrypted, as fast as the CIC sends | 1.7 to 2.1 Mbit/s (AES in software on the emulated CPU, and the test's TCP connection) |
+| a real Android phone, one session of 14 minutes | joined at the first try once fault 3 below was fixed; ping answered; no disconnect, also over about 4 minutes with the screen off, ping answered after it |
+| speed with that phone, 5 MB over TCP (`cnsock http`, port 20080) | CIC to phone 2.3 Mbit/s, phone to CIC 2.6 Mbit/s |
 | the unit over both sessions with the stick (48 and 39 minutes) | 0 resets, 0 watchdog failures, guard report 0 FORBIDDEN in both |
 
-## Two faults in how we used the USB library (2026-12-30, fixed)
+## Three faults (2026-12-30, fixed): two in how we used the USB library, one in the chip's settings
 
 At first the Mac often did not find the network (5 of 42 scans; cicwifi on the same stick: 42 of 42). It was not the
 radio: a recording of the USB traffic (QEMU, `usb-host` with `pcap=`) next to our own log showed two faults in `radio_usb.c`.
@@ -103,14 +105,20 @@ radio: a recording of the USB traffic (QEMU, `usb-host` with `pcap=`) next to ou
 2. **Two transfers sent one after the other overwrote each other.** `usbd_io()` without a function to call came back
    from an OUT transfer before the stick had taken it. The firmware never got its first message. Now each one is waited for.
 
-Not the cause, each tried alone: antenna and Bluetooth settings, "time sharing off" (H2C 0x60), our address, the
+3. **A phone said "wrong password"** (found with the first real phone). The chip's receive filter `BIT_CBSSID_DATA` ("only
+   data of my network") was on. It is for a device that joined a network; rtw88 never sets it. Three attempts failed alike:
+   our first login message went out four times, no answer reached us, wrong passwords counted: 0. Without the filter the same
+   phone joined with the same password. The log now says when a device did not finish joining, and how far it got.
+
+Not the cause of the first, each tried alone: antenna and Bluetooth settings, "time sharing off" (H2C 0x60), our address, the
 network's name, 40 MHz, EDCA and beacon timing, more elements in the beacon, the radio tables of board type 4 instead of 2
 (same signal within 2 dB, so rtw88's choice stays).
 
 ## Known weaknesses
 
-- **No real phone yet.** Everything about real radio conditions is untested: timing of the answers, sleeping phones,
-  range, speed.
+- **Slow**: 2.3 to 2.6 Mbit/s with a phone in the emulator. How much of that is the emulator is not measured. One packet per
+  USB transfer in both directions (rtw88 bundles them).
+- **One phone, one session.** Untested: a second real phone, hours, range, coming back by itself after the radio was off.
 - After `kill -9`, and when the stick loses its USB connection but keeps power, the chip may go on sending its beacon
   by itself until cicwlan starts it again; nobody can join meanwhile.
 - 802.11a only: at most 54 Mbit/s on the air, fixed at 24 Mbit/s with the chip's fallback to slower rates. No 40 MHz,

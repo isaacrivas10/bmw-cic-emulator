@@ -4,12 +4,15 @@
  *   cnsock udpsink PORT SECONDS          count what arrives
  *   cnsock tcpsend IP PORT BYTES         connect out, send, close
  *   cnsock tcpsink PORT                  take one connection, count until it closes
+ *   cnsock http PORT                     speed test for a phone: GET = 5 MB down, PUT (curl -T file) = up, answers with the speed
  */
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
+#include <signal.h>
 #include <time.h>
 #include <sys/select.h>
 #include <sys/socket.h>
@@ -17,6 +20,36 @@
 #include <arpa/inet.h>
 
 static double now(void) { struct timespec t; clock_gettime(CLOCK_REALTIME, &t); return t.tv_sec + t.tv_nsec / 1e9; }
+
+static void http(int c)
+{
+    static char h[4096], buf[8192];
+    int n, hl = 0;
+    char *e = NULL, *p;
+    long want, got;
+    double t0;
+
+    while (!e && hl < (int)sizeof h - 1 && (n = read(c, h + hl, sizeof h - 1 - hl)) > 0) { hl += n; h[hl] = 0; e = strstr(h, "\r\n\r\n"); }
+    if (!e) return;
+    t0 = now();
+    if (!strncmp(h, "PUT ", 4)) {
+        for (p = h; p < e && strncasecmp(p, "\r\ncontent-length:", 17); p++) ;
+        want = p < e ? atol(p + 17) : 0;
+        n = sprintf(buf, "HTTP/1.1 100 Continue\r\n\r\n"); write(c, buf, n);
+        for (got = h + hl - (e + 4); got < want && (n = read(c, buf, sizeof buf)) > 0; got += n) ;
+        t0 = now() - t0;
+        n = sprintf(h, "up: %ld bytes in %.1f s = %.1f Mbit/s\n", got, t0, got * 8 / 1e6 / t0);
+        printf("%s", h); fflush(stdout);
+        n = sprintf(buf, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", n, h); write(c, buf, n);
+        return;
+    }
+    want = 5000000;
+    n = sprintf(buf, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: %ld\r\nConnection: close\r\n\r\n", want); write(c, buf, n);
+    memset(buf, 'x', sizeof buf);
+    for (got = 0; got < want && (n = write(c, buf, want - got > (long)sizeof buf ? (long)sizeof buf : want - got)) > 0; got += n) ;
+    t0 = now() - t0;
+    printf("down: %ld bytes in %.1f s = %.1f Mbit/s\n", got, t0, got * 8 / 1e6 / t0); fflush(stdout);
+}
 
 int main(int argc, char **argv)
 {
@@ -74,6 +107,19 @@ int main(int argc, char **argv)
         close(s);
         printf("tcpsend: %ld bytes, %.2f s\n", total, now() - t0);
         return 0;
+    }
+    if (!strcmp(argv[1], "http")) {
+        int c;
+        signal(SIGCHLD, SIG_IGN); signal(SIGPIPE, SIG_IGN);
+        setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        a.sin_port = htons(atoi(argv[2]));
+        if (bind(s, (struct sockaddr *)&a, sizeof a) || listen(s, 4)) { perror("listen"); return 1; }
+        printf("http ready\n"); fflush(stdout);
+        for (;;) {
+            if ((c = accept(s, NULL, NULL)) < 0) continue;
+            if (fork() == 0) { close(s); http(c); close(c); _exit(0); }
+            close(c);
+        }
     }
     if (!strcmp(argv[1], "tcpsink")) {
         int c;

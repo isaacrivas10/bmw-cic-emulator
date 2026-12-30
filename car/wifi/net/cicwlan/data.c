@@ -174,6 +174,7 @@ void data_rx(struct wl *w, const uint8_t *f, unsigned len, uint32_t now)
     if (type == 0x888e) {
         /* the handshake: without encryption while the device has no key or a new handshake is running */
         if (s->state < WL_ASSOC || (!prot && s->state == WL_KEYED && s->wpa == WPA_DONE)) { w->st.rx_plain_dropped++; return; }
+        w->st.eapol_rx++;
         wpa_rx(w, s, buf + hdr + 8, plen - 8, now);
         return;
     }
