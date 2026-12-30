@@ -247,7 +247,7 @@ def run_conf(t: Test) -> int:
 
 
 # ---------------------------------------------------------------- aa-ui
-LABELS = ('Logging', 'Autoconnect', 'Driver side', 'Stay on in calls', 'Voice via Bluetooth', 'Wheel voice button')
+LABELS = ('Logging', 'Autoconnect', 'Wireless', 'Driver side', 'Stay on in calls', 'Voice via Bluetooth', 'Wheel voice button')
 ROWS = 3 + len(LABELS)                                            # the page: Open, Status, the settings, the hint
 
 
@@ -308,11 +308,11 @@ def run_ui(t: Test) -> int:
         hint = 'SHIM Not running: Open starts it %d' % len(LABELS)
         mk0 = c.console_mark()
         new = page('aaui-0', 0)
-        t.C('before the first Open: the six settings from naa.conf are on the page, "Not running: Open starts it"',
-            shows(new, 0, 'Off', 'Off', 'Left', 'On', 'Off', 'On') and hint in new, ' | '.join(new))
+        t.C('before the first Open: the seven settings from naa.conf are on the page, "Not running: Open starts it"',
+            shows(new, 0, 'Off', 'Off', 'On', 'Left', 'On', 'Off', 'On') and hint in new, ' | '.join(new))
         # ---- a change before any Open: the supervisor stores it through naad --set; nothing starts ----
         mk = c.console_mark()
-        ok, new = pressed(2, 'Right')
+        ok, new = pressed(3, 'Right')
         stored = c.wait_line("app aa: settings 'naad --set driver=1' -> 0", 60, mk)
         conf = run('/bin/cat %s/naa.conf' % D).replace('\r', '')
         t.C('Driver side pressed before any Open: page shows Right at once; the supervisor ran naad --set (naa.conf driver = right)',
@@ -326,13 +326,13 @@ def run_ui(t: Test) -> int:
         t.C('Open: naad uses the value stored before the Open (CONF driver=right)', ' driver=right ' in summ, summ)
         new = page('aaui-1', 1)
         t.C('Open: naad declared its settings in shared memory; the page shows them from naa.conf, and "Status: waiting for phone"',
-            any('SETTINGS declared %d' % len(LABELS) in l for l in L) and shows(new, 1, 'Off', 'Off', 'Right', 'On', 'Off', 'On') and hint not in new
+            any('SETTINGS declared %d' % len(LABELS) in l for l in L) and shows(new, 1, 'Off', 'Off', 'On', 'Right', 'On', 'Off', 'On') and hint not in new
             and 'SHIM Status: waiting for phone 0' in new, ' | '.join(new))
         # ---- change Logging and Wheel voice button with the iDrive on the page ----
         mk = c.console_mark()
         ok1, new1 = pressed(0, 'On')
         w1 = c.wait_line('SET logging = on: naa.conf written (now)', 30, mk)
-        ok2, new2 = pressed(5, 'Off')
+        ok2, new2 = pressed(6, 'Off')
         w2 = c.wait_line('SET voice_button = off: naa.conf written (now)', 30, mk)
         t.C('page: Logging Off -> On, Wheel voice button On -> Off (shown at once after each press)', ok1 and ok2, ' | '.join(new1[-10:] + new2[-10:]))
         applied = c.wait_line(' calls=on voice_bt=off voice_button=off', 30, mk)
@@ -352,7 +352,7 @@ def run_ui(t: Test) -> int:
         t.C('derived files: logs.on + logs/naad.log written at once, no naa.conf.tmp left', 'logs.on' in out and 'naad.log' in out and 'naa.conf.tmp' not in out, ' '.join(out.split()))
         # ---- the page after leaving and coming back: naad's published state ----
         new = page('aaui-3', 1)
-        now = ('On', 'Off', 'Right', 'On', 'Off', 'Off')
+        now = ('On', 'Off', 'On', 'Right', 'On', 'Off', 'Off')
         t.C('page re-entered: shows naad\'s published values, no "next connection" star', shows(new, 1, *now) and not any(' *' in l for l in new), ' | '.join(new))
         # ---- naad killed; Open: the new naad reads the stored values ----
         c.key('MENU')
