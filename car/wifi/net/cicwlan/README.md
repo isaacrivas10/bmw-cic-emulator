@@ -91,6 +91,7 @@ the unit (frames are kept while it sleeps); Wi-Fi off and on at the phone; `kill
 | CIC to a simulated phone, encrypted, as fast as the CIC sends | 1.7 to 2.1 Mbit/s (AES in software on the emulated CPU, and the test's TCP connection) |
 | a real Android phone, one session of 14 minutes | joined at the first try once fault 3 below was fixed; ping answered; no disconnect, also over about 4 minutes with the screen off, ping answered after it |
 | speed with that phone, 5 MB over TCP (`cnsock http`, port 20080), one frame per USB transfer | CIC to phone 2.3 Mbit/s, phone to CIC 2.6 Mbit/s |
+| the same with bundles | CIC to phone 4.3 Mbit/s, phone to CIC 3.3 Mbit/s; nothing dropped by the driver |
 | to the stick, 1500-byte group frames (`bench_air.c`) | one frame per transfer: 4.4 Mbit/s; bundles: 18.0 Mbit/s, 0.67 ms per frame, about what a frame needs on the air at 24 Mbit/s |
 | from the stick, loopback mode 0x0b (`bench_air.c`) | 2000 of 2000 back, twice, 14.7 and 20.3 Mbit/s with 6 and 9 frames on their way; with 16 on their way 22 Mbit/s with 8 receive transfers, 9 to 12 with 4. Without a limit the chip's 16 KB buffer overflows and frames are lost |
 | 300 frames to a device that is not there | 68 ms each (the chip repeats every frame many times); the radio stays on |
@@ -135,7 +136,8 @@ network's name, 40 MHz, EDCA and beacon timing, more elements in the beacon, the
 
 ## Known weaknesses
 
-- **Speed with a phone since the bundles: not measured yet.**
+- **What holds a phone at 3 to 4 Mbit/s is not known.** The USB path alone does 18 to 22 and the processor is not busy. TCP's window on
+  the CIC against the delay to the phone is a guess, not tested. To be measured in the car, whose USB and processor are the real ones.
 - A device that walked away while the CIC still sends to it holds up the others: 68 ms for each frame until TCP gives up.
 - **Quick replugging can leave the stick unseen** (emulator): the car's `io-usb` then takes no new USB device at all until the unit
   restarts. It also happens without any program of ours running, so it is not cicwlan; whether it is the emulator's USB
