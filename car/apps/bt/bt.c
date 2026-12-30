@@ -116,7 +116,7 @@ static void render(void)
     for (i = 0; i < n; i++, y += lh) { if (i == sel) box(m / 2, y - 3 * sc, g_dw - m, lh, BAR); text(m, y, r[i].t, WHITE, sc); text(g_dw - m - 8 * sc * (int)strlen(r[i].r), y, r[i].r, GREY, sc); }
     text(m, g_dh - 12 * sc, "MENU to leave", GREY, sc > 2 ? 2 : 1);
     if (cf_lmgr_commit(&LM, 0, 0, g_dw, g_dh) == 0) S->screen_owned = 1;
-    printf("BT SCREEN page %d sel %d rows %d%s\n", page, sel, n, page == P_CODE ? " (a code)" : "");
+    { static int was = -1; int is = page << 16 | sel << 8 | n; if (is != was) { was = is; printf("BT SCREEN page %d sel %d rows %d%s\n", page, sel, n, page == P_CODE ? " (a code)" : ""); } }      /* not every second of the countdown */
 }
 
 static void go(int p) { page = p; sel = 0; page_t = ms(); }

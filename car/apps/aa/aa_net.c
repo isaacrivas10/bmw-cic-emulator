@@ -20,8 +20,13 @@
 #include <arpa/inet.h>
 #include "aa_net.h"
 
+#ifndef AA_NET_ADDR             /* the tests on this computer use another */
+#define AA_NET_ADDR "192.168.50.1"
+#endif
 #define PORT     5288
+#ifndef NOTE
 #define NOTE     "/dev/shmem/aa-wireless"
+#endif
 #define QUIET_S  15             /* the phone answers our pings: nothing at all for this long = it is out of reach */
 #define SEND_S   10
 
@@ -55,7 +60,7 @@ static int listening(void)      /* mx held */
     next = now_s() + 3;         /* the Wi-Fi app may not have its address yet */
     if ((s = socket(AF_INET, SOCK_STREAM, 0)) < 0) return 0;
     setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_port = htons(PORT); a.sin_addr.s_addr = inet_addr("192.168.50.1");
+    memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_port = htons(PORT); a.sin_addr.s_addr = inet_addr(AA_NET_ADDR);
     if (bind(s, (struct sockaddr *)&a, sizeof a) || listen(s, 1)) { close(s); return 0; }
     fcntl(s, F_SETFD, FD_CLOEXEC);
     ls = s;

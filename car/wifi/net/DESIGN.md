@@ -150,4 +150,17 @@ Tested in the emulator (2026-12-30, **proven** there, **untested** in the car):
 | BMW's `npm-pppmgr.so` loaded after our module | 4000 of 4000 packets there and back, cable fine |
 | `io-net` ended on purpose | the HMI goes on, the unit does **not** reset; cable, telnet, ssh, FTP are gone until the next restart; Wi-Fi can still be switched off in the Status app |
 
+Proposed text for CLAUDE.md, section 1a (for the user to decide; nothing of it is in force):
+
+> ### G4 -- the Wi-Fi app loads our network module into BMW's network process
+> - **Allowed:** the app `car/apps/wifi`, started by the supervisor, loads `devn-cicnet.so` into the running `io-net` once per boot and
+>   gives its interface the address 192.168.50.1. This is the one exception from G2b condition 6 ("never touches a system process").
+> - **Conditions:** (1) Off after every install; switched on only on the CIC, in the Status app. (2) After two starts in a row without one
+>   good minute it switches itself off. (3) The module is never taken out of `io-net` on the car; `io-net` is never ended or restarted.
+>   (4) Over Wi-Fi only ssh and the ports named in `wifi.conf` answer; telnet, FTP and the cable's other addresses never do. (5) It writes
+>   only its own directory and RAM; the stick's fixed memory (efuse) is only read.
+> - **First time on the car:** by hand over ssh, the user present, not at boot, with a written test plan.
+> - **Risk:** if the module ever ends `io-net`, cable, telnet, ssh and FTP are gone until the CIC restarts; the HMI goes on (emulator).
+> - **Rollback:** Off in the Status app (works without the network), restart; or `cic car uninstall wifi`.
+
 Still owed: a run of hours; `lsm-ipfilter-v4.so` next to our module (it cannot be loaded into a running `io-net` in the emulator).
