@@ -1,8 +1,9 @@
 /* radio_usb.c -- the stick on QNX: libusbdi (BMW's io-usb) below, chip.c above.
  *
- * libusbdi calls us from its own thread: when the stick is plugged in or pulled out, and when a receive transfer is
- * done.  Those three functions only note the fact in a small queue and send a pulse.  Attaching, every register
- * access, every transfer we start: main thread only.  Every transfer we wait for has a time limit.
+ * libusbdi calls us from its own thread: when the stick is plugged in or pulled out, and when a transfer is done.
+ * The functions for the stick and for receiving only note the fact in a small queue and send a pulse; the one for
+ * sending only wakes io_out().  Attaching, every register access, every transfer we start: main thread only.
+ * Every transfer we wait for has a time limit.
  */
 #include <errno.h>
 #include <string.h>
@@ -15,7 +16,10 @@
 #include "chip.h"
 
 #define RX_N        2
-#define RX_SIZE     32768
+/* 16 KB at most: a larger transfer is split into two parts for the USB controller.  A received frame ends the first part
+ * and we get it, but the second part stays with the controller and takes the next frame, which we never see.  With
+ * 32 KB every second frame was lost (2026-12-30, recording of the USB traffic against our own log). */
+#define RX_SIZE     16384
 #define CTL_MS      500
 #define OUT_MS      500
 #define RETRY_TICKS 50                      /* 5 s before a failed start is tried again; doubled each time up to 80 s */
@@ -29,6 +33,9 @@ static struct {
     pthread_mutex_t mu;                     /* guards q, qn and inst_new only */
     struct ev q[16]; unsigned qn;
     usbd_device_instance_t inst_new;
+    pthread_mutex_t out_mu;                 /* guards out_busy and out_ok only */
+    pthread_cond_t out_cv;
+    int out_busy, out_ok;
     /* main thread only from here */
     usbd_device_instance_t inst;
     int present, attached, up, broken;
@@ -41,7 +48,7 @@ static struct {
     int in_flight[RX_N];
     unsigned retry_in, retry_wait, rx_errors, rx_transfers, rx_frames, rx_other, rx_ms_max;
     struct chip chip;
-} R = { .mu = PTHREAD_MUTEX_INITIALIZER };
+} R = { .mu = PTHREAD_MUTEX_INITIALIZER, .out_mu = PTHREAD_MUTEX_INITIALIZER };
 
 static void post(unsigned what, unsigned n, unsigned gen, uint32_t len)        /* any thread */
 {
@@ -71,7 +78,33 @@ static void on_rx(struct usbd_urb *urb, struct usbd_pipe *pipe, void *handle)
     post(EV_RX, (uintptr_t)handle & 0xff, (uintptr_t)handle >> 8, (status & USBD_URB_STATUS_MASK) == USBD_STATUS_CMP ? len : 0xffffffffu);
 }
 
+static void on_out(struct usbd_urb *urb, struct usbd_pipe *pipe, void *handle)
+{
+    uint32_t status = 0, len = 0;
+    usbd_urb_status(urb, &status, &len);
+    pthread_mutex_lock(&R.out_mu);
+    R.out_busy = 0;
+    R.out_ok = (status & USBD_URB_STATUS_MASK) == USBD_STATUS_CMP;
+    pthread_cond_signal(&R.out_cv);
+    pthread_mutex_unlock(&R.out_mu);
+}
+
 /* ---- main thread ---- */
+static int out_wait(unsigned ms)            /* until the stick has taken the transfer; 0 = not within ms */
+{
+    struct timespec t;
+    int done;
+
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    t.tv_sec += ms / 1000; t.tv_nsec += (ms % 1000) * 1000000;
+    if (t.tv_nsec >= 1000000000) { t.tv_sec++; t.tv_nsec -= 1000000000; }
+    pthread_mutex_lock(&R.out_mu);
+    while (R.out_busy && pthread_cond_timedwait(&R.out_cv, &R.out_mu, &t) == EOK) ;
+    done = !R.out_busy;
+    pthread_mutex_unlock(&R.out_mu);
+    return done;
+}
+
 static int io_ctl(void *x, int in, unsigned addr, uint8_t *b, unsigned len)
 {
     int r;
@@ -85,10 +118,22 @@ static int io_ctl(void *x, int in, unsigned addr, uint8_t *b, unsigned len)
 }
 static int io_out(void *x, unsigned ep, const uint8_t *b, unsigned len)
 {
+    int busy;
+
     if (!R.attached || ep >= R.nout || len > 8192) return -1;
+    pthread_mutex_lock(&R.out_mu); busy = R.out_busy; R.out_busy = 1; R.out_ok = 0; pthread_mutex_unlock(&R.out_mu);
+    if (busy) return -1;                    /* one that never came back still owns the buffer: not touched again */
     if (len) memcpy(R.buf_out, b, len);
     usbd_setup_bulk(R.urb_out, URB_DIR_OUT, R.buf_out, len);
-    return usbd_io(R.urb_out, R.out[ep], NULL, NULL, OUT_MS) == EOK ? 0 : -1;
+    /* With a function to call, always: without one, usbd_io() came back from an OUT transfer before the stick had taken
+     * the data, and the next one overwrote it in the buffer.  The firmware never got its first message that way
+     * (seen in a recording of the USB traffic, 2026-12-30). */
+    if (usbd_io(R.urb_out, R.out[ep], on_out, NULL, OUT_MS) != EOK) {
+        pthread_mutex_lock(&R.out_mu); R.out_busy = 0; pthread_mutex_unlock(&R.out_mu);
+        return -1;
+    }
+    if (!out_wait(OUT_MS + 200)) { usbd_abort_pipe(R.out[ep]); out_wait(OUT_MS); return -1; }
+    return R.out_ok ? 0 : -1;
 }
 static void io_sleep(void *x, unsigned n) { delay(n); }
 static void io_log(void *x, const char *t) { app_log("%s", t); }
@@ -263,9 +308,12 @@ int radio_setup(int coid)
     static usbd_device_ident_t ident = { 0x0bda, 0xc820, 0xff, 0xff, 0xff };    /* the stick's Wi-Fi interface, not its Bluetooth ones */
     static usbd_funcs_t funcs = { _USBDI_NFUNCS, on_insert, on_remove, NULL };
     usbd_connect_parm_t parm;
+    pthread_condattr_t ca;
     unsigned i;
     int e;
 
+    pthread_condattr_init(&ca); pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);     /* the car sets its clock while running */
+    pthread_cond_init(&R.out_cv, &ca);
     R.coid = coid;
     memset(&parm, 0, sizeof parm);
     parm.vusb = USB_VERSION; parm.vusbd = USBD_VERSION;

@@ -7,10 +7,8 @@ a 5 GHz access point and passes Ethernet frames to and from the CIC's interface 
 **State (2026-12-30): two halves.**
 **Everything above the radio works end to end in the emulator against simulated phones: joining, the WPA2 handshake,
 encryption, the gate, the CIC's own network stack behind it.**
-**The radio itself starts from rtw88's knowledge alone, sends our beacon and answers probe requests, but an open
-problem remains: in some periods of a minute or more, and in some whole runs, the Mac next to it neither finds the
-network nor gets our answers, while we still receive the Mac's probe requests. The cause is not found (see "The open
-problem with the radio"). No real phone has joined yet; never run on a car.**
+**The radio starts from rtw88's knowledge alone, and the Mac next to it finds the network in every scan (92 of 92 with
+both faults below fixed). No real phone has joined yet; never run on a car.**
 
     phone ~ stick - cicwlan - /dev/cicnet - devn-cicnet.so in io-net - en1 (192.168.50.1)
               USB:  radio_usb.c (libusbdi)   chip.c (the chip)
@@ -71,7 +69,7 @@ plays the phones and does its side of the handshake and of the encryption with P
     ... on the phone: join the network of var/cicwlan-phone/wifi.conf ...
     sh car/wifi/net/cicwlan/tests/phone.sh stop SSHPORT QMPSOCKET
 
-First see whether the phone lists the network at all and keeps listing it for some minutes (the open problem below).
+First see whether the phone keeps listing the network for some minutes.
 Expected then: the phone joins and says "no internet"; its address is `192.168.50.2`; `status` shows `devices=1 joined=1`.
 From the unit, `ping 192.168.50.2` is answered. From the phone, `192.168.50.1` answers ping; port 22 is refused
 until an sshd listens on `192.168.50.1` (ours listens on the cable address only: see DESIGN.md); telnet and FTP stay silent.
@@ -93,35 +91,24 @@ the unit (frames are kept while it sleeps); Wi-Fi off and on at the phone; `kill
 | CIC to a simulated phone, encrypted, as fast as the CIC sends | 1.7 to 2.1 Mbit/s (AES in software on the emulated CPU, and the test's TCP connection) |
 | the unit over both sessions with the stick (48 and 39 minutes) | 0 resets, 0 watchdog failures, guard report 0 FORBIDDEN in both |
 
-## The open problem with the radio (2026-12-30, not solved)
+## Two faults in how we used the USB library (2026-12-30, fixed)
 
-Seen with the Mac 30 cm away as the only receiver; it scans for our network's name and says "found" or not.
+At first the Mac often did not find the network (5 of 42 scans; cicwifi on the same stick: 42 of 42). It was not the
+radio: a recording of the USB traffic (QEMU, `usb-host` with `pcap=`) next to our own log showed two faults in `radio_usb.c`.
 
-- In one run of 8 minutes with nothing changed (registers read every 10 s: all the same): not found for 2.6 minutes,
-  found, lost, found for 1.8 minutes, then not found for 2 minutes.
-- In two runs it was not found in 110 s after the start; in others at the first scan, 4 s after "radio ready".
-- In a run where it was not found in 10 scans we received and answered 4 of the Mac's probe requests, each within
-  5 ms. So we hear the Mac in such a period and the Mac does not hear us.
-- The chip says in every state that it puts the beacon on its way each interval (the same event bits), its queues are
-  empty, the transmit pause register is 0, the grant lines read "Wi-Fi yes, Bluetooth no".
-- The Mac's scan is a weak instrument: it keeps a found network listed for about 20 s, repeats old results when asked
-  quickly, and seems to probe channel 36 only for a name it has seen before. That explains some of the pattern, not the
-  unanswered probe answers.
+1. **Every second received frame was lost.** The receive transfers were 32 KB. The likely mechanism (inferred): the USB
+   controller needs two parts for one that large, a frame ends the first part, and the second one takes the next frame
+   without telling us. So every second probe request had no answer. With 16 KB: 10 of 10 answered, network found in 60 of
+   60 scans over three starts, then 32 of 32 over four (proven). **Rule: no receive transfer above 16 KB.**
+2. **Two transfers sent one after the other overwrote each other.** `usbd_io()` without a function to call came back
+   from an OUT transfer before the stick had taken it. The firmware never got its first message. Now each one is waited for.
 
-Tried without settling it: the antenna switch position (rtw88's for this board type is in the code now), rtw88's
-coexistence register setup (added; before it, four starts in a row after a restart were not found), "Bluetooth never"
-on the grant lines (no better; three starts without any reception), the calibration a second time.
-
-Suspects, in the order we would look: (1) the stick's Bluetooth half and the antenna path the two share on this board
-type (rtw88 has some 4000 lines of coexistence logic; we took only the register settings it ends with at 5 GHz);
-(2) what rtw88 does every 2 s and we do not: adjusting the receiver's gain to the noise, which also decides when the
-chip thinks the air is free to send; (3) the calibration by the firmware.
-A phone (or a second Wi-Fi adapter that only counts our beacons) is the next test: it tells in a minute whether the
-beacon stops.
+Not the cause, each tried alone: antenna and Bluetooth settings, "time sharing off" (H2C 0x60), our address, the
+network's name, 40 MHz, EDCA and beacon timing, more elements in the beacon, the radio tables of board type 4 instead of 2
+(same signal within 2 dB, so rtw88's choice stays).
 
 ## Known weaknesses
 
-- **The open problem above.**
 - **No real phone yet.** Everything about real radio conditions is untested: timing of the answers, sleeping phones,
   range, speed.
 - After `kill -9`, and when the stick loses its USB connection but keeps power, the chip may go on sending its beacon
