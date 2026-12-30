@@ -136,5 +136,18 @@ with it telnet, ssh and FTP — the way `rescue.py` and the `DISABLE` file get i
 3. The first load on the car is by hand over ssh, user present, not at boot, with a written test plan; `io-net`'s death there costs one restart of the unit (whether the unit resets by itself is **untested**).
 4. The module is never unloaded on the car (`umount` waits while an app holds frames, **proven**; there is no need).
 
-Tests still owed in the emulator before any of that (step 2): `io-net` ended on purpose with the HMI running, to see
-what the unit does (a halt trigger: needs a go-ahead); the module loaded together with `npm-pppmgr.so`; a run of hours.
+Built since (2026-12-30) as the app `car/apps/wifi`, without a change to the supervisor or the shim. Condition 2 differs: Wi-Fi switches
+itself off after **two** starts in a row without a good minute, not after one (a short trip would look like a bad start).
+
+Tested in the emulator (2026-12-30, **proven** there, **untested** in the car):
+
+| what | result |
+|---|---|
+| installed, not switched on | nothing is loaded at boot |
+| switched on, restart | starts by itself, also when `io-usb` comes up long after it; the marker is gone after a minute |
+| cicwlan killed; frozen | back after 2 s; ended by the supervisor after 20 s and started again; cable and HMI untouched |
+| two starts without a good minute (marker written by hand) | Wi-Fi Off, module not loaded, normal boot |
+| BMW's `npm-pppmgr.so` loaded after our module | 4000 of 4000 packets there and back, cable fine |
+| `io-net` ended on purpose | the HMI goes on, the unit does **not** reset; cable, telnet, ssh, FTP are gone until the next restart; Wi-Fi can still be switched off in the Status app |
+
+Still owed: a run of hours; `lsm-ipfilter-v4.so` next to our module (it cannot be loaded into a running `io-net` in the emulator).
