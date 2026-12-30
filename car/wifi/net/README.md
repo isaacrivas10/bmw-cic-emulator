@@ -1,14 +1,15 @@
 # cicnet: a network interface for the CIC whose "cable" is a program
 
-Step 1 of the in-house Wi-Fi driver. **State (2026-12-29): works in the emulator; never loaded on a car.**
+Step 1 of the in-house Wi-Fi driver. **State (2026-12-30): works in the emulator; never loaded on a car.**
+Step 2, the stick's driver, is [cicwlan/](cicwlan/README.md).
 
-    phone or Mac ~ stick - driver process (step 2, not written yet) - /dev/cicnet - devn-cicnet.so in io-net (BMW's) - en1
+    phone or Mac ~ stick - driver process (cicwlan/) - /dev/cicnet - devn-cicnet.so in io-net (BMW's) - en1
 
 `devn-cicnet.so` is a module for `io-net`, the CIC's network process. Loaded, it adds a normal Ethernet interface
 (`en1` in the emulator, next to the cable's `en0`): it gets an address with `ifconfig`, and every program uses it through
 ordinary sockets. The module has no hardware. Whole Ethernet frames go to and from one other program, the **driver
-process**, through the node `/dev/cicnet`. In step 2 that program runs the USB stick and the access point
-([DESIGN.md](DESIGN.md)); until then `tests/peer.c` stands in for it.
+process**, through the node `/dev/cicnet`. That program is `cicwlan` ([cicwlan/README.md](cicwlan/README.md),
+[DESIGN.md](DESIGN.md)): it runs the USB stick and the access point. For the module's own tests `tests/peer.c` stands in for it.
 
 Why two parts: code inside `io-net` can take the cable network down with it, and the starter does not start `io-net`
 again. So the module is as small as we could make it (`mod.c`, about 430 lines with its comments), and everything complicated lives in a

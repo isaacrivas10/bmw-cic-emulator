@@ -1,0 +1,124 @@
+/* wl.h -- the access point's logic, without USB and without QNX: everything in mlme.c, wpa.c, data.c and gate.c runs
+ * the same on the Mac under the sanitizers (tests/test_wl.c).
+ *
+ * Rules of this code:
+ *   - every frame from the air is hostile: no byte is read before its length was checked;
+ *   - no allocation, no waiting, no clock of its own (the caller passes the time in ms), no file;
+ *   - what leaves goes through three functions the caller gives (struct wl_ops).
+ */
+#ifndef WL_H
+#define WL_H
+#include <stdint.h>
+#include <stddef.h>
+
+#define WL_NSTA        4            /* devices at once; a fifth is refused */
+#define WL_ETH_MAX     1514
+#define WL_AIR_MAX     (24 + 2 + 4 + 8 + 8 + 1500 + 8)     /* 802.11 header, QoS, HT control, CCMP, LLC, data, MIC */
+#define WL_NPORT       16
+#define WL_PSQ         8            /* frames kept for one sleeping device */
+#define WL_NFLOW       64           /* connections the CIC opened, remembered */
+
+#define WL_JOIN_MS     10000        /* a device that has not finished joining after this gives its place back */
+#define WL_M_RETRY_MS  1000         /* handshake message again after this, */
+#define WL_M_TRIES     4            /*   at most this often */
+#define WL_PROBE_MS    10000        /* a quiet device is asked this often */
+#define WL_REUSE_MS    90000        /* only a place whose device has not been heard for this long may be given to a fifth device */
+
+enum { WL_FREE = 0, WL_AUTH, WL_ASSOC, WL_KEYED };          /* a place in the table */
+enum { WPA_IDLE = 0, WPA_M1, WPA_M3, WPA_DONE };
+
+struct wl_sta {
+    uint8_t  state, wpa, tries, ps, probe_pending, psq_n;
+    uint8_t  mac[6];
+    uint32_t t_join, t_heard, t_probe, t_msg;
+    uint8_t  rsn[42]; uint8_t rsn_len;                     /* the device's RSN element from its association */
+    uint8_t  anonce[32];
+    uint8_t  kck[16], kek[16], ntk[16];                    /* of the handshake that is running */
+    uint8_t  tk[16];                                       /* in use; replaced only by a finished handshake */
+    uint64_t replay;                                       /* counter of our last handshake message */
+    uint64_t tx_pn;                                        /* packet number of our last encrypted frame; never goes back */
+    uint64_t rx_pn[17];                                    /* highest packet number accepted, per traffic class (16 = none) */
+    uint8_t  has_ip;                                       /* it asked for its address (DHCP) */
+    uint16_t psq_len[WL_PSQ];
+    uint8_t  psq[WL_PSQ][WL_ETH_MAX];
+};
+
+struct wl_flow { uint8_t used, sta, proto; uint16_t cic_port, sta_port; uint32_t t; };
+
+struct wl;
+struct wl_ops {
+    void (*air)(struct wl *w, const uint8_t *frame, unsigned len);     /* one 802.11 frame to send (no checksum at the end) */
+    void (*up)(struct wl *w, const uint8_t *eth, unsigned len);        /* one Ethernet frame for the CIC */
+    void (*beacon)(struct wl *w, const uint8_t *frame, unsigned len);  /* the beacon changed (first time, and the sleepers' map) */
+    void (*rng)(struct wl *w, uint8_t *out, unsigned len);             /* random bytes */
+};
+
+struct wl_stats {
+    unsigned rx_short, rx_notours, rx_mgmt_bad, rx_unknown_sta, rx_plain_dropped, rx_mic_bad, rx_replay, rx_frag, rx_llc_bad;
+    unsigned gate_up_drop, gate_down_drop, up, down, dhcp, arp_answered;
+    unsigned joined, refused_full, reused, left, join_timeout, eapol_bad, mic_wrong, handshake_ignored, psq_drop, bye_ignored, rekeyed;
+    unsigned air_rx, air_tx, probes_answered;
+};
+
+struct wl {
+    struct wl_ops ops;
+    void    *user;
+    char     ssid[33]; uint8_t ssid_len;
+    uint8_t  channel;
+    uint8_t  bssid[6];                                     /* = the CIC interface's address */
+    uint8_t  pmk[32];
+    uint8_t  gtk[16];
+    uint16_t ports[WL_NPORT]; uint8_t nports;              /* TCP and UDP ports of the CIC a device may reach */
+    uint16_t seq;
+    uint8_t  tim;                                          /* bit n: the device with number n has frames waiting */
+    struct wl_sta sta[WL_NSTA];
+    struct wl_flow flow[WL_NFLOW];
+    struct wl_stats st;
+};
+
+/* wl.c */
+int  wl_init(struct wl *w, const struct wl_ops *ops, const char *ssid, const uint8_t pmk[32], const uint8_t bssid[6],
+             unsigned channel, const uint16_t *ports, unsigned nports);       /* 0, or -1 for a setting we refuse */
+void wl_rx(struct wl *w, const uint8_t *frame, unsigned len, uint32_t now);   /* a frame from the air */
+void wl_down(struct wl *w, const uint8_t *eth, unsigned len, uint32_t now);   /* a frame from the CIC */
+void wl_tick(struct wl *w, uint32_t now);                                     /* about ten times a second */
+int  wl_psk(const char *password, const char *ssid, uint8_t pmk[32]);         /* slow: 4096 rounds; -1 = password or name not allowed */
+int  wl_channel_ok(unsigned ch);                                              /* 36-48 and 149-161 only: no radar channels */
+int  wl_port_ok(unsigned port);                                               /* never telnet or FTP */
+unsigned wl_keyed(const struct wl *w);
+
+/* mlme.c */
+void     mlme_rx(struct wl *w, const uint8_t *f, unsigned len, uint32_t now);
+unsigned mlme_beacon(struct wl *w, uint8_t *out, int probe_resp, const uint8_t *to);
+struct wl_sta *sta_find(struct wl *w, const uint8_t *mac);
+void     sta_free(struct wl *w, struct wl_sta *s, int tell, unsigned reason);
+void     mlme_tick(struct wl *w, uint32_t now);
+void     mlme_tim(struct wl *w);
+void     mlme_stranger(struct wl *w, const uint8_t *mac);
+unsigned wl_rsn_ie(uint8_t *out);
+
+/* wpa.c */
+void wpa_start(struct wl *w, struct wl_sta *s, uint32_t now);
+void wpa_rx(struct wl *w, struct wl_sta *s, const uint8_t *eapol, unsigned len, uint32_t now);
+void wpa_tick(struct wl *w, struct wl_sta *s, uint32_t now);
+void wpa_prf(const uint8_t *key, unsigned klen, const char *label, const uint8_t *data, unsigned dlen, uint8_t *out, unsigned olen);
+void wpa_prf384(const uint8_t pmk[32], const uint8_t *aa, const uint8_t *spa, const uint8_t *anonce, const uint8_t *snonce, uint8_t out[48]);
+
+/* data.c */
+void data_rx(struct wl *w, const uint8_t *f, unsigned len, uint32_t now);
+void data_ctl(struct wl *w, const uint8_t *f, unsigned len, uint32_t now);
+void data_tx(struct wl *w, struct wl_sta *s, const uint8_t *eth, unsigned len, int plain);   /* now, whatever the device's sleep */
+void data_send(struct wl *w, struct wl_sta *s, const uint8_t *eth, unsigned len);            /* or kept while it sleeps */
+void data_null(struct wl *w, struct wl_sta *s);
+void data_wake(struct wl *w, struct wl_sta *s, int all);
+int  ccmp_encrypt(const uint8_t tk[16], uint64_t pn, uint8_t *frame, unsigned hdr, unsigned len, unsigned cap);   /* new length or -1 */
+int  ccmp_decrypt(const uint8_t tk[16], uint8_t *frame, unsigned hdr, unsigned len, uint64_t *pn);                /* new length or -1 */
+
+/* gate.c */
+void gate_up(struct wl *w, struct wl_sta *s, uint8_t *eth, unsigned len, uint32_t now);
+void gate_down(struct wl *w, const uint8_t *eth, unsigned len, uint32_t now);
+uint32_t gate_ip(const struct wl *w, const struct wl_sta *s);          /* 192.168.50.2 + its place, host byte order */
+#define WL_CIC_IP 0xc0a83201u                                          /* 192.168.50.1 */
+
+static inline unsigned wl_sta_idx(const struct wl *w, const struct wl_sta *s) { return (unsigned)(s - w->sta); }
+#endif

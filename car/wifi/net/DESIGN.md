@@ -1,8 +1,25 @@
-# Step 2: the driver process (design, not built)
+# Step 2: the driver process (the design, and what was built)
 
 Step 1 gave the CIC an Ethernet interface whose frames come from and go to `/dev/cicnet` ([README.md](README.md)).
 Step 2 is the program on the other side: it runs the RTL8821CU stick as an access point for up to four devices.
 Labels: **proven** = seen in a file or a test of ours, **inferred**, **untested**.
+
+## 0. Built 2026-12-30 (`cicwlan/`, [its README](cicwlan/README.md)), against this plan
+
+| planned | built |
+|---|---|
+| one process, one loop, pulses; libusbdi's thread only queues (§1) | as planned (`main.c`, `radio_usb.c`); a failure of the stick is only noted where it happens and acted on from the clock pulse, outside the access point's code |
+| handover through `/dev/cicnet` (§1) | as planned; **proven** in the emulator with SIGKILL during traffic and with the stick removed |
+| 4 stations, fifth refused, 90 s rule (§2) | as planned and decided; **proven** on the Mac (`test_wl.c`) and with simulated phones in the emulator |
+| a station leaves when it says goodbye (§2) | **changed**: a device that has its keys keeps its place whatever unprotected frame names it; only a finished new handshake replaces its keys. A goodbye from a keyed device is counted and ignored; its place falls under the 90 s rule |
+| Mbed TLS for all cryptography (§3) | as planned; plus `mbedtls_ccm` for the frames: the chip encrypts nothing |
+| handshake checked against published values and a real `wpa_supplicant` (§3) | published values for the key derivation (802.11 PRF) and CCMP: **proven**. No `wpa_supplicant` on the Mac: instead the phone's side written twice more, in C and in Python with other libraries. A real phone: **untested** |
+| chip start-up from rtw88, tables as data (§4) | came up from rtw88 alone (**proven**: beacon found by the Mac, probe requests answered), **but in some periods the Mac does not hear it; not solved**, see cicwlan/README.md "The open problem with the radio". Taken as data: the start-up tables, the power sequences, **and rtw88's register and bit names with their numbers** (`reg.h` and part of `rtw8821c.h`), all in the generated `rtw8821c_data.h` |
+| 20 MHz first, 40 MHz as an option | 20 MHz with 802.11a rates only. 40 MHz needs 802.11n, and with it block acknowledgements and reordering: not built; `width=40` is refused |
+| the gate (§5) | as planned, stricter: ARP in both directions is answered by cicwlan (the CIC never sees a device's ARP), IP packets with options and pieces of packets are dropped, a frame from the CIC goes to the device that holds the IP address now |
+| ssh on `192.168.50.1` by a second `ListenAddress` (§5) | **not done**: it is a change to sshd's configuration, outside this step. Until then port 22 on Wi-Fi is refused by the CIC |
+| start from the supervisor (§6) | nothing built for it, as decided |
+| sleeping phones | **added**: frames for a device that says it sleeps are kept (8 each) and announced in the beacon |
 
 ## 1. One process, one loop
 
@@ -37,10 +54,10 @@ A fixed table of 4 entries: address, association number 1-4, state (joining / ke
 - A fifth device gets the association answer "no room" (status 17). No entry is ever taken from a device for being quiet.
 - An entry in state *joining* that does not finish the handshake within 10 s is freed (else four failed attempts would fill the table).
 - An entry is freed when its device says goodbye (deauthentication, disassociation) or joins again.
-- **Open, the user decides:** a device that left without saying goodbye (out of range, switched off) keeps its entry for
-  ever under these rules, and after four such devices nobody can join. cicwifi's rule was: ask a quiet device every few
-  seconds, and only one that has not answered for a set time *can be replaced when another device needs the place*.
-  Proposed: the same, with 90 s. Nobody is dropped by a timer; a place is reused only when it is needed and its device does not answer.
+- **Decided by the user 2026-12-30:** a device that left without saying goodbye (out of range, switched off) keeps its
+  place. It is reused only when a fifth device wants in **and** the holder has been asked and not heard for 90 s. A quiet
+  device is asked every 10 s (a sleeping one through the beacon). No device is dropped by a timer, and no place is taken
+  from a device that answers.
 - Each device has its own session key: WPA2 derives one per device from the password and two random numbers (PTK).
   One password for all, as now. Separate passwords per device are possible (try each on handshake message 2) if wanted.
 - Devices do not see each other: frames from one device to another are not passed on (only device ↔ CIC).
@@ -74,8 +91,8 @@ SDK's compiler; not proposed.
   `third_party/bmw-cic-mmi` and nothing from `radio_rtl.c`.
 - **Firmware:** `rtw88/rtw8821c_fw.bin` from linux-firmware at a fixed commit, with `LICENCE.rtlwifi_firmware.txt`
   (Realtek, 2010): redistribution of the unmodified binary is allowed with the notice; no modification, no reverse
-  engineering; a patent licence for use with an open-source operating system only (**proven** from the copy of that text
-  in `car/wifi/build/fw/`; that the upstream file is word for word the same is **untested**). QNX is not open source: the
+  engineering; a patent licence for use with an open-source operating system only (**proven**: firmware and licence text were fetched
+  from linux-firmware, tag 20241210, into `cicwlan/fw/`; the firmware has the same SHA-256 as the earlier copy). QNX is not open source: the
   patent sentence is a point for the user. The file is loaded into the stick, not into the CIC.
 - Access-point mode with this chip and firmware works (**proven** by cicwifi with the real stick in the emulator, 5 GHz).
 
