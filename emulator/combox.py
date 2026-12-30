@@ -29,6 +29,7 @@ import sys
 import tarfile
 import threading
 import time
+import wave
 import zipfile
 
 import combox_swe
@@ -197,9 +198,9 @@ def build():
 class Bluetooth(threading.Thread):
     """the Bluetooth chip on its serial line and its line for the sound of calls (TCP port), and a phone.  bt.bin: what the Combox sends the chip,
     bt.log: both directions, in words, heard.wav: what the phone heard in the last call"""
-    def __init__(self, q: Qemu, out: str, visits: bool, songs=(), line: int = 0):
+    def __init__(self, q: Qemu, out: str, visits: bool, songs=(), line: int = 0, microphone: str = 'none'):
         super().__init__(daemon=True)
-        self.visits, self.songs, self.line = visits, songs, line
+        self.visits, self.songs, self.line, self.microphone = visits, songs, line, microphone
         if not importlib.util.find_spec('bumble'):
             raise SystemExit("the simulated Bluetooth chip needs Bumble: pip install 'bumble==0.0.236' (or this project with [combox])")
         self.q, self.out, self.phone = q, out, None
@@ -220,7 +221,7 @@ class Bluetooth(threading.Thread):
             self.phone = phone
             if self.visits:
                 self.visit = self.loop.create_task(phone.visit())
-        await combox_bt.serve(self.q.key_path, ADDRESS, copy, ready, self.songs, self.line, os.path.join(self.out, 'heard.wav'))
+        await combox_bt.serve(self.q.key_path, ADDRESS, copy, ready, self.songs, self.line, os.path.join(self.out, 'heard.wav'), self.microphone)
 
     def do(self, what, timeout: float = 40):
         """what(phone), in the phone's thread; its result, or the error"""
@@ -235,14 +236,15 @@ class Bluetooth(threading.Thread):
 
 class Combox:
     """the Combox in its own emulator, without a window, and what is behind it (Bluetooth).  link: TCP port of the CIC's end of the network; songs: the phone's;
-    heard: its sound goes to the system's default output, as the CIC's with a window"""
+    heard: as the CIC's with a window, its sound goes to the system's default output, and in a call the system's microphone is the car's ([sound] in cic.toml)"""
     def __init__(self, out: str, link: int = 0, songs=(), heard: bool = False):
         os.makedirs(out, exist_ok=True)
         line = free_ports(1)[0]
         self.q = Qemu(paths.QEMU_BIN, IMAGE, out, False, ['-chardev', 'socket,id=callsound,host=127.0.0.1,port=%d,server=on,wait=off' % line] + ([
             '-chardev', 'socket,id=most,host=127.0.0.1,port=%d,reconnect-ms=500' % link, '-device', 'cic-hostpipe,chardev=most,addr=0x06000000'] if link else []), sound=Qemu.sound(heard, 'combox-'))
         try:
-            self.bt = Bluetooth(self.q, out, visits=bool(link), songs=songs, line=line)      # beside a CIC the phone pairs by itself
+            self.bt = Bluetooth(self.q, out, visits=bool(link), songs=songs, line=line,      # beside a CIC the phone pairs by itself
+                                microphone='none' if cfg.sound.input == 'auto' and not heard else cfg.sound.input)
         except BaseException:
             self.q.stop()
             raise
@@ -299,7 +301,7 @@ def most(*messages) -> str:
 
 def test() -> int:
     """does the Combox boot, are its services on the network, and does a phone work with it as the CIC would use it: search, pair with a PIN, calls and
-    their sound, which goes to a file here: tones, one from the other end of the call, one in the car"""
+    their sound, which goes to a file here: a tone from the other end of the call, beeps in the car (BMW's noise suppression takes a steady tone for noise)"""
     services = {'5400': 'Bluetooth', '5001': 'telephone, built in', '5002': 'telephone over Bluetooth', '5003': 'second phone', '5100': 'phone book', '2600': 'microphone',
                 '240E': 'music over Bluetooth', 'DC02': 'online connections', 'DD02': 'online data', 'DD03': 'online data, provisioning'}
     pids, seen, caller, contact = 'pidin -F "PIDS %a %N"', {}, '+493023125009', '+493023125002'
@@ -323,14 +325,27 @@ def test() -> int:
     def ring(bt):
         wait(bt, 'hands-free', 30)
         time.sleep(4)
-        for name, hertz in (('voice', far), ('microphone', near)):       # one second, over and over
-            setattr(bt.phone.sound, name, array.array('h', (int(6000 * math.sin(2 * math.pi * hertz * i / 11025)) for i in range(11025))))
+
+        def tone(hertz, first, n):
+            return array.array('h', (int(6000 * math.sin(2 * math.pi * hertz * i / 11025)) for i in range(first, first + n)))
+
+        def listen(over):
+            """in place of the computer's microphone: a beep of 0.3 s in every 0.75 s, in the computer's time"""
+            start, said = time.time(), 0
+            while not over.wait(0.02):
+                n = int((time.time() - start) * 11025) - said
+                microphone.got(array.array('h', (s if (said + i) % 8269 < 3307 else 0 for i, s in enumerate(tone(near, said, n)))).tobytes())
+                said += n
+        microphone = bt.phone.sound.microphone
+        microphone.which, microphone.listen = 'test', listen
+        bt.phone.sound.voice = tone(far, 0, 11025)                       # one second, over and over
         bt.do(lambda phone: phone.ring(caller))
         time.sleep(3)
 
     def talk(bt):
         time.sleep(9)
-        seen['heard'] = quarters(os.path.join(bt.out, 'heard.wav'))
+        with wave.open(os.path.join(bt.out, 'heard.wav')) as w:
+            seen['heard'] = array.array('h', w.readframes(w.getnframes()))
 
     def look(bt):
         wait(bt, 'call ended', 5)
@@ -378,10 +393,13 @@ def test() -> int:
                ('call states as in the car: ringing 1, call 2, none 0, dialling 3, call 2', [x for i, x in enumerate(states) if i == 0 or x != states[i - 1]] == [0, 1, 2, 0, 3, 2], str(states))]
     out = quarters(wav)
     first = next((i for i, (peak, hertz, _) in enumerate(out) if peak and abs(hertz - far) <= 4 and abs(peak - 6000) < 120), 0)
-    voice, driver = out[first:first + 28], [hertz for peak, hertz, _ in seen.get('heard', []) if peak > 1000]
+    voice, phone = out[first:first + 28], seen.get('heard', [])
+    parts = [phone[i:i + 551] for i in range(11025, len(phone) - 551, 551)]                    # 50 ms each, after the first second
+    driver = [20 * sum(a < 0 <= z for a, z in zip(p, p[1:])) if max(map(abs, p)) > 1000 else 0 for p in parts]      # their frequency, 0: quiet
+    beeps = [hertz for hertz in driver if hertz]
     checks += [("BMW's ringtone plays until then", sum(peak > 5000 for peak, _, _ in out[:first]) >= 8, str(out[:first])),
                ('the other end of the call comes out of the speakers, without a gap', len(voice) == 28 and all(abs(hertz - far) <= 8 and abs(peak - 6000) < 600 for peak, hertz, _ in voice), str(voice)),
-               ('the voice in the car reaches the phone', len(driver) >= 12 and sum(abs(hertz - near) <= 12 for hertz in driver) >= len(driver) * 0.6, str(driver))]
+               ('the voice in the car reaches the phone', len(driver) * 0.25 < len(beeps) < len(driver) * 0.65 and sum(abs(hertz - near) <= 20 for hertz in beeps) >= len(beeps) * 0.6, str(driver))]
     for what, ok, got in checks:
         console.good('PASS ' + what) if ok else console.bad('FAIL %s: %s' % (what, got or 'no'))
     return 0 if all(ok for _, ok, _ in checks) else 1

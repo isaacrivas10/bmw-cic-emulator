@@ -38,5 +38,5 @@ the hardware is faked.
 
 - Media (USB, disc): their sound goes through the DSPs (`dm642`, `dra300`), not through `io-audio`.
 - `FABSys1`, `FABSys2`, `FABDMB`: which connections they belong to is not known, so they are silent. Their rate and voices are ASSUMED (44100 Hz, stereo).
-- The microphone: `FACBMIC` records, in time, but only silence; nothing takes the computer's microphone yet.
+- The CIC's own microphone: `FACBMIC` records, in time, but only silence. The computer's microphone goes to the Combox, for calls ([COMBOX-EMULATION.md](COMBOX-EMULATION.md)).
 - Heard on a Mac's loudspeakers (the tones, 2026-12-29); on Linux not tried (UNTESTED).

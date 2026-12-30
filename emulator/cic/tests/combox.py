@@ -25,7 +25,7 @@ def run(t: Test) -> int:
         return t.finish()
     wav = os.path.join(t.out, 'combox-sound.wav')
     # from cold, as the car: a CIC from a snapshot has sent some of its first messages before the Combox was there (COMBOX-EMULATION.md, packet channel)
-    with t.emu(snapshot='off', env={'CIC_COMBOX_START': '1', 'CIC_SOUND_OUTPUT': 'driver=wav,path=' + os.path.join(t.out, 'sound.wav')}) as e:
+    with t.emu(snapshot='off', env={'CIC_COMBOX_START': '1', 'CIC_SOUND_INPUT': 'none', 'CIC_SOUND_OUTPUT': 'driver=wav,path=' + os.path.join(t.out, 'sound.wav')}) as e:
         c = e.ctl
 
         def phone(event='', secs=30):

@@ -25,7 +25,7 @@ Its files ship with the example car (`firmware/profiles/f13-us/data/combox`) and
 - **PROVEN-EMU: a simulated phone works with it as with the car** (next section): search, pairing with a PIN, phone book, calls in both directions.
 - **PROVEN-EMU: the CIC uses it** (next section), and plays the phone's music through it ("Bluetooth music").
 - **PROVEN-EMU: calls are heard**, both ways ("The sound of a call").
-- **Next:** the phone book on the CIC, a real microphone.
+- **Next:** the phone book on the CIC.
 
 ## Beside the CIC
 
@@ -123,9 +123,12 @@ PROVEN-EMU, all of it BMW's software (`sss.cfg`, its log `/dev/shmem/sss.log`):
 - **The channels** of the Combox's sound hardware (PROVEN, `sss.cfg`): it records MicIN, six voices at 11025 Hz, 1 and 2 the microphones, 6 the Bluetooth chip, the other end of the call. It plays
   MicOut, two voices, 1 for the speakers, 2 for the Bluetooth chip, the driver's voice. (3 and 4 of MicIN: from the MOST network, for speech recognition.)
 - **Our end of it:** `CallSound` in `combox_bt.py`. The other end of a call says a text over and over (`combox_voice.wav`, made with espeak-ng); what the phone hears of the last call is in
-  `heard.wav` beside the Combox's log. The car's microphone is silent, except in the test.
-- Measured with tones: 500 Hz from the other end comes out of the speakers at 500 Hz, at its own level, without a gap; 600 Hz in the car reaches the phone as 600 Hz. BMW's noise
-  suppression turns a steady tone in the car down after some seconds.
+  `heard.wav` beside the Combox's log.
+- **The microphone:** `Microphone` in `combox_bt.py` opens the computer's (PortAudio, through `sounddevice`; QEMU 11.1.4 has no input on macOS) during a call and hands it to both microphones of MicIN.
+  Up to 0.3 s is kept between the two clocks; missing sound is silence. macOS blocks the opening until the user has answered its question (seen 2026-12-30), so a thread of its own does it.
+  The test feeds beeps in the computer's time in its place. Speech fed the same way (2026-12-30, PROVEN-EMU) arrives for a whole call, 0.1 s later; while the other end talks too, BMW's
+  software lowers it. A steady tone lasts some 2.5 s, then the phone hears something as loud, but no longer regular: BMW's noise suppression (INFERRED). A person's voice through a real microphone: UNTESTED.
+- Measured with tones: 500 Hz from the other end comes out of the speakers at 500 Hz, at its own level, without a gap; 600 Hz in the car reaches the phone as 600 Hz.
 - It takes much arithmetic. QEMU was too slow for it until patches 0046 and 0047: a call takes about 70 % of a host core (it was 100 %,
   with half of the sound lost).
 

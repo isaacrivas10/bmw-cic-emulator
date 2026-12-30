@@ -10,6 +10,8 @@ import os
 import shutil
 import struct
 import subprocess
+import sys
+import threading
 import wave
 from types import SimpleNamespace
 
@@ -21,6 +23,8 @@ from bumble.hci import LmpFeatureMask as F
 from bumble.host import Host
 from bumble.link import LocalLink
 from bumble.transport.common import AsyncPipeSink
+
+from cic import console
 
 log = logging.getLogger('combox.bt')
 BCCMD = 0xFC00                                                   # CSR's own command: 0xC2, then type, length, number, variable, status (16 bits each), data
@@ -525,6 +529,68 @@ class Music:
         self.remote.notify_playback_status_changed(self.delegate.playback_status)
 
 
+class Microphone:
+    """this computer's microphone as the car's, open only during a call.  which: "auto" the system's default input, "none" silence, or a device's name or a part
+    of it.  Everything that waits is done by a thread of its own: macOS asks the user at the first call, and opening lasts until the answer"""
+    RATE, KEPT = 11025, 2 * 11025 * 3 // 10                      # bytes kept for the emulator: 0.3 s
+
+    def __init__(self, which: str = 'none'):
+        self.which, self.on, self.sound, self.lock = which, None, bytearray(), threading.Lock()
+
+    def open(self):
+        self.close()
+        if self.which != 'none':
+            self.on = threading.Event()                          # this call; set at its end
+            threading.Thread(target=self.listen, args=(self.on,), daemon=True).start()
+
+    def close(self):
+        if self.on:
+            self.on.set()
+            self.on = None
+        with self.lock:
+            self.sound.clear()
+
+    def got(self, data: bytes):
+        """the computer's clock is not the emulator's: what is too much goes"""
+        with self.lock:
+            self.sound += data
+            if len(self.sound) > self.KEPT:
+                del self.sound[:len(self.sound) - self.KEPT // 2]
+
+    def take(self, n: int) -> array.array:
+        """the next n samples; silence for what is not there"""
+        with self.lock:
+            part = bytes(self.sound[:2 * n])
+            del self.sound[:2 * n]
+        return array.array('h', part.ljust(2 * n, b'\0'))
+
+    def listen(self, over: threading.Event):
+        seen = [0, False]                                        # samples, one of them not 0
+
+        def got(data, frames, *_):
+            if not over.is_set():
+                data = bytes(data)
+                seen[0], seen[1] = seen[0] + frames, seen[1] or any(data)
+                self.got(data)
+        try:
+            import sounddevice                                   # OSError: no PortAudio on this computer
+            sounddevice._terminate()                             # its list of devices is from its start; a headset may have come since
+            sounddevice._initialize()
+            name = None if self.which == 'auto' else self.which
+            with sounddevice.RawInputStream(samplerate=self.RATE, channels=1, dtype='int16', device=name, callback=got):
+                if over.is_set():
+                    return                                       # allowed only after the call
+                console.say('The caller hears your microphone (%s) until the call ends.' % sounddevice.query_devices(name, 'input')['name'])
+                if not over.wait(3) and not seen[1]:
+                    console.warn('The microphone gives only silence%s' % (': allow it for the program you started cic in (System Settings, Privacy & Security, Microphone).'
+                                                                         if seen[0] and sys.platform == 'darwin' else '.'))
+                over.wait()
+        except ImportError:
+            console.warn("The caller hears silence: your microphone needs sounddevice: pip install 'sounddevice>=0.5,<1'")
+        except Exception as e:                                   # no input, none of this name, none for this rate
+            console.warn('The caller hears silence: the microphone does not open: %s' % e)
+
+
 class CallSound:
     """the sound of a call, on the line between the Bluetooth chip and the Combox's sound hardware (QEMU 0043, "callsound"): 11025 Hz, 16 bits.
     For every sample of the driver's voice that comes, two go back: the car's microphone and the other end of the call.  The other end is heard only
@@ -532,11 +598,11 @@ class CallSound:
     RATE = 11025
     VOICE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'combox_voice.wav')
 
-    def __init__(self, phone, heard: str):
+    def __init__(self, phone, heard: str, microphone: Microphone):
         self.phone, self.heard, self.file, self.at = phone, heard, None, 0
         with wave.open(self.VOICE) as w:
             self.voice = array.array('h', w.readframes(w.getnframes()))      # what the other end says, over and over
-        self.microphone = array.array('h')                       # what is said in the car, over and over; empty: silence
+        self.microphone = microphone
 
     def part(self, sound, n):
         return array.array('h', (sound[i % len(sound)] for i in range(self.at, self.at + n))) if sound else array.array('h', bytes(2 * n))
@@ -547,9 +613,11 @@ class CallSound:
         if on and not self.file:
             self.file, self.at = wave.open(self.heard, 'wb'), 0
             self.file.setparams((1, 2, self.RATE, 0, 'NONE', None))
+            self.microphone.open()
         elif self.file and not on:
             self.file.close()
             self.file = None
+            self.microphone.close()
         return on
 
     async def run(self, port: int):
@@ -569,11 +637,13 @@ class CallSound:
                 if on:
                     self.file.writeframes(said)
                 both = array.array('h', bytes(4 * n))
-                both[0::2], both[1::2] = self.part(self.microphone, n), self.part(self.voice if on else None, n)
+                both[0::2], both[1::2] = self.microphone.take(n), self.part(self.voice if on else None, n)
                 self.at += n
                 writer.write(both.tobytes())
         except (asyncio.IncompleteReadError, ConnectionError):
             pass                                                 # the emulator ended
+        finally:
+            self.microphone.close()
 
 
 class PhoneDevice(Device):
@@ -762,9 +832,9 @@ class Uart:
             pass                                                 # the emulator ended
 
 
-async def serve(path: str, address: str, copy, ready, songs=(), line: int = 0, heard: str = ''):
+async def serve(path: str, address: str, copy, ready, songs=(), line: int = 0, heard: str = '', microphone: str = 'none'):
     """the chip on the serial line of the emulator, the socket `path`; what the Combox sends also goes to the file `copy`; ready(phone) when it runs.
-    line: TCP port of the chip's line for the sound of calls; heard: file for what the phone hears"""
+    line: TCP port of the chip's line for the sound of calls; heard: file for what the phone hears; microphone: see Microphone"""
     while True:
         try:
             reader, writer = await asyncio.open_unix_connection(path)
@@ -775,7 +845,7 @@ async def serve(path: str, address: str, copy, ready, songs=(), line: int = 0, h
     chip = Chip('chip', link=link, public_address=address)
     chip.host = uart
     phone = Phone(link, songs)
-    phone.sound = CallSound(phone, heard)
+    phone.sound = CallSound(phone, heard, Microphone(microphone))
     await phone.start()
     ready(phone)
     line = asyncio.get_running_loop().create_task(phone.sound.run(line))

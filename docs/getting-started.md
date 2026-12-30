@@ -6,7 +6,7 @@ From a fresh clone to a booted emulator, on macOS or Linux (also in WSL2 on Wind
 
 | item | for | where it goes |
 |---|---|---|
-| Python 3.12+ | the `cic` command | a venv in the repo: `python3 -m venv .venv && .venv/bin/pip install -e '.[combox]'` (`[combox]`: the simulated Bluetooth chip and phone) |
+| Python 3.12+ | the `cic` command | a venv in the repo: `python3 -m venv .venv && .venv/bin/pip install -e '.[combox]'` (`[combox]`: the simulated Bluetooth chip and phone, and your microphone for its calls) |
 | QEMU build dependencies (macOS, Homebrew: ninja, pkg-config, glib, pixman, libpng; Linux: below), curl, tar, patch | the patched QEMU | `cic qemu build` downloads QEMU 11.1.4 (hash-pinned) and applies `emulator/qemu/patches/` |
 | Docker | the guest and car binaries are cross-built in a container | build the image once: `docker build --platform linux/386 -t bmw-cic-sh4-sdk:qnx632 sdk/` |
 | QNX Software Development Platform 6.3.2 (SH-4 target) | the cross compiler, mounted read-only into that container | unpacked at `third_party/downloads/qnx632-sdk` (you obtain it; it is not redistributable). Official source: QNX's Download Center lists "QNX Momentics 6.3.2 [EOL]" under Legacy Products, [QNX Momentics Development Suite 6.2 and 6.3](https://www.qnx.com/download/group.html?programid=9193) (end of life since 31 Dec 2022); its download page asks for a myQNX login (whether an account without a 6.3.2 licence may download it is not known). No other official source is known. To unpack, see below |
@@ -17,7 +17,7 @@ On Debian or Ubuntu, also in WSL2:
 
 ```sh
 sudo apt-get install -y build-essential ninja-build pkg-config libglib2.0-dev libpixman-1-dev libpng-dev libslirp-dev libgtk-3-dev \
-    flex bison python3-venv git curl tar xz-utils patch perl netcat-openbsd iproute2 lsof ffmpeg libarchive-tools
+    flex bison python3-venv git curl tar xz-utils patch perl netcat-openbsd iproute2 lsof ffmpeg libarchive-tools libportaudio2
 ```
 
 `libslirp-dev` gives the emulated unit its network, `libgtk-3-dev` the window (WSLg shows it on Windows). In WSL2, keep the clone in the Linux
@@ -95,7 +95,11 @@ simulated phone pairs by itself. To have it called, from a second terminal (`cic
 cic ctl phone ring +493023125009
 ```
 
-It rings on your computer's speakers. Accept the call on the CIC and a voice talks to you; your computer's microphone is not used.
+It rings on your computer's speakers. Accept the call on the CIC and a voice talks to you.
+
+Your computer's microphone (the system's default input) is the car's while a call is on, and only then; without a window it is never used. macOS asks once whether the program you
+started `cic` in may use it. What the caller heard of the last call is in `heard.wav`, in the directory the terminal names when the Combox starts; the next
+call replaces it, nothing leaves your computer. To choose another microphone or none: `[sound] input` in `emulator/cic.toml`, or `CIC_SOUND_INPUT=none` for one run.
 
 Its music: in the options of the Bluetooth page (controller to the right), "Configure Bluetooth", tick "Bluetooth audio" once, before the phone is paired. Then choose the
 phone under CD/Multimedia, External devices: it plays a short melody on your computer's speakers. `+`, `-` and `M` in the window are the volume knob. `cic ctl phone play FILE`
