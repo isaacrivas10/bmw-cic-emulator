@@ -84,6 +84,7 @@ static int out(int kind, const uint8_t *frame, unsigned len)
 }
 int  radio_tx(const uint8_t *frame, unsigned len) { return T.up ? out(0, frame, len) : -1; }
 void radio_flush(void) { }
+void radio_report(char *out, unsigned size) { if (size) *out = 0; }
 int  radio_room(void) { return 1; }
 int  radio_beacon(const uint8_t *frame, unsigned len) { return T.up ? out(1, frame, len) : -1; }
 void radio_tick(void) { }

@@ -193,6 +193,21 @@ static int up_tcp(struct phone *p, uint32_t src, uint32_t dst, unsigned sp, unsi
     ph_eth(p, e, mk_ip(e, BSSID, p->mac, src, dst, 6, t, mk_tcp(t, sp, dp)));
     return nup > before;
 }
+/* both check sums of an IPv4 TCP packet in an Ethernet frame: set them (1) or say whether they are right (0) */
+static int sum_ok(uint8_t *e, int set)
+{
+    unsigned tot = e[16] << 8 | e[17], n = tot - 20, i; uint32_t s;
+    uint8_t *ip = e + 14, *l = ip + 20;
+    if (set) ip[10] = ip[11] = l[16] = l[17] = 0;
+    for (s = 0, i = 0; i < 20; i += 2) s += ip[i] << 8 | ip[i + 1];
+    while (s >> 16) s = (s & 0xffff) + (s >> 16);
+    if (set) { ip[10] = ~s >> 8; ip[11] = ~s; } else if (s != 0xffff) return 0;
+    for (s = 6 + n, i = 12; i < 20; i += 2) s += ip[i] << 8 | ip[i + 1];
+    for (i = 0; i < n; i++) s += i & 1 ? l[i] : l[i] << 8;
+    while (s >> 16) s = (s & 0xffff) + (s >> 16);
+    if (set) { l[16] = ~s >> 8; l[17] = ~s; } else if (s != 0xffff) return 0;
+    return 1;
+}
 static unsigned mk_dhcp(struct phone *p, uint8_t *e, unsigned type, uint32_t want)
 {
     uint8_t u[8 + 260], *b = u + 8, *q;
@@ -207,7 +222,7 @@ static unsigned mk_dhcp(struct phone *p, uint8_t *e, unsigned type, uint32_t wan
 int main(void)
 {
     struct phone ph[6], *a = &ph[0], *b = &ph[1];
-    uint8_t f[WL_AIR_MAX + 64], e[WL_ETH_MAX + 64], t[1600], x[64];
+    uint8_t f[WL_AIR_MAX + 64], e[WL_ETH_MAX + 64], t[1600], x[64], x2[WL_ETH_MAX + 64];
     unsigned i, j, n, k;
     uint64_t pn;
     int r;
@@ -309,7 +324,26 @@ int main(void)
     OK(nup == k + 2);
     memcpy(t, "\x05\x00\x00\x00\x00\x00\x00\x00", 8); ph_eth(a, e, mk_ip(e, BSSID, a->mac, IP(a), WL_CIC_IP, 1, t, 8)); OK(nup == k + 2);    /* ICMP redirect */
 
+    CASE("ssh goes to the cable address and its answers come back from 192.168.50.1, check sums right at every length and value");
+    for (i = 0; i < 3000; i++) {
+        unsigned len = 20 + i % 1441, z;                /* 20 to 1460 bytes behind the IP header */
+        clr(); mk_tcp(t, 1024 + i * 7 % 60000, 22); for (z = 20; z < len; z++) t[z] = z * 31 + i;
+        t[4] = i * 77; t[5] = i >> 3;
+        n = mk_ip(e, BSSID, a->mac, IP(a), WL_CIC_IP, 6, t, len); sum_ok(e, 1); OK(sum_ok(e, 0));
+        ph_eth(a, e, n);
+        OK(nup == 1 && uplen[0] == n && up[0][30] == 169 && up[0][31] == 254 && up[0][32] == 199 && up[0][33] == 99 && !memcmp(up[0] + 26, e + 26, 4) && sum_ok(up[0], 0) && !memcmp(up[0] + 52, e + 52, n - 52));
+        mk_tcp(t, 22, 1024 + i * 7 % 60000); for (z = 20; z < len; z++) t[z] = z * 13 + i;
+        n = mk_ip(e, a->mac, BSSID, WL_CABLE_IP, IP(a), 6, t, len); sum_ok(e, 1); wl_down(&W, e, n, T);
+        k = ph_recv(a, x2); OK(k == n && !memcmp(x2 + 26, "\xc0\xa8\x32\x01", 4) && sum_ok(x2, 0) && !memcmp(x2 + 30, e + 30, 4) && !memcmp(x2 + 52, e + 52, n - 52));
+    }
+    clr(); n = mk_ip(e, a->mac, BSSID, WL_CABLE_IP, IP(a), 6, t, mk_tcp(t, 23, 5555)); wl_down(&W, e, n, T); OK(nair == 0);       /* telnet's answers: no */
+    n = mk_ip(e, a->mac, BSSID, WL_CABLE_IP, IP(a), 17, t, mk_udp(t, 22, 5555, 20)); wl_down(&W, e, n, T); OK(nair == 0);
+    n = mk_ip(e, a->mac, BSSID, WL_CABLE_IP, IP(a), 6, t, mk_tcp(t, 22, 5555)); e[20] = 0x20; wl_down(&W, e, n, T); OK(nair == 0);  /* a piece of a packet */
+    n = mk_ip(e, a->mac, BSSID, WL_CABLE_IP, IP(a), 6, t, 12); wl_down(&W, e, n, T); OK(nair == 0);
+    clr();
+
     CASE("the gate, CIC to device: every row; answers to what the CIC opened");
+    W.st.down = 0;
     clr();
     OK(!up_tcp(a, IP(a), WL_CIC_IP, 5555, 30000));
     n = mk_ip(e, a->mac, BSSID, WL_CIC_IP, IP(a), 6, t, mk_tcp(t, 30000, 5555)); wl_down(&W, e, n, T);

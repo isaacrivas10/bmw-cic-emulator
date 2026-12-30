@@ -19,6 +19,7 @@ void app_radio_down(void) { up = 0; printf("radio down\n"); }
 static unsigned back, wrong, next, gaps; static double t_back;
 void app_rx(const uint8_t *f, unsigned len) { if (!memcmp(f + 4, mac, 6)) { unsigned s = f[22] >> 4 | f[23] << 4; back++; if (len != 1564 || f[1000] != 0x5a) wrong++; if (s != next) { if (gaps++ < 12) printf("  after %u came %u\n", next - 1, s); } next = s + 1; t_back = now(); } }
 void app_log(const char *fmt, ...) { va_list a; va_start(a, fmt); vprintf(fmt, a); va_end(a); printf("\n"); fflush(stdout); }
+void app_beat(void) { }
 unsigned app_channel(void) { return 36; }
 const uint8_t *app_mac(void) { return mac; }
 const uint8_t *app_firmware(unsigned *len) { *len = fwlen; return fw; }

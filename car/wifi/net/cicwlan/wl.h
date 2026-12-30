@@ -58,6 +58,7 @@ struct wl_stats {
     unsigned gate_up_drop, gate_down_drop, up, down, dhcp, arp_answered;
     unsigned joined, refused_full, reused, left, join_timeout, eapol_rx, eapol_bad, mic_wrong, handshake_ignored, psq_drop, bye_ignored, rekeyed;
     unsigned air_rx, air_tx, probes_answered;
+    unsigned up_bytes, down_bytes;                         /* of the packets that passed the gate */
 };
 
 struct wl {
@@ -119,6 +120,7 @@ void gate_up(struct wl *w, struct wl_sta *s, uint8_t *eth, unsigned len, uint32_
 void gate_down(struct wl *w, const uint8_t *eth, unsigned len, uint32_t now);
 uint32_t gate_ip(const struct wl *w, const struct wl_sta *s);          /* 192.168.50.2 + its place, host byte order */
 #define WL_CIC_IP 0xc0a83201u                                          /* 192.168.50.1 */
+#define WL_CABLE_IP 0xa9fec763u                                        /* 169.254.199.99: where the CIC's sshd listens */
 
 static inline unsigned wl_sta_idx(const struct wl *w, const struct wl_sta *s) { return (unsigned)(s - w->sta); }
 #endif

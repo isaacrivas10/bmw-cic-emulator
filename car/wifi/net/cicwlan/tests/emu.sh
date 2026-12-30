@@ -25,9 +25,9 @@ python3 -c "
 import os, secrets, string
 open('$T/wifi.conf','w').write('name=cicwlan-emu-%s\npassword=%s\nchannel=36\nport=20080\n' % (secrets.token_hex(2), ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(16))))
 open('$T/seed','wb').write(os.urandom(32))"
-ssh -p "$SP" $O root@127.0.0.1 "mkdir $D; mkdir $D/fw" 2>/dev/null
+ssh -p "$SP" $O root@127.0.0.1 "mkdir $D" 2>/dev/null
 put "$NB/devn-cicnet.so" "$NB/cnsock" "$B/cicwlan-test" "$T/wifi.conf" "$T/seed" || { echo "no ssh to the unit on port $SP"; exit 1; }
-scp -q -P "$SP" $O "$B/fw/rtw8821c_fw.bin" root@127.0.0.1:$D/fw/ || exit 1
+scp -q -P "$SP" $O "$B/rtw8821c_fw.bin" root@127.0.0.1:$D/ || exit 1
 BEFORE=$(u "stop_wl; alive"); echo "$BEFORE"
 OUT=$(u "[ -e /dev/cicnet ] || mount -T io-net $D/devn-cicnet.so; cat /dev/cicnet")
 IF=$(printf '%s' "$OUT" | grep -o '^en[0-9]*'); echo "interface: $IF"
@@ -74,7 +74,7 @@ OUT=$(python3 -B "$HERE/stations.py" "$RP" "$T/wifi.conf" hold 3 3 2>&1); echo "
 t "after the restart the devices join again and ping" 'has "joined" && ! has "back 0,"'
 OUT=$(u "p=\$(pid cicwlan-test); kill -TERM \$p; sleep 2; echo left=\$(pid cicwlan-test); cat /dev/shmem/cicwlan-test.log; cat /dev/shmem/cicwlan.status; cat /dev/cicnet")
 t "SIGTERM: ends by itself, radio off, link down" 'has "left=0" && has "ending: radio off" && has "radio=0" && has "driver=0 link=0"'
-AFTER=$(u "p=\$(pid cnsock); [ \$p != 0 ] && kill \$p; umount /dev/io-net/$IF; echo umount=\$?; alive; rm -f cicwlan-test cnsock devn-cicnet.so wifi.conf seed fw/rtw8821c_fw.bin"); echo "$AFTER"
+AFTER=$(u "p=\$(pid cnsock); [ \$p != 0 ] && kill \$p; umount /dev/io-net/$IF; echo umount=\$?; alive; rm -f cicwlan-test cnsock devn-cicnet.so wifi.conf seed rtw8821c_fw.bin"); echo "$AFTER"
 t "module unloaded; the same io-net process, HmiMain running, cable network answering" 'printf %s "$AFTER" | grep -q "umount=0" && [ "$(printf %s "$AFTER" | grep -o "io-net=[0-9]*")" = "$(printf %s "$BEFORE" | grep -o "io-net=[0-9]*")" ] && printf %s "$AFTER" | grep -q "cable=1" && ! printf %s "$AFTER" | grep -q "hmi=0"'
 [ $FAIL = 0 ] && echo "PASS" || echo "FAIL"
 exit $FAIL

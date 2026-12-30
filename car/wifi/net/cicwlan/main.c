@@ -3,7 +3,8 @@
  *   DIR/wifi.conf          name=, password= (12 to 63 characters), channel= (36 40 44 48 149 153 157 161),
  *                          width=20, port= (one line per port of the CIC a device may reach; ssh, 22, is always one)
  *   DIR/seed               32 random bytes, replaced at every start; without it we do not start
- *   DIR/fw/rtw8821c_fw.bin Realtek's firmware for the stick
+ *   DIR/rtw8821c_fw.bin    Realtek's firmware for the stick
+ *   DIR/trying             made by wifi.sh before the module is loaded; removed here once the network has worked for a minute
  *   /dev/cicnet            the CIC's interface (devn-cicnet.so must be loaded)
  *   /dev/shmem/cicwlan.status   one line about the state, for whoever wants to show it
  *
@@ -25,12 +26,17 @@
 #include <sys/neutrino.h>
 #include <sys/iomsg.h>
 #include <sys/stat.h>
+#include <sys/mman.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <net/if.h>
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/sha256.h>
 #include <mbedtls/platform_util.h>
 #include "../cicnet.h"
 #include "wl.h"
 #include "radio.h"
+#include "cicapps.h"
 
 static struct wl W;
 static struct {
@@ -44,6 +50,7 @@ static struct {
     mbedtls_ctr_drbg_context drbg;
     struct timespec t0;
     unsigned up_fail, down_frames;
+    volatile unsigned *beat;                            /* the supervisor's sign of life, if it started us */
 } A;
 
 static uint32_t now_ms(void)
@@ -189,13 +196,80 @@ static int read_fw(void)
     FILE *f;
     long n;
 
-    snprintf(path, sizeof path, "%s/fw/rtw8821c_fw.bin", A.dir);
+    snprintf(path, sizeof path, "%s/rtw8821c_fw.bin", A.dir);
     if (!(f = fopen(path, "rb"))) return die("no %s", path);
     fseek(f, 0, SEEK_END); n = ftell(f); fseek(f, 0, SEEK_SET);
     if (n < 1000 || n > 1000000 || !(A.fw = calloc(1, n + 16))) { fclose(f); return die("%s: not a firmware file", path); }
     A.fwlen = fread(A.fw, 1, n, f);
     fclose(f);
     return A.fwlen == (unsigned)n ? 0 : die("%s: cannot read", path);
+}
+
+void app_beat(void) { if (A.beat) ++*A.beat; }
+
+static void beat_find(void)                             /* our slot in the platform's shared memory (car/platform/cicapps.h) */
+{
+    const char *slot = getenv("CICAPP_SLOT");
+    CicAppsShm *m;
+    int fd;
+
+    if (!slot || (unsigned)atoi(slot) >= CICAPPS_MAX || (fd = shm_open(CICAPPS_SHM, O_RDWR, 0)) < 0) return;
+    m = mmap(NULL, sizeof *m, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED) return;
+    if (CICAPPS_VALID(m)) A.beat = &m->app[atoi(slot)].app_beat; else munmap(m, sizeof *m);
+}
+
+/* The module has been in io-net for a minute and io-net still answers: this start went well.  Asked here, on the main
+ * thread: if io-net does not answer, we hang, the file stays, and the next start knows (wifi.sh). */
+static void start_went_well(void)
+{
+    static char list[4096];
+    char path[260];
+    struct ifconf c;
+    int s = socket(AF_INET, SOCK_DGRAM, 0), ok;
+
+    c.ifc_len = sizeof list; c.ifc_buf = list;
+    ok = s >= 0 && ioctl(s, SIOCGIFCONF, &c) == 0 && c.ifc_len > 0;
+    if (s >= 0) close(s);
+    snprintf(path, sizeof path, "%s/trying", A.dir);
+    if (!ok) app_log("the CIC's network does not answer");
+    else if (unlink(path) == 0) app_log("a minute without trouble: this start went well");
+}
+
+/* The log for the car: once a minute, if there was traffic, and when a device falls silent or is heard again */
+static void every_second(void)
+{
+    static unsigned up0, down0, sec, up, down, up_max, down_max, worst = 100;
+    static uint64_t idle0, idle1; static uint32_t t0, t1;
+    static uint8_t silent[WL_NSTA];
+    uint32_t now = now_ms();
+    uint64_t idle = 0;
+    unsigned u = W.st.up_bytes >= up0 ? W.st.up_bytes - up0 : 0, d = W.st.down_bytes >= down0 ? W.st.down_bytes - down0 : 0, i, pc;
+    char r[200];
+
+    up0 = W.st.up_bytes; down0 = W.st.down_bytes;
+    up += u; down += d;
+    if (u > up_max) up_max = u;
+    if (d > down_max) down_max = d;
+    ClockTime(ClockId(1, 1), NULL, &idle);              /* the time the kernel's idle thread had */
+    if (t0 && now > t1) { pc = (idle - idle1) / 10000 / (now - t1); if (pc < worst) worst = pc; }
+    idle1 = idle; t1 = now;
+    if (!t0) { t0 = now; idle0 = idle; }
+    for (i = 0; i < WL_NSTA; i++) {
+        struct wl_sta *s = &W.sta[i];
+        unsigned quiet = s->state == WL_KEYED ? (now - s->t_heard) / 1000 : 0;
+        if (quiet >= 30 && !silent[i]) { silent[i] = 1; app_log("device %u: not heard for 30 s; it keeps its place", i + 1); }
+        else if (silent[i] && quiet < 30) { silent[i] = 0; app_log(s->state == WL_KEYED ? "device %u: heard again" : "device %u: its place is free", i + 1); }
+    }
+    if (++sec < 60) return;
+    if (up + down >= 20000 && now > t0) {
+        radio_report(r, sizeof r);
+        app_log("last minute: %u KB to the CIC, best second %u kbit/s; %u KB from it, %u kbit/s; %u devices; processor %u %% idle, least %u %%", up / 1000, up_max / 125,
+                down / 1000, down_max / 125, wl_keyed(&W), (unsigned)((idle - idle0) / 10000 / (now - t0)), worst);
+        if (*r) app_log("last minute, %s", r);
+    }
+    sec = up = down = up_max = down_max = 0; worst = 100; t0 = now; idle0 = idle;
 }
 
 static void on_signal(int s) { MsgSendPulse(A.coid, -1, s == SIGUSR1 ? PULSE_DEBUG : PULSE_QUIT, s); }
@@ -236,6 +310,7 @@ int main(int argc, char **argv)
         sp.sched_priority = 9;
         pthread_setschedparam(pthread_self(), policy, &sp);
     }
+    beat_find();
     if (read_conf() || read_seed() || read_fw()) return 1;
     if ((A.node = open(CICNET_NODE, O_RDWR | O_NONBLOCK)) < 0) return die("%s: %s (is devn-cicnet.so loaded, and no other cicwlan running?)", CICNET_NODE, strerror(errno));
     if (devctl(A.node, CICNET_GET_MAC, &m, sizeof m, NULL)) return die("%s does not tell its address", CICNET_NODE);
@@ -252,7 +327,6 @@ int main(int argc, char **argv)
     timer_settime(timer, 0, &it, NULL);
     SIGEV_PULSE_INIT(&ev, A.coid, SIGEV_PULSE_PRIO_INHERIT, PULSE_NODE, 0);
     if (radio_setup(A.coid)) return 1;
-    app_log("waiting for the stick");
     MsgSendPulse(A.coid, -1, PULSE_NODE, 0);            /* arms the "frame from the CIC" event */
 
     while (!A.quit) {
@@ -287,7 +361,9 @@ int main(int argc, char **argv)
                 }
             }
             if (node_waits && radio_room()) MsgSendPulse(A.coid, -1, PULSE_NODE, 0);
-            if (++ticks % 10 == 0) status();
+            app_beat();
+            if (++ticks % 10 == 0) { status(); if (A.up) every_second(); }
+            if (ticks == 600) start_went_well();
             break;
         case PULSE_DEBUG:                               /* kill -USR1: the radio's state into the log */
             radio_debug();

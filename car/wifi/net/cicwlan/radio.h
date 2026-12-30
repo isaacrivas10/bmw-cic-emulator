@@ -20,6 +20,7 @@ void app_radio_up(void);                               /* the radio sends and re
 void app_radio_down(void);                             /* it is gone or failed */
 void app_rx(const uint8_t *frame, unsigned len);       /* one 802.11 frame from the air */
 void app_log(const char *fmt, ...);
+void app_beat(void);                                   /* main thread: still working (starting the stick takes long) */
 unsigned app_channel(void);
 const uint8_t *app_mac(void);
 const uint8_t *app_firmware(unsigned *len);
@@ -32,6 +33,7 @@ int  radio_tx(const uint8_t *frame, unsigned len);     /* data frames are collec
 void radio_flush(void);                                /* after each round of the main loop */
 int  radio_room(void);                                 /* 0: busy, no more frames from the CIC now; PULSE_RADIO comes when there is room */
 int  radio_beacon(const uint8_t *frame, unsigned len);
+void radio_report(char *out, unsigned size);           /* how well it went since the last call, for the log */
 void radio_debug(void);                                /* main thread: a look at the radio for the log */
 void radio_shutdown(void);                             /* radio off, for a clean exit */
 #endif

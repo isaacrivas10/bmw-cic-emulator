@@ -36,7 +36,7 @@ the first two faults below fixed). One real Android phone joined through the sti
 
     DIR/wifi.conf               name=, password=, channel=36, port=20080 (one line per port)   mode 600
     DIR/seed                    32 random bytes; replaced at every start; no seed = no start    mode 600
-    DIR/fw/rtw8821c_fw.bin      Realtek's firmware (fw/LICENCE.rtlwifi_firmware.txt)
+    DIR/rtw8821c_fw.bin         Realtek's firmware (fw/LICENCE.rtlwifi_firmware.txt)
 
     mount -T io-net /path/devn-cicnet.so; ifconfig en1 192.168.50.1 netmask 255.255.255.0 up
     LD_LIBRARY_PATH=/lib ./cicwlan DIR        # needs the car's /lib/libusbdi.so.2
@@ -97,6 +97,18 @@ the unit (frames are kept while it sleeps); Wi-Fi off and on at the phone; `kill
 | 300 frames to a device that is not there | 68 ms each (the chip repeats every frame many times); the radio stays on |
 | stick pulled out during such traffic, put back | removed, found, radio on again, traffic goes on |
 | the unit over both sessions with the stick (48 and 39 minutes) | 0 resets, 0 watchdog failures, guard report 0 FORBIDDEN in both |
+
+## As an app (`car/apps/wifi`)
+
+An app without a page: `cic car install wifi`, then Off / Starts at boot in the Status app (Off after an install).  `wifi.sh` loads the
+module, gives `en1` its address and starts cicwlan under the supervisor, which starts it again when it dies or gives no sign of life for
+20 s.  `trying` in the app's directory counts the starts that did not reach one good minute; after two in a row Wi-Fi switches itself
+Off.  The name and the password are made by `build.sh` (`car/apps/wifi/build/wifi.conf`) and kept across updates.
+
+ssh to 192.168.50.1 is passed on to the cable address, where the CIC's sshd listens (`gate.c`).  Telnet and FTP never are.
+
+The log (`/mnt/hbuser/cicapps/log/wifi.log`): once a minute with traffic the amount, the best second, repeats, lost frames, devices and how
+idle the processor was; and when a device falls silent or is heard again.
 
 ## How frames go over USB (2026-12-30)
 

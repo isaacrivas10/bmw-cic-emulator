@@ -654,6 +654,7 @@ static int mac_init(struct chip *c)
     w8(REG_RX_PKT_LIMIT, WLAN_RXPKT_MAX_SZ_512);
     w8(REG_TCR + 2, WLAN_TX_FUNC_CFG2); w8(REG_TCR + 1, WLAN_TX_FUNC_CFG1);
     w8(REG_ACKTO_CCK, 0x40);
+    w16(REG_RETRY_LIMIT, 0x0c0c);                       /* the chip's own 32 or more held everybody up for 60 ms per frame to a device that had left */
     set8(REG_WMAC_TRXPTCL_CTL_H, BIT(1));
     set8(REG_SND_PTCL_CTRL, BIT_DIS_CHK_VHTSIGB_CRC);
     w32(REG_WMAC_OPTION_FUNCTION + 8, WLAN_MAC_OPT_FUNC2);

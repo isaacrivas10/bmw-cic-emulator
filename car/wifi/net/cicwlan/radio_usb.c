@@ -6,6 +6,7 @@
  * Every transfer we wait for has a time limit.
  */
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 #include <time.h>
@@ -53,6 +54,8 @@ static struct {
     struct usbd_urb *urb_ctl, *urb_out, *urb_in[RX_N];
     uint8_t *buf_ctl, *buf_out, *buf_in[RX_N];
     int in_flight[RX_N];
+    int no_usb;                             /* io-usb gave no memory: not asked again */
+    unsigned look;
     unsigned retry_in, retry_wait, rx_errors, rx_transfers, rx_frames, rx_other, rx_ms_max, rx_len_max, tx_transfers, tx_frames, tx_full;
     unsigned rx_big, rx_again, rx_rate[9];  /* large data frames received; repeated ones; by rate 6 ... 54 Mbit/s, other */
     int cur;                                /* the bundle being filled, -1 = none */
@@ -175,6 +178,7 @@ static int out_wait(unsigned ms)            /* until the stick has taken the tra
 static int io_ctl(void *x, int in, unsigned addr, uint8_t *b, unsigned len)
 {
     int r;
+    app_beat();
     if (!R.attached || len > 8) return -1;
     if (!in) memcpy(R.buf_ctl, b, len);
     usbd_setup_vendor(R.urb_ctl, in ? URB_DIR_IN : URB_DIR_OUT, 0x05, in ? 0xc0 : 0x40, addr, 0, R.buf_ctl, len);
@@ -204,6 +208,8 @@ static int io_out(void *x, unsigned ep, const uint8_t *b, unsigned len)
 }
 static void io_sleep(void *x, unsigned n) { delay(n); }
 static void io_log(void *x, const char *t) { app_log("%s", t); }
+
+static void connect_usb(void);
 
 static void rx_submit(unsigned n)
 {
@@ -362,6 +368,7 @@ void radio_tick(void)
 {
     int bad;
 
+    if (!R.conn) { if (!R.no_usb && ++R.look % 20 == 0) connect_usb(); return; }
     pthread_mutex_lock(&R.out_mu); bad = R.tx_failed; pthread_mutex_unlock(&R.out_mu);
     if (bad && R.up) R.broken = 1;
     /* a failure is only noted where it happens (that can be deep inside the access point's code); acted on here */
@@ -424,24 +431,22 @@ int radio_beacon(const uint8_t *frame, unsigned len)
     return 0;
 }
 
-int radio_setup(int coid)
+/* At boot we can be there long before io-usb: looked for every 2 s, for as long as it takes. */
+static void connect_usb(void)
 {
     static usbd_device_ident_t ident = { 0x0bda, 0xc820, 0xff, 0xff, 0xff };    /* the stick's Wi-Fi interface, not its Bluetooth ones */
     static usbd_funcs_t funcs = { _USBDI_NFUNCS, on_insert, on_remove, NULL };
     usbd_connect_parm_t parm;
-    pthread_condattr_t ca;
     unsigned i;
     int e;
 
-    pthread_condattr_init(&ca); pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);     /* the car sets its clock while running */
-    pthread_cond_init(&R.out_cv, &ca);
-    R.coid = coid;
+    if (access("/dev/io-usb/io-usb", F_OK)) return;
     memset(&parm, 0, sizeof parm);
     parm.vusb = USB_VERSION; parm.vusbd = USBD_VERSION;
     parm.ident = &ident; parm.funcs = &funcs;
-    parm.connect_wait = 5;
+    parm.connect_wait = 1;
     parm.evtprio = 9;
-    if ((e = usbd_connect(&parm, &R.conn)) != EOK) { app_log("no connection to io-usb (%d)", e); return -1; }
+    if ((e = usbd_connect(&parm, &R.conn)) != EOK) { R.conn = NULL; app_log("no connection to io-usb (%d)", e); return; }
     /* transfer blocks and buffers: once, for every attachment (libusbdi may still look at one after the stick is gone) */
     R.urb_ctl = usbd_alloc_urb(NULL); R.urb_out = usbd_alloc_urb(NULL);
     R.buf_ctl = usbd_alloc(64); R.buf_out = usbd_alloc(8192);
@@ -450,7 +455,19 @@ int radio_setup(int coid)
         R.tx[i].urb = usbd_alloc_urb(NULL); R.tx[i].urb_end = usbd_alloc_urb(NULL); R.tx[i].b.buf = usbd_alloc(CHIP_BUNDLE_SIZE);
         if (!R.tx[i].urb || !R.tx[i].urb_end || !R.tx[i].b.buf) e = -1;
     }
-    if (e || !R.urb_ctl || !R.urb_out || !R.buf_ctl || !R.buf_out) { app_log("no memory from io-usb"); return -1; }
+    if (e || !R.urb_ctl || !R.urb_out || !R.buf_ctl || !R.buf_out) { app_log("no memory from io-usb"); usbd_disconnect(R.conn); R.conn = NULL; R.no_usb = 1; return; }
+    app_log("waiting for the stick");
+}
+
+int radio_setup(int coid)
+{
+    pthread_condattr_t ca;
+
+    pthread_condattr_init(&ca); pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);     /* the car sets its clock while running */
+    pthread_cond_init(&R.out_cv, &ca);
+    R.coid = coid;
+    connect_usb();
+    if (!R.conn) app_log("waiting for the CIC's USB");
     return 0;
 }
 
@@ -461,6 +478,15 @@ void radio_shutdown(void)
     detach();
     if (R.conn) usbd_disconnect(R.conn);
     R.conn = NULL;
+}
+
+void radio_report(char *out, unsigned size)
+{
+    struct chip *c = &R.chip;
+    snprintf(out, size, "to the devices: %u.%02u repeats per frame, %u of %u lost, %u dropped; from them: %u of %u repeated",
+             c->rpt.n ? c->rpt.repeats / c->rpt.n : 0, c->rpt.n ? c->rpt.repeats * 100 / c->rpt.n % 100 : 0, c->rpt.lost, c->rpt.n, R.tx_full, R.rx_again, R.rx_big);
+    memset(&c->rpt, 0, sizeof c->rpt);
+    R.rx_big = R.rx_again = R.tx_full = 0; memset(R.rx_rate, 0, sizeof R.rx_rate);
 }
 
 void radio_debug(void)

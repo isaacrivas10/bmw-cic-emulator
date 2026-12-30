@@ -7,11 +7,13 @@
  *                     ping, ping answers, "unreachable"
  *                     TCP and UDP to a port of wifi.conf (and ssh); never telnet or FTP
  *                     TCP and UDP that answer a connection the CIC opened
+ *                     ssh goes to the cable address, where the CIC's sshd listens, and its answers come back from
+ *                     192.168.50.1: sshd's own settings and start stay as they are
  *   CIC -> device   ARP for a joined device's address      answered here, nothing goes on the air
  *                   IPv4 from 192.168.50.1 to a joined device's address: ICMP, TCP, UDP; it goes to the device
  *                   that holds this address now
  *
- * So no device reaches the cable address, another of the car's networks, another device, or a port nobody listed,
+ * So no device reaches the cable address (but for ssh), another of the car's networks, another device, or a port nobody listed,
  * and nothing the CIC forwards from elsewhere goes on the air.
  */
 #include <string.h>
@@ -66,6 +68,23 @@ static unsigned ip_sum(const uint8_t *p, unsigned n)
     for (; n > 1; p += 2, n -= 2) s += get16(p);
     while (s >> 16) s = (s & 0xffff) + (s >> 16);
     return ~s & 0xffff;
+}
+
+/* another address in an IPv4 packet (at = 12: from, 16: to), with both of its check sums (RFC 1624); TCP only */
+static void readdress(uint8_t *ip, unsigned at, uint32_t addr)
+{
+    unsigned i, k;
+    uint8_t *sums[2];
+    uint32_t s;
+
+    sums[0] = ip + 10; sums[1] = ip + 20 + 16;
+    for (k = 0; k < 2; k++) {
+        s = ~get16(sums[k]) & 0xffff;
+        for (i = 0; i < 2; i++) s += (~get16(ip + at + 2 * i) & 0xffff) + (addr >> (16 - 16 * i) & 0xffff);
+        while (s >> 16) s = (s & 0xffff) + (s >> 16);
+        put16(sums[k], ~s);
+    }
+    put32(ip + at, addr);
 }
 
 static void arp_reply(uint8_t *o, const uint8_t *to_mac, uint32_t to_ip, const uint8_t *is_mac, uint32_t is_ip)
@@ -179,8 +198,9 @@ void gate_up(struct wl *w, struct wl_sta *s, uint8_t *e, unsigned len, uint32_t 
             if (!f) goto drop;
             f->t = now;
         }
+        if (proto == 6 && dport == 22) readdress(e + 14, 16, WL_CABLE_IP);
     } else goto drop;
-    w->st.up++;
+    w->st.up++; w->st.up_bytes += 20 + tot;
     w->ops.up(w, e, 14 + 20 + tot);                     /* without what came after the packet's own end */
     return;
 drop:
@@ -192,7 +212,7 @@ void gate_down(struct wl *w, const uint8_t *e, unsigned len, uint32_t now)
     unsigned type, tot, proto, idx;
     const uint8_t *ip;
     struct wl_sta *s;
-    uint8_t o[60];
+    uint8_t o[60], c[WL_ETH_MAX];
     uint32_t dst;
 
     if (len < 14 || len > WL_ETH_MAX || memcmp(e + 6, w->bssid, 6)) goto drop;
@@ -211,6 +231,11 @@ void gate_down(struct wl *w, const uint8_t *e, unsigned len, uint32_t now)
     if ((ip[0] >> 4) != 4 || (ip[0] & 15) < 5) goto drop;
     tot = get16(ip + 2);
     if (tot < (ip[0] & 15) * 4u || 14 + tot > len) goto drop;
+    if (get32(ip + 12) == WL_CABLE_IP && ip[0] == 0x45 && ip[9] == 6 && tot >= 40 && !(get16(ip + 6) & 0x3fff) && get16(ip + 20) == 22) {
+        memcpy(c, e, 14 + tot);                         /* sshd's answer */
+        readdress(c + 14, 12, WL_CIC_IP);
+        e = c; ip = c + 14;
+    }
     if (get32(ip + 12) != WL_CIC_IP) goto drop;         /* only the CIC's own packets, nothing it passes on for others */
     dst = get32(ip + 16);
     idx = dst - (WL_CIC_IP + 1);
@@ -223,7 +248,7 @@ void gate_down(struct wl *w, const uint8_t *e, unsigned len, uint32_t now)
     if (proto != 1 && proto != 6 && proto != 17) goto drop;
     if (proto != 1 && !(get16(ip + 6) & 0x1fff) && tot >= (ip[0] & 15) * 4u + 4)       /* the first piece has the ports */
         flow_note(w, idx, proto, get16(ip + (ip[0] & 15) * 4), get16(ip + (ip[0] & 15) * 4 + 2), now);
-    w->st.down++;
+    w->st.down++; w->st.down_bytes += tot;
     data_send(w, s, e, 14 + tot);
     return;
 drop:

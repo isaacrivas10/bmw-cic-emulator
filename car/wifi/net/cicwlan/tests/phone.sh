@@ -31,8 +31,8 @@ start)
 import secrets, string
 open('$L/wifi.conf','w').write('name=CIC-test-%s\npassword=%s\nchannel=36\nport=20080\n' % (secrets.token_hex(2), ''.join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(14))))"
     python3 -c "import os; open('$L/seed','wb').write(os.urandom(32))"
-    ssh -p "$SP" $O root@127.0.0.1 "mkdir $D; mkdir $D/fw" 2>/dev/null
-    scp -q -P "$SP" $O "$NB/devn-cicnet.so" "$B/cicwlan" "$L/wifi.conf" "$L/seed" root@127.0.0.1:$D/ && scp -q -P "$SP" $O "$B/fw/rtw8821c_fw.bin" root@127.0.0.1:$D/fw/ || { echo "no ssh to the unit on port $SP"; exit 1; }
+    ssh -p "$SP" $O root@127.0.0.1 "mkdir $D" 2>/dev/null
+    scp -q -P "$SP" $O "$NB/devn-cicnet.so" "$B/cicwlan" "$L/wifi.conf" "$L/seed" root@127.0.0.1:$D/ && scp -q -P "$SP" $O "$B/rtw8821c_fw.bin" root@127.0.0.1:$D/ || { echo "no ssh to the unit on port $SP"; exit 1; }
     u "[ -e /dev/cicnet ] || mount -T io-net $D/devn-cicnet.so; set -- \$(cat /dev/cicnet); ifconfig \$1 192.168.50.1 netmask 255.255.255.0 up; ifconfig \$1 | grep inet
        (./cicwlan $D > /dev/shmem/cicwlan.log 2>&1 &); sleep 2; cat /dev/shmem/cicwlan.log"
     echo "stick to the unit: $(qmp '{"execute":"device_add","arguments":{"driver":"usb-host","id":"cicwlan","vendorid":3034,"productid":51232,"bus":"usb-bus.1"}}')"
@@ -45,7 +45,7 @@ status)
 stop)
     u "set -- \$(pidin -p cicwlan | grep ' 1 '); [ \$# -gt 0 ] && kill -TERM \$1; sleep 3; tail -2 /dev/shmem/cicwlan.log 2>/dev/null || cat /dev/shmem/cicwlan.log"
     echo "stick back to this computer: $(qmp '{"execute":"device_del","arguments":{"id":"cicwlan"}}')"
-    u "set -- \$(cat /dev/cicnet); umount /dev/io-net/\$1; echo \"module unloaded: rc \$?\"; rm -f cicwlan devn-cicnet.so wifi.conf seed fw/rtw8821c_fw.bin"
+    u "set -- \$(cat /dev/cicnet); umount /dev/io-net/\$1; echo \"module unloaded: rc \$?\"; rm -f cicwlan devn-cicnet.so wifi.conf seed rtw8821c_fw.bin"
     ;;
 *) sed -n '2,9p' "$0"; exit 2;;
 esac

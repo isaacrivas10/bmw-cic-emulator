@@ -76,3 +76,7 @@ emulator/qemu/tests/**/*.dis
 
 !/firmware/profiles/f13-us/data/
 !/firmware/profiles/f13-us/data/**
+
+# Realtek's firmware for the USB stick: redistributable, unmodified (NOTICE.md)
+!/car/wifi/net/cicwlan/fw/*.bin
+!/car/bluetooth/fw/*.bin
