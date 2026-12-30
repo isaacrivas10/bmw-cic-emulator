@@ -146,7 +146,7 @@ def run(t: Test) -> int:
             time.sleep(1)
         t.C('uninstall from the page: "Uninstall app: example", "Remove chosen app?: Yes" -> app.sh uninstall example (its kill switch, '
             'rm apps/example), the slot is freed, the other apps untouched', chosen and 'SHIM setting %d -> 1' % (n_apps + 1) in L and started and removed
-            and 'name="example"' not in p and all('name="%s"' % n in p for n in kept) and sorted(x for x in ls.split() if x not in ('.', '..')) == kept + ['status']
+            and 'name="example"' not in p and all('name="%s"' % n in p for n in kept) and sorted(x for x in ls.split() if x not in ('.', '..')) == sorted(kept + ['status'])
             and '== done: example removed (no flash write)' in applog, ' | '.join(c.lines('STATUS', mk)[-3:]))
         n0 = len(shim())
         c.key('MENU')
