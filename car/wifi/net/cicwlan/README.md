@@ -94,7 +94,9 @@ the unit (frames are kept while it sleeps); Wi-Fi off and on at the phone; `kill
 | the same with bundles | CIC to phone 4.3 Mbit/s, phone to CIC 3.3 Mbit/s; nothing dropped by the driver |
 | to the stick, 1500-byte group frames (`bench_air.c`) | one frame per transfer: 4.4 Mbit/s; bundles: 18.0 Mbit/s, 0.67 ms per frame, about what a frame needs on the air at 24 Mbit/s |
 | from the stick, loopback mode 0x0b (`bench_air.c`) | 2000 of 2000 back, twice, 14.7 and 20.3 Mbit/s with 6 and 9 frames on their way; with 16 on their way 22 Mbit/s with 8 receive transfers, 9 to 12 with 4. Without a limit the chip's 16 KB buffer overflows and frames are lost |
-| 300 frames to a device that is not there | 68 ms each (the chip repeats every frame many times); the radio stays on |
+| 300 frames to a device that is not there | 68 ms each with the chip's own limit of repeats, 23 ms with 12 (`REG_RETRY_LIMIT`); the radio stays on |
+| a phone's ssh to 192.168.50.1 | answered by the CIC's sshd |
+| download by a phone while the stick's Bluetooth is visible | 5.6 Mbit/s |
 | stick pulled out during such traffic, put back | removed, found, radio on again, traffic goes on |
 | the unit over both sessions with the stick (48 and 39 minutes) | 0 resets, 0 watchdog failures, guard report 0 FORBIDDEN in both |
 
@@ -165,7 +167,7 @@ network's name, 40 MHz, EDCA and beacon timing, more elements in the beacon, the
 ## Known weaknesses
 
 - **Speed in the emulator says nothing about the car** (see "What limits the speed in the emulator"). In the car: untested.
-- A device that walked away while the CIC still sends to it holds up the others: 68 ms for each frame until TCP gives up.
+- A device that walked away while the CIC still sends to it holds up the others: 23 ms for each frame until TCP gives up.
 - **Quick replugging can leave the stick unseen** (emulator): the car's `io-usb` then takes no new USB device at all until the unit
   restarts. It also happens without any program of ours running, so it is not cicwlan; whether it is the emulator's USB
   controller or `io-usb` itself, and so whether the car does it, is untested.
