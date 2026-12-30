@@ -5,6 +5,8 @@ for the real unit. Both run on the car's own firmware: an example car (`f13-us`)
 
 - **Emulator** (`emulator/`): boots the car's unmodified HMI in a patched QEMU on macOS or Linux (also WSL2 on Windows), with a window, iDrive keys, a control socket,
   snapshots and an acceptance suite (`cic test`).
+- **Telephone and sound**: the car's Combox runs beside it on its own software, with a simulated phone: calls with sound, the phone's contacts and call lists, Bluetooth music, on
+  your computer's speakers and microphone ([docs/getting-started.md](docs/getting-started.md), "The Combox").
 - **App platform** (`car/`): one small plugin that adds an "Apps" entry to the HMI, one supervisor on the unit's HDD, and apps that are
   plain programs with a manifest: native Android Auto (`aa`), Doom (`doom`, with your own WAD) and a minimal `example`. The installer
   is rehearsed on the emulator first.

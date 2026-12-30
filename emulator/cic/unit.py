@@ -204,15 +204,20 @@ class Unit:
         raise SystemExit('no free host port slot (ports %d..%d busy)' % (PORT_BASE, PORT_BASE + 100 * SLOTS))
     def qemu_args(s, factory=False):
         """QEMU arguments of this unit (NV window, HDD, NIC with the host forwards); call start() first"""
-        pt = s.ports
-        fw = ','.join('hostfwd=tcp:127.0.0.1:%d-%s:%d' % (pt[k], GUEST_IP, g) for k, g in (('ftp', 21), ('ssh', 22), ('telnet', 23), ('trace', 7331)))
         a = []
         for w, wd in s.p['flash']['windows'].items():
             a += ['-object', 'memory-backend-file,id=%s,size=%d,share=on,mem-path=%s' % (wd['qemu_id'], wd['size'], s.nv[w])]
-        a += ['-drive', 'if=ide,index=0,format=raw,file=%s' % s.hdd,
-             '-nic', 'user,model=smc91c111,net=169.254.0.0/16,host=%s,dhcpstart=169.254.199.100,%s' % (HOST_IP, fw)]
+        a += s._disk_and_net('169.254.199.100')
         if factory: a += ['-drive', 'if=ide,index=1,format=raw,file=%s' % s.seed]
         return a
+    def _disk_and_net(s, dhcp):
+        pt = s.ports
+        fw = ','.join('hostfwd=tcp:127.0.0.1:%d-%s:%d' % (pt[k], GUEST_IP, g) for k, g in (('ftp', 21), ('ssh', 22), ('telnet', 23), ('trace', 7331)))
+        return ['-drive', 'if=ide,index=0,format=raw,file=%s' % s.hdd,
+                '-nic', 'user,model=smc91c111,net=169.254.0.0/16,host=%s,dhcpstart=%s,%s' % (HOST_IP, dhcp, fw)]
+    def recovery_args(s, flash):
+        """QEMU arguments for the recovery system: the whole flash chip in place of the NV windows; it asks for its address over DHCP"""
+        return ['-drive', 'if=pflash,format=raw,file=%s' % flash] + s._disk_and_net(GUEST_IP)
     # ---- boot snapshots ----
     def snap_inputs(s):
         """what a pristine unit of this profile looks like before its first boot (part of the snapshot key)"""
@@ -247,10 +252,10 @@ class Unit:
                        s.ssh_key or os.path.join(s.dir, 'keys', 'client_ed25519'), os.path.join(s.dir, 'keys', 'known_hosts'), s.dir))
         return s.ports
     def stop(s, console_text=''):
-        """end of session: guard report, release the unit"""
+        """end of session: guard report (console_text None: none, the recovery system's flash is not the unit's), release the unit"""
         rep = None
         try:
-            s.monitor.stop(); rep = guard.report(s, console_text, s.monitor)
+            s.monitor.stop(); rep = guard.report(s, console_text, s.monitor) if console_text is not None else None
         except Exception as e:
             console.warn('[unit] guard report failed: %s' % e)
         s.meta['pid'] = None; s.save()

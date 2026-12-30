@@ -68,6 +68,9 @@ def run(
     fresh: Annotated[bool, typer.Option('--fresh', help='wipe the unit first (factory state)')] = False,
     snapshot: Annotated[SnapMode, typer.Option(help='boot snapshot: auto, off or refresh')] = SnapMode.auto,
     watchdog: Annotated[Watchdog, typer.Option(help='HMI watchdog model: car (a dead or hung HmiMain resets the unit) or off (never resets; the car\'s own NO_HMI_WATCHDOG flag is modelled by creating /dev/shmem/NO_HMI_WATCHDOG in the guest)')] = Watchdog.car,
+    recovery: Annotated[Optional[str], typer.Option(metavar='DUMP', help="start BMW's recovery (programming) system instead, on a copy of this dump of the whole flash (a folder with fs0p0.img .. fs0p7.img, or one 128 MiB file)")] = None,
+    stick: Annotated[Optional[str], typer.Option(metavar='DIR', help='with --recovery: a USB stick with a copy of this folder, plugged in once the system is up')] = None,
+    wake_reason: Annotated[Optional[int], typer.Option(help='with --recovery: the wake-up reason the IOC reports (default 10); for 5, 10 and 42 BMW\'s code puts a cleared FPGA tag back at once')] = None,
     ephemeral: Annotated[bool, typer.Option('--ephemeral', hidden=True)] = False,
     out: Annotated[Optional[str], typer.Option('--out', hidden=True)] = None,
     image: Annotated[Optional[str], typer.Option('--image', hidden=True)] = None,
@@ -78,6 +81,13 @@ def run(
     long, 1-7 MENU BACK OPTION RADIO CD NAV TEL, F12 quit.
     """
     from . import session
+    if recovery:
+        if enable_apps or aa_conf or shadow or image:
+            raise typer.BadParameter('--recovery goes with --stick, --wake-reason, --fresh and --profile only')
+        from . import recovery as rec
+        raise typer.Exit(rec.run(unit, profile, recovery, stick, rec.recovery_image.WAKE if wake_reason is None else wake_reason, fresh, ephemeral, out))
+    if stick or wake_reason is not None:
+        raise typer.BadParameter('--stick and --wake-reason need --recovery')
     code = session.run(unit, profile, headless, enable_apps, aa_conf, shadow, fresh, snapshot.value, watchdog.value, ephemeral, out, image)
     raise typer.Exit(code)
 

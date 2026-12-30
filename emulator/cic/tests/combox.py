@@ -171,12 +171,17 @@ def run(t: Test) -> int:
             c.send('phone ring ' + CALLER, 20)
             time.sleep(4)
             for event in ('call', 'call ended'):                  # accept, hang up
+                page = e.shot('music-before-' + event.replace(' ', '-'))
                 c.key('fire')
                 for _ in range(30):
                     if calls()[-1] == event:
                         break
                     time.sleep(0.5)
-                time.sleep(4)
+                for _ in range(30):                               # a key before BMW's next page is there is lost
+                    if pdiff(page, e.shot('music-after-' + event.replace(' ', '-'))) > 5000:
+                        break
+                    time.sleep(0.5)
+                time.sleep(3)
             stopped.append(phone()[-1].startswith('song'))        # the phone stopped its music for the call and plays again
         at = len(quarters(wav))
         time.sleep(3)

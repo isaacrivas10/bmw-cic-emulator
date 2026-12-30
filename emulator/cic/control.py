@@ -154,13 +154,7 @@ class Server:
                 time.sleep(wait)
             return 'ok'
         if cmd == 'reset':
-            self.ready.clear()
-            g.rebringup_menu = True
-            from .features import watchdog
-            watchdog.reset(g, 'ctl reset')
-            p = g.shot('ctl-reset')
-            self.ready.set()
-            return 'ok' if p and screen.nonblack(p) > 50000 else 'ERR HMI menu not drawn after the reset'
+            return self.s.reset()
         if cmd == 'shadow':
             return self._shadow(arg)
         if cmd == 'aa':

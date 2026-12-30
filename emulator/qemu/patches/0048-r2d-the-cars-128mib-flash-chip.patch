@@ -1,0 +1,222 @@
+diff -Nru a/hw/block/pflash_cfi02.c b/hw/block/pflash_cfi02.c
+--- a/hw/block/pflash_cfi02.c	2026-12-30 15:16:52
++++ b/hw/block/pflash_cfi02.c	2026-12-30 15:18:02
+@@ -107,6 +107,11 @@
+     unsigned long *sector_erase_map;
+     char *name;
+     void *storage;
++    /* CIC emu (patch 0048): S29GL-P behaviour, see pflash_mirrorbit_write() */
++    bool mirrorbit;
++    int wbuf_left;              /* words still to come; -1: the count comes next */
++    int wbuf_n;
++    struct { hwaddr offset; uint32_t value; unsigned width; } wbuf[32];
+ };
+ 
+ /*
+@@ -376,6 +381,15 @@
+         ret = pfl->status;
+         trace_pflash_read_status(pfl->name, ret);
+         break;
++    case 0x25: /* CIC emu: write to buffer, before the confirm */
++        ret = pflash_data_read(pfl, offset, width);
++        break;
++    case 0x40: /* CIC emu: lock register, PPB lock, PPB, DYB command sets: 1 = not protected */
++    case 0x50:
++    case 0xC0:
++    case 0xE0:
++        ret = 1;
++        break;
+     case 0x98:
+         /* CFI query mode */
+         if (boff < sizeof(pfl->cfi_table)) {
+@@ -428,6 +442,80 @@
+     timer_mod(&pfl->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 50000);
+ }
+ 
++/*
++ * CIC emu (patch 0048): what the car's flash driver (devf-generic, CFI_MirrorBit) uses of a Spansion S29GL-P and this model lacks.
++ * - Write to buffer: AA, 55, 25 at the sector, word count - 1 at the sector, the words, 29 at the sector.  Nothing is programmed
++ *   before the 29, and like a single program it only clears bits.
++ * - The sector protection command sets (40, 50, C0, E0), left with 90 00 or F0: every sector reads as not protected.
++ * Returns true if the write was part of one of these.
++ */
++static bool pflash_mirrorbit_write(PFlashCFI02 *pfl, hwaddr offset, uint32_t value, unsigned int width)
++{
++    int i;
++
++    switch (pfl->cmd) {
++    case 0x25:
++        if (pfl->wbuf_left < 0) {
++            pfl->wbuf_left = (value & 0xff) + 1;
++            if (pfl->wbuf_left > ARRAY_SIZE(pfl->wbuf)) {
++                break;
++            }
++            return true;
++        }
++        if (pfl->wbuf_left > 0) {
++            pfl->wbuf[pfl->wbuf_n].offset = offset & (pfl->chip_len - 1);
++            pfl->wbuf[pfl->wbuf_n].value = value;
++            pfl->wbuf[pfl->wbuf_n++].width = width;
++            pfl->wbuf_left--;
++            return true;
++        }
++        if ((value & 0xff) == 0x29) {
++            for (i = 0; i < pfl->wbuf_n && !pfl->ro; i++) {
++                uint8_t *p = (uint8_t *)pfl->storage + pfl->wbuf[i].offset;
++                stn_le_p(p, pfl->wbuf[i].width, ldn_le_p(p, pfl->wbuf[i].width) & pfl->wbuf[i].value);
++            }
++            if (pfl->wbuf_n && !pfl->ro) {
++                hwaddr lo = pfl->wbuf[0].offset, hi = lo;
++                for (i = 0; i < pfl->wbuf_n; i++) {
++                    lo = MIN(lo, pfl->wbuf[i].offset);
++                    hi = MAX(hi, pfl->wbuf[i].offset + pfl->wbuf[i].width);
++                }
++                pflash_update(pfl, lo, hi - lo);
++            }
++        }
++        break;                          /* done (as immediate as the single program), or an aborted sequence */
++    case 0x40:
++    case 0x50:
++    case 0xC0:
++    case 0xE0:
++        if ((value & 0xff) == 0x00 || (value & 0xff) == 0xF0) {
++            break;
++        }
++        return true;
++    default:
++        if (pfl->wcycle != 2) {
++            return false;
++        }
++        switch (value & 0xff) {
++        case 0x25:
++            pfl->wbuf_left = -1;
++            pfl->wbuf_n = 0;
++            /* fall through */
++        case 0x40:
++        case 0x50:
++        case 0xC0:
++        case 0xE0:
++            pfl->cmd = value & 0xff;
++            pfl->wcycle = 3;
++            return true;
++        }
++        return false;
++    }
++    pfl->bypass = 0;
++    pflash_reset_state_machine(pfl);
++    return true;
++}
++
+ static void pflash_write(void *opaque, hwaddr offset, uint64_t value,
+                          unsigned int width)
+ {
+@@ -437,6 +525,9 @@
+     uint8_t cmd;
+ 
+     trace_pflash_io_write(pfl->name, offset, width, value, pfl->wcycle);
++    if (pfl->mirrorbit && pflash_mirrorbit_write(pfl, offset, value, width)) {
++        return;
++    }
+     cmd = value;
+     if (pfl->cmd != 0xA0) {
+         /* Reset does nothing during chip erase and sector erase. */
+@@ -768,7 +859,7 @@
+      * XXX: disable buffered write as it's not supported
+      * pfl->cfi_table[0x2A] = 0x05;
+      */
+-    pfl->cfi_table[0x2A] = 0x00;
++    pfl->cfi_table[0x2A] = pfl->mirrorbit ? 0x06 : 0x00;    /* CIC emu: 64 byte write buffer */
+     pfl->cfi_table[0x2B] = 0x00;
+     /* Number of erase block regions */
+     pfl->cfi_table[0x2c] = nb_regions;
+@@ -958,6 +1049,7 @@
+     DEFINE_PROP_UINT16("id3", PFlashCFI02, ident3, 0),
+     DEFINE_PROP_UINT16("unlock-addr0", PFlashCFI02, unlock_addr0, 0),
+     DEFINE_PROP_UINT16("unlock-addr1", PFlashCFI02, unlock_addr1, 0),
++    DEFINE_PROP_BOOL("mirrorbit", PFlashCFI02, mirrorbit, false),
+     DEFINE_PROP_STRING("name", PFlashCFI02, name),
+ };
+ 
+--- a/hw/sh4/r2d.c	2026-12-30 15:16:52
++++ b/hw/sh4/r2d.c	2026-12-30 15:18:02
+@@ -44,6 +44,7 @@
+ #include "hw/core/loader.h"
+ #include "hw/usb/usb.h"
+ #include "hw/block/flash.h"
++#include "system/block-backend.h"
+ #include "hw/net/smc91c111.h"
+ #include "system/hostmem.h"
+ #include "qom/object.h"
+@@ -310,6 +311,7 @@
+     MemoryRegion *sdram = g_new(MemoryRegion, 1);
+     MemoryRegion *sdram2;
+     DriveInfo *dinfo;
++    bool car_flash = false;             /* CIC emu (patch 0048) */
+     DeviceState *dev;
+     SysBusDevice *busdev;
+     MemoryRegion *address_space_mem = get_system_memory();
+@@ -375,10 +377,44 @@
+     /* CIC emu (patch 0039): not when the EFS_RO window takes area 0 (below); the CIC boots from RAM and never reads this flash. */
+     if (!object_resolve_path_type("/objects/cicnv", TYPE_MEMORY_BACKEND, NULL)) {
+         dinfo = drive_get(IF_PFLASH, 0, 0);
+-        pflash_cfi02_register(0x0, "r2d.flash", FLASH_SIZE,
+-                              dinfo ? blk_by_legacy_dinfo(dinfo) : NULL,
+-                              64 * KiB, 1, 2, 0x0001, 0x227e, 0x2220, 0x2200,
+-                              0x555, 0x2aa, 0);
++        if (dinfo && blk_getlength(blk_by_legacy_dinfo(dinfo)) == 128 * MiB) {
++            /*
++             * CIC emu (patch 0048): `-drive if=pflash,format=raw,file=<128 MiB>` is the car's own flash chip, a S29GL01GP (256 KiB
++             * sectors) at the car's address 0, for the car's devf-generic.  It covers areas 0 and 1, except 0x04800000-0x04a3ffff, where
++             * the devices of area 1 below are: that part of the chip (inside fs0p2) cannot be reached.  A gap, not an overlap: with the
++             * devices on top of the chip, reads of the IDE registers returned flash data.
++             */
++            static const struct { const char *name; hwaddr start, end; } part[] = {
++                { "cic.flash.low", 0, 0x04800000 }, { "cic.flash.high", 0x04a40000, 128 * MiB },
++            };
++            car_flash = true;
++            dev = qdev_new(TYPE_PFLASH_CFI02);
++            qdev_prop_set_drive(dev, "drive", blk_by_legacy_dinfo(dinfo));
++            qdev_prop_set_uint32(dev, "num-blocks", 128 * MiB / (256 * KiB));
++            qdev_prop_set_uint32(dev, "sector-length", 256 * KiB);
++            qdev_prop_set_uint8(dev, "width", 2);
++            qdev_prop_set_uint8(dev, "mappings", 1);
++            qdev_prop_set_uint16(dev, "id0", 0x0001);
++            qdev_prop_set_uint16(dev, "id1", 0x227e);
++            qdev_prop_set_uint16(dev, "id2", 0x2228);
++            qdev_prop_set_uint16(dev, "id3", 0x2201);
++            qdev_prop_set_uint16(dev, "unlock-addr0", 0x555);
++            qdev_prop_set_uint16(dev, "unlock-addr1", 0x2aa);
++            qdev_prop_set_bit(dev, "mirrorbit", true);
++            qdev_prop_set_string(dev, "name", "cic.flash");
++            sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
++            for (int i = 0; i < 2; i++) {
++                MemoryRegion *alias = g_new(MemoryRegion, 1);
++                memory_region_init_alias(alias, NULL, part[i].name, sysbus_mmio_get_region(SYS_BUS_DEVICE(dev), 0),
++                                         part[i].start, part[i].end - part[i].start);
++                memory_region_add_subregion(address_space_mem, part[i].start, alias);
++            }
++        } else {
++            pflash_cfi02_register(0x0, "r2d.flash", FLASH_SIZE,
++                                  dinfo ? blk_by_legacy_dinfo(dinfo) : NULL,
++                                  64 * KiB, 1, 2, 0x0001, 0x227e, 0x2220, 0x2200,
++                                  0x555, 0x2aa, 0);
++        }
+     }
+ 
+     /*
+@@ -463,9 +499,12 @@
+     sysbus_connect_irq(busdev, 0, &fpga->irq[KEY]);
+     fpga->irlmsk |= irqtab[KEY].msk;
+ 
+-    /* CIC emu (patch 0043): the Harman FPGA's sound channels, interrupts 7 (playing) and 6 (recording) as on the car */
+-    cic_sound_init(address_space_mem, &fpga->irq[RTC_T], &fpga->irq[RTC_A]);
+-    fpga->irlmsk |= irqtab[RTC_T].msk | irqtab[RTC_A].msk;
++    /* CIC emu (patch 0043): the Harman FPGA's sound channels, interrupts 7 (playing) and 6 (recording) as on the car; not with its flash
++     * chip (patch 0048), which is at the same addresses here */
++    if (!car_flash) {
++        cic_sound_init(address_space_mem, &fpga->irq[RTC_T], &fpga->irq[RTC_A]);
++        fpga->irlmsk |= irqtab[RTC_T].msk | irqtab[RTC_A].msk;
++    }
+ 
+     /* Todo: register on board registers */
+     memset(&boot_params, 0, sizeof(boot_params));

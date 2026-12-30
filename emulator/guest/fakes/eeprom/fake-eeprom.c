@@ -7,7 +7,8 @@
  * the file position does not move; what goes past the end is cut off, with the full length reported; an offset past the end ends the
  * server; the RAM copy (the car's cache) takes the bytes before the store does.  Devctls: "Invalidate Cache", anything else ENOSYS (the
  * car's 0xc0050501, a write with the data in the devctl, is not modelled).
- * usage: fake-eeprom [-d backingdir] [-l logfile] [-p /dev/eeprom] */
+ * usage: fake-eeprom [-d backingdir] [-l logfile] [-p /dev/eeprom] [-r]
+ *   -r   the prefix itself can be opened (the recovery system's boot script waits for /dev/eeprom) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,11 +20,11 @@
 #include <sys/iofunc.h>
 #include <sys/dispatch.h>
 
-#define MAXF 16
+#define MAXF 32
 #define CLEAR_CACHE 0xc0050504u   /* the car's "Invalidate Cache" */
 static FILE *g_log;
 static struct { char name[64]; char path[256]; unsigned char *data; unsigned len; iofunc_attr_t attr; } F[MAXF];
-static int nf;
+static int nf, g_root;
 static resmgr_connect_funcs_t cf; static resmgr_io_funcs_t iof; static iofunc_attr_t dirattr;
 
 static int open_(resmgr_context_t *ctp, io_open_t *msg, RESMGR_HANDLE_T *h, void *extra)
@@ -31,6 +32,7 @@ static int open_(resmgr_context_t *ctp, io_open_t *msg, RESMGR_HANDLE_T *h, void
     const char *p = msg->connect.path; const char *b = strrchr(p, '/'); int i, rc;
     b = b ? b + 1 : p;
     fprintf(g_log, "EEP open path='%s' ioflag=0x%x mode=0%o\n", p, msg->connect.ioflag, msg->connect.mode); fflush(g_log);
+    if (!*p && g_root) return iofunc_open_default(ctp, msg, h, extra);
     if (!*p) {   /* the prefix itself or a directory: say not found (no directory service) */
         fprintf(g_log, "EEP   -> ENOENT (directory/prefix)\n"); fflush(g_log); return ENOENT;
     }
@@ -119,7 +121,7 @@ int main(int argc, char **argv)
 {
     const char *lf = "/dev/shmem/eeprom.log", *path = "/dev/eeprom", *bd = "/etc/coding"; int c;
     dispatch_t *dpp; resmgr_attr_t attr; dispatch_context_t *ctp; DIR *d; struct dirent *de;
-    while ((c = getopt(argc, argv, "l:p:d:")) != -1) { if (c == 'l') lf = optarg; else if (c == 'p') path = optarg; else if (c == 'd') bd = optarg; else return 2; }
+    while ((c = getopt(argc, argv, "l:p:d:r")) != -1) { if (c == 'r') g_root = 1; else if (c == 'l') lf = optarg; else if (c == 'p') path = optarg; else if (c == 'd') bd = optarg; else return 2; }
     g_log = fopen(lf, "w"); if (!g_log) { perror(lf); return 1; }
     d = opendir(bd); if (!d) { perror(bd); return 1; }
     while ((de = readdir(d)) && nf < MAXF) {

@@ -432,3 +432,19 @@ Tried and dropped (2026-12-30): a second level behind the UTLB's 64 entries, for
 (PROVEN, the Combox in a call), and it brought a call down to 45 %. But in 2 of 10 installer rehearsals the guest went wrong at the end of the flash window: once `ls` died of a bus error in the
 C library, once the unit stopped answering; in 125 logs from before there is no such crash. Probable reason (INFERRED): QNX sets the replacement counter (MMUCR.URC) itself, some 1000 times a
 second, so it knows which entry `ldtlb` has just pushed out and does not say that it no longer counts.
+
+## 0048 - the car's 128 MiB flash chip (2026-12-30)
+
+`hw/block/pflash_cfi02.c`, `hw/sh4/r2d.c`. Plain `diff -u`; apply with `patch -p1`.
+- With `-drive if=pflash,format=raw,file=FILE` (128 MiB) the board has the car's S29GL01GP at address 0; without it nothing changes. Used by
+  `cic run --recovery`: BMW's `devf-generic` identifies the chip ("CFI_MirrorBit") and erases and writes it.
+- Property `mirrorbit` of the flash model: write to buffer (0x25/0x29) and the protection command sets, which read "not protected".
+- 0x04800000-0x04a3ffff (inside `fs0p2`) is left out: the board's network, IDE and USB registers are there.
+- With the chip there is no sound hardware (0043): its registers at 0x06800000 are inside the chip's addresses. The recovery system has no sound.
+
+## 0049 - SH7785 watchdog: a reboot by the guest (2026-12-30)
+
+`hw/sh4/sh7785.c`. Plain `diff -u`; apply with `patch -p1`.
+- The car's kernel reboots by starting the CPU's watchdog and waiting for it (`sysmgr_reboot`). QEMU ignored that and the guest hung. Starting it in
+  watchdog mode now resets the machine at once; the count is not modelled. The write is still logged as before
+  (`unimplemented on-chip write32 @0xffcc0004 = 0xa50000c0`), so that a program that watches `qemu.log` sees the reboot.

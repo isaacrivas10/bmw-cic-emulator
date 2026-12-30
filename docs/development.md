@@ -56,6 +56,7 @@ cic test aa --phone           # the phone test (needs an Android phone with the 
 | `firmware-import` | `cic car dump` of an emulated unit over ssh and FTP: pulled flash equals the unit's, the emulator's device names, the guard still refuses writes; then `cic firmware import DIR` offline |
 | `import-boot` | a profile imported from a stick-shaped dump cold-boots to HMI-ready, then restores from its snapshot |
 | `installer` | what a flash write can break, about 4 minutes, two units at the same time, with the user's own `cic car` commands: refusals, a session dropped while the flash is open; install, restart, uninstall. A pass is recorded in `car/installer/tested.txt` |
+| `recovery` | `cic run --recovery` with the dump in `private/dumps`: what the boot loader would start for whole and damaged flash contents; BMW's recovery system, telnet, a stick's script, the FPGA tag put back (wake-up reason 10) or not (1), restarts |
 | `guard` | every H1-H8 action is refused by `connect.py` (except the accepted numeric `kill <pid>` gap, an expected failure) and tripped in the emulator |
 | `guard-offline` | `car/tools/test_guard.py` (every known guard bypass refused, every command of the project's tools allowed) and `test_connect_ssh.py` (no emulator) |
 | `audits` | the static audits of the built car binaries: no SH-4 helper with a non-standard convention imported (`audit_helpers.py`), the shim (`audit_shim.py`), the route module, the mirror tap (no emulator) |
