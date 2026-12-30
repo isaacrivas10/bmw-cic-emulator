@@ -131,7 +131,10 @@ def extract(image: str, folder: str):
                 c, seen = fat[c] & END, seen + 1
             return b''.join(out)
 
+        entered = set()
+
         def tree(c: int, path: str):
+            entered.add(c)
             os.makedirs(path, exist_ok=True)
             d, long = chain(c), b''
             for i in range(0, len(d), 32):
@@ -147,10 +150,14 @@ def extract(image: str, folder: str):
                 if not name:
                     name = e[:8].decode('cp850').rstrip() + ('.' + e[8:11].decode('cp850').rstrip()).rstrip('.')
                     name = name.lower()
-                p = os.path.join(path, os.path.basename(name))         # a name from the image never leaves FOLDER
+                name = os.path.basename(name)
+                if name in ('', '.', '..'):         # a name from the image never leaves FOLDER
+                    continue
+                p = os.path.join(path, name)
                 first, n = struct.unpack_from('<H', e, 20)[0] << 16 | struct.unpack_from('<H', e, 26)[0], struct.unpack_from('<I', e, 28)[0]
                 if e[11] & 0x10:
-                    tree(first, p)
+                    if first not in entered:        # a damaged image: a folder that leads back to itself
+                        tree(first, p)
                 else:
                     with open(p, 'wb') as o:
                         o.write(chain(first)[:n])
