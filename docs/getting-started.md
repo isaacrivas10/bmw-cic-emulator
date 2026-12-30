@@ -96,6 +96,7 @@ cic ctl phone ring +493023125009
 ```
 
 It rings on your computer's speakers. Accept the call on the CIC and a voice talks to you.
+The phone has three contacts, under Telephone, Phone book; Redial and Received calls work too.
 
 Your computer's microphone (the system's default input) is the car's while a call is on, and only then; without a window it is never used. macOS asks once whether the program you
 started `cic` in may use it. What the caller heard of the last call is in `heard.wav`, in the directory the terminal names when the Combox starts; the next

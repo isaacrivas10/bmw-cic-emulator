@@ -25,11 +25,11 @@
 #include <sys/dispatch.h>
 #include <sys/neutrino.h>
 #include "../most-link.h"
-#define N 10
+#define N 11
 #define QN 64
 #define MAX 2048
 typedef struct { iofunc_attr_t at; iofunc_notify_t nt[3]; const char *name; unsigned qr, qw; struct { int n; unsigned char b[MAX]; } q[QN]; } dev;     /* at first: ocb->attr is the device */
-static dev D[N];
+static dev D[N];                                /* the last: the packet channel, MOST High */
 static resmgr_connect_funcs_t cf; static resmgr_io_funcs_t io;
 
 static unsigned ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000 + t.tv_nsec / 1000000; }
@@ -96,9 +96,6 @@ static void from_cic(char *l)
     else if (sscanf(l, "V %x %x", &fb, &op) == 2) loud(fb, op);
     else if (sscanf(l, "M %x %x %x %x %4099s", &fb, &inst, &fkt, &op, hex) == 5) {
         int n = link_hex(hex, d, sizeof d);
-        /* Bluetooth music, 436 with 1: "send me titles over the packet channel" (MOST High).  That channel, /dev/io-net/mhp0, is not there: BMW_MAIN
-         * takes the first title it cannot send for broken hardware and goes off the network.  So it does not get this; the titles come as messages */
-        if (fb == 0x24 && inst == 0x0E && fkt == 0x436) { link_message(fb, inst, fkt, 12, d, n); return; }
         most(0x100, fb, inst, fkt, op, d, n);
     }
 }
@@ -138,6 +135,31 @@ static void to_cic(const unsigned char *m, int part, int n)      /* m: group, in
     if (n < 1 || m[6] != (P[i].next & 255) || P[i].n + n - 1 > MAX) { P[i].next = 0; return; }       /* one is missing */
     memcpy(P[i].v + P[i].n, m + 7, n - 1); P[i].n += n - 1; P[i].next++;
     if (part == 3) { P[i].next = 0; link_message(m[0], m[1], m[2] << 4 | m[3] >> 4, m[3] & 15, P[i].v, P[i].n); }
+}
+/* The packet channel (MOST High), on which the Combox sends its long lists.  What to answer is what BMW_MAIN itself answers when it is sent to
+ * (PROVEN-EMU).  b: length16, header length, header, length16, group, instance, function and operation, kind << 4 | length, data.
+ * Kind 9 controls: CA "may I" -> F2 "yes", FD it begins, FA frames, frames, block: our receipt.  Kind 8 is data: number of the frame, frames in all, and then
+ * for frame 0 the block, 01 and which message on this line it is, for the others the content, up to 1006 bytes.  A block has up to 64 frames, more than any message here needs */
+static void mhp(const unsigned char *b, int n)
+{
+    static struct { unsigned char id[4], v[MAX]; int n, got, seq; } C[8]; static int last;
+    static const unsigned char yes[8] = { 0xF2, 0x40, 1, 1, 3, 0xEE, 7, 0xD0 };
+    unsigned char o[24] = { 0, 0, 5, 1 << 3 | DATA << 1, 7, 1, 0, 0, 0 }; const unsigned char *m = b + 5 + b[2], *d = m + 6; int i, k = 0, len;
+    if (n < b[2] + 12 || (b[3] >> 1 & 3) != DATA || (len = (m[4] & 15) << 8 | m[5]) > n - b[2] - 11) return;
+    for (i = 0; i < 8 && memcmp(C[i].id, m, 4); i++) ;
+    if (i == 8) { i = last++ % 8; memcpy(C[i].id, m, 4); C[i].got = -1; }
+    if (m[4] >> 4 == 9 && d[0] == 0xCA) { C[i].n = 0; C[i].got = -1; memcpy(o + 16, yes, k = 8); }
+    if (m[4] >> 4 == 8 && len >= 2) {
+        if (d[0] == 0 && len >= 5 && C[i].got >= 0 && d[4] != C[i].seq) { C[i].n = 0; C[i].got = -1; }       /* the line is held open for some seconds */
+        if (d[0] == 0 && len >= 5) C[i].seq = d[4];
+        if (d[0] == C[i].got + 1) {                              /* the next one; a repeated one is only acknowledged again */
+            if (d[0] && C[i].n + len - 2 <= MAX) { memcpy(C[i].v + C[i].n, d + 2, len - 2); C[i].n += len - 2; }
+            if (++C[i].got == d[1]) { printf("%u MHP %02x.%02x: %d bytes\n", ms(), m[0], m[1], C[i].n); link_message(m[0], m[1], m[2] << 4 | m[3] >> 4, m[3] & 15, C[i].v, C[i].n); }
+        }
+        if (d[0] == d[1] && C[i].got == d[1]) { o[16] = 0xFA; o[17] = o[18] = d[1]; k = 4; }
+    }
+    if (!k) return;
+    o[1] = 14 + k; o[9] = 6 + k; memcpy(o + 10, m, 4); o[14] = 0x90; o[15] = k; deliver(&D[10], o, 16 + k);
 }
 static void inic(const unsigned char *b, int n)
 {
@@ -188,6 +210,7 @@ static int io_write_(resmgr_context_t *c, io_write_t *m, RESMGR_OCB_T *o)
     n = m->i.nbytes > MAX ? MAX : m->i.nbytes; resmgr_msgread(c, b, n, sizeof m->i); show("WRITE", of(o), b, n);
     MsgReply(c->rcvid, m->i.nbytes, 0, 0);
     if (of(o) == TX) inic(b, n);
+    if (of(o) == &D[10]) mhp(b, n);
     if (of(o) == SAY) { unsigned char v[64]; b[n < MAX ? n : MAX - 1] = 0; n = unhex((char *)b, v); if (n) deliver(RX, v, n); }
     return _RESMGR_NOREPLY;
 }
@@ -207,14 +230,14 @@ static int io_close_(resmgr_context_t *c, void *r, RESMGR_OCB_T *o) { iofunc_not
 
 int main(int argc, char **argv)
 {
-    static const char *name[N] = { "common", "mod0", "mod1", "mod2", "mod3", "mod4", "mod5", "mod6", "mod7", "say" };
+    static const char *name[N] = { "common", "mod0", "mod1", "mod2", "mod3", "mod4", "mod5", "mod6", "mod7", "say", "mhp0" };
     dispatch_t *dp = dispatch_create(); resmgr_attr_t ra; dispatch_context_t *x; int i; char p[32];
     values(argc > 1 ? argv[1] : 0);
     memset(&ra, 0, sizeof ra); ra.nparts_max = 2; ra.msg_max_size = 4096;
     iofunc_func_init(_RESMGR_CONNECT_NFUNCS, &cf, _RESMGR_IO_NFUNCS, &io);
     cf.open = io_open_; io.read = io_read_; io.write = io_write_; io.devctl = io_devctl_; io.notify = io_notify_; io.close_ocb = io_close_;
     for (i = 0; i < N; i++) {
-        D[i].name = name[i]; iofunc_attr_init(&D[i].at, S_IFCHR | 0666, 0, 0); IOFUNC_NOTIFY_INIT(D[i].nt); sprintf(p, "/dev/mlb/%s", name[i]);
+        D[i].name = name[i]; iofunc_attr_init(&D[i].at, S_IFCHR | 0666, 0, 0); IOFUNC_NOTIFY_INIT(D[i].nt); sprintf(p, i == 10 ? "/dev/io-net/%s" : "/dev/mlb/%s", name[i]);
         if (resmgr_attach(dp, &ra, p, _FTYPE_ANY, 0, &cf, &io, &D[i].at) < 0) { perror(p); return 1; }
     }
     { struct sigevent e; coid = message_connect(dp, MSG_FLAG_SIDE_CHANNEL); SIGEV_PULSE_INIT(&e, coid, 10, pulse_attach(dp, MSG_FLAG_ALLOC_PULSE, 0, ready, 0), 0); timer_create(CLOCK_MONOTONIC, &e, &clockid); }

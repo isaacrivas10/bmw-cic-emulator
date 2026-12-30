@@ -91,7 +91,7 @@ The default profile's data (`firmware/profiles/f13-us/data/`) is the author's ca
 same shape and size. It was checked against every personal text value of the original dump before it was published.
 
 The emulator shows little of it: the FM page lists only "Manual", for the original data too. The Telephone pages need the Combox
-([getting-started.md](getting-started.md)); its phone book and call lists do not reach the CIC yet. Nothing in the emulator answers the HMI's tuner requests, and the FM station list (a 1268-byte message) never reaches the
+([getting-started.md](getting-started.md)). Nothing in the emulator answers the HMI's tuner requests, and the FM station list (a 1268-byte message) never reaches the
 HMI because fake-mtp reads queue lines into a 1024-byte buffer (`load_queue` in `emulator/guest/fakes/mtp/fake-mtp.c`).
 
 | item | in the example set |

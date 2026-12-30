@@ -36,6 +36,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <ctype.h>
 #include <unistd.h>
 #include <errno.h>
 #include <signal.h>
@@ -891,15 +893,18 @@ static void tel_state(unsigned inst, int state)
     }
     pthread_mutex_unlock(&g_mstmx);
 }
-static void cbx_registry(void)                                   /* the registry and the Combox's blocks */
+static void cbx_registry(void)                                   /* the registry, the Combox's blocks, and the CIC's phone book */
 {
+    static const unsigned char pb[8] = { 1, CBX_DEV - 2, 0x51, 1, 1, CBX_DEV - 1, 0xED, 1 };
     unsigned char o[2048]; int n = 0, i;
+    memcpy(o, pb, n = sizeof pb);
     pthread_mutex_lock(&g_cbxmx);
     for (i = 0; i + 3 < g_nreg; i += 4) if (g_reg[i + 2] != 0x50) { memcpy(o + n, g_reg + i, 4); n += 4; }       /* 50.02 in it stands in for a phone module in runs without a Combox */
     for (i = 0; i < g_ncbx && n + 4 <= (int)sizeof o; i++) { o[n++] = 1; o[n++] = CBX_DEV; o[n++] = g_cbx[i][0]; o[n++] = g_cbx[i][1]; }
     pthread_mutex_unlock(&g_cbxmx);
     send_tel(2, 0, 0xA01, 0xC, o, n);
 }
+#include "phonebook.h"
 static void cbx_changed(unsigned char (*was)[2], int nwas)       /* type 7: length16, 7, DB, new16, gone16, number16, block */
 {
     int i, k, turn;
@@ -922,6 +927,7 @@ static void cbx_line(char *l)
             if (fkt == 0x101 && op == 0xC) for (i = 0; i < g_nconn; i++) if (fb == 0x24 ? g_conn[i] == 0xC7 : tel_of(g_conn[i]) == (int)inst) { cbx_source(g_conn[i], 2); break; }
             return;
         }
+        if (fb == 0x51) { pb_from(fkt, op, d, link_hex(hex, d, sizeof d)); return; }      /* its phone book: the HMI has the CIC's */
         if (fb == 0x50 && fkt == 0x253 && op == 0xC && link_hex(hex, d, sizeof d) >= 3) tel_state(inst, d[2]);
         send_tel(fb, inst, fkt, op, d, link_hex(hex, d, sizeof d)); return; }
     if (*l != 'G') return;
@@ -934,6 +940,7 @@ static void cbx_line(char *l)
     logf_("MTP info combox: %d function blocks t=%ld\n", n, now_ms());
     { unsigned t; for (t = 0; t < 3; t++) if (!cbx_has(0x50, tels[t].inst)) tel_state(tels[t].inst, 0); }      /* a call does not outlive its telephone */
     cbx_volume();
+    pb_combox(cbx_has(0x51, 0));
     if (g_nreg) { static const unsigned char ok = 2; cbx_changed(was, nwas); cbx_registry(); send_tel(2, 0, 0xA00, 0xC, &ok, 1); }
 }
 static void cbx_up(void) { link_send("H\n", 2); }
@@ -977,6 +984,7 @@ static void *thr_in(void *arg)
         wd_on_in(d, n);                                                         /* -W only */
         if (d[2] == 1 && d[3] == 9 && n == 4 && g_all_fb && !g_regsent) post_registration();
         if (g_combox && d[2] == 2 && n >= 12 && cbx_has(d[6], d[7])) link_message(d[6], d[7], (d[8] << 8) | d[9], d[10] & 15, d + 12, n - 12);
+        else if (g_combox && d[2] == 2 && n >= 12 && pb_in(d, n)) ;
         else if ((g_nrules || g_nmrp) && d[2] == 2 && n >= 12) { pthread_mutex_lock(&g_mstmx); if (!mrp_in(d, n)) rules_in(d, n); pthread_mutex_unlock(&g_mstmx); }
         if (g_nmst && d[2] == 2 && n >= 12) mirror_in(d, n);                   /* mirror state (shadow mode) */
         if (g_injfile && d[2] == 2 && n >= 21 && d[6] == 0xE5 && d[7] == 1 && (d[10] & 15) == 0 &&

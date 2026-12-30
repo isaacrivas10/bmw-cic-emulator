@@ -20,6 +20,7 @@
 # --- the telephone instances the HMI listens to: with 0 (default) it finds none and the phone pages stay at "Please wait"
 --set BT_PHONE_INSTANCE_ID=wert_2    # hands-free, the Combox's 50.02
 --set NAD_PHONE_INSTANCE_ID=wert_1   # its built-in telephone, 50.01
+--set PHONE_ALL_INC_CALLS_LIST=-   # Received calls: the one list of all, as in the car (its recording of 2026-12-22); without it the page has no entries
 # --- music over Bluetooth, which the Combox brings: the entry in CD/Multimedia, External devices
 --set CDMM_BLUETOOTH_AUDIO=-
 --set A2DP_PROFILE=-

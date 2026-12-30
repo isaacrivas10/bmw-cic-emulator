@@ -25,7 +25,7 @@ Its files ship with the example car (`firmware/profiles/f13-us/data/combox`) and
 - **PROVEN-EMU: a simulated phone works with it as with the car** (next section): search, pairing with a PIN, phone book, calls in both directions.
 - **PROVEN-EMU: the CIC uses it** (next section), and plays the phone's music through it ("Bluetooth music").
 - **PROVEN-EMU: calls are heard**, both ways ("The sound of a call").
-- **Next:** the phone book on the CIC.
+- **PROVEN-EMU: the phone's contacts and the lists of calls on the CIC** ("The phone book").
 
 ## Beside the CIC
 
@@ -43,9 +43,55 @@ taken and ended, a number dialled, music played.
 - **The CIC's coding must name the telephone** (PROVEN-EMU): `BT_PHONE_INSTANCE_ID=2` and `NAD_PHONE_INSTANCE_ID=1`, the instances of 50 in the Combox. With 0 the HMI looks for
   50.00, finds nothing, and every telephone page stays at "Please wait". The example car (`firmware/profiles/f13-us/coding.args`) has them since 2026-12-29.
 - **The phone:** it pairs by itself as soon as the car is visible, passkey 1234. `cic ctl phone` says what it has seen; `ring NUMBER` and `hangup` are the caller, `play [FILE]` and `pause` its music.
-- **Not there yet: phone book, call lists and names on the CIC.** They wait at "Updating phone book" and "Loading data". The HMI does not read them from the
-  Combox but from 51.01 and ED.01 (PROVEN, car recording), and these are the CIC's own: its main program copies the phone's book from the Combox and keeps it
-  (`CGFSMPIMPhonebookActionHandler` in `CicHighEceUsaRoot`; HmiMain names the instances after the CIC, `CHAMP2`). That program does not run in the emulator, so its part is to be made in `fake-mtp`.
+- **Phone book, call lists and names** on the CIC: next section.
+
+## The phone book
+
+The HMI does not read them from the Combox but from 51.01 and ED.01 (PROVEN, car recording). These are the CIC's own: its main program copies the phone's book from the Combox
+and keeps it (`CGFSMPIMPhonebookActionHandler` in `CicHighEceUsaRoot`; HmiMain names the instances after the CIC, `CHAMP2`).
+
+- **Can BMW's own main program do it?** Tried 2026-12-30 on a throwaway unit (PROVEN-EMU unless marked): `CicHighEceUsaRoot --bp --disable-watchdog` starts ("application CicHighEceUsaRoot
+  started"). It needs `/dev/starter/start`; BMW's `srv-starter-QNX` with an emptied list gives it that. Then it stops in its first stage: `NHBHwVariant.cpp:44` (INFERRED: no `/dev/sysregs`; BMW's
+  `dev-sysregs` does not come up on our FPGA), and the essential parts `PSystemWrapper` (`IPCReady`, the IOC's `/dev/ipc/ioc/ch2`) and `PPersistencyWrapper` time out. HmiMain and the
+  layer manager were gone after these tries, why was not found. The contacts themselves are in `CicHighEceUsaSecond` (34 MB, SQLite, `/mnt/hbuser/SQL/contactbook_20101214.db`). In the car's
+  log the contact book is one of the last parts to be ready, 34.5 s, after media and navigation.
+- **So `phonebook.h` in `fake-mtp` does that part** (user decision 2026-12-30: small, instead of the whole main program). BMW's Combox reads the phone's book and keeps the
+  lists of calls; BMW's HMI shows them. Ours is only what is between them: loading, sorting, the windows on the lists, whose number it is.
+- PROVEN-EMU: contacts under Telephone, Phone book; choosing one dials it; names on the call pages; Redial and Received calls; 60 contacts scrolled through to the last.
+- **Not there:** storing contacts on the CIC ("Edit entry", "New contact" open an empty page), a contact's address and picture, several numbers in one entry.
+
+**The lists** (PROVEN, recordings and emulator). A long list is a "mother array" read through windows: `090` 6 opens one (sender16, list16, 0, size16; answer D: sender16, window16), `092` 6 or 8 moves it
+(sender16, window16, how: 0 top, 1 end, 3 down, 4 to the tag, steps16, tag16 or FFFF; it stops at the last full window), `091` closes it, `094` says which there are. A window's content: 0 0 0, number of all16, first16, entries. A text is
+its kind (1 or 2), characters, 0.
+
+| Where | List | An entry |
+|---|---|---|
+| Combox 51.00 | `450`, windows from `451` | number16, name, telephone number; at the end FFFF and empty texts |
+| Combox 51.00 | `400` dialled, `404` answered, `40A` missed (no windows) | number16, name, telephone number; the last two also date and time |
+| CIC ED.01 | `C20` names | tag16, name, 1, from (1 the CIC, 4 a phone), kind, two texts |
+| CIC ED.01 | `C30` telephone | tag16, name, from, kind of number, number |
+| CIC ED.01 | `C10` contacts | tag16, 25 texts (1 the last name, 22 to 25 numbers), 4 kinds of number, a note, two addresses with position (HmiMain's decoder, 0x8c56198) |
+| CIC 51.01 | `405` dialled | as `400`, then 1 |
+| CIC 51.01 | `C6A` received | number16, name, number, 1, date, time, 1 answered or 0 missed (INFERRED) |
+
+- 51.00 `C00` tells that a list has changed (event 2) or that there is none (1). 51.01 `D02` says how far the CIC has copied, per kind: 0 no phone, 3 at it, 5 done; without it the page stays at "Updating
+  phone book...". ED.01 `C53` finds the name for a number (answer D: tag16 or FFFF, name, from).
+- A-Z search, there with many contacts: ED.01 `C50` 6 window16, what is typed; answer D: what all matches begin with, the letters that can follow, 1 if it is only one, tag16, how many16, 0
+  (fields: HmiMain's decoder 0x8c5a4dc, its log text and `onResSpellMatch` 0x85557bc; the 1 and the last 0 INFERRED). With 6 matches or fewer the HMI goes to the list. The window has only the matches
+  from then on, until the HMI sends an empty text, as it does when the search is left (INFERRED from that).
+- The HMI asks 51.01 and ED.01 only if the network master's registry has them, and for `C6A` only with the coding `PHONE_ALL_INC_CALLS_LIST` (HmiMain 0x84f0516; the car asks for it). The example car has it since 2026-12-30.
+
+**The packet channel** (MOST High, `/dev/io-net/mhp0`): the Combox sends every window of `450` there, even with one entry, and resets itself if it cannot
+(`NetServiceError: 15`, `WriteError MLB!`). `fake-mlb` now has it, for receiving. The protocol is copied from what `BMW_MAIN` itself answers when it is sent to (PROVEN-EMU). After the message's
+address and function comes kind << 4 and length; kind 9 controls, kind 8 is data:
+
+| From the sender | Answer | |
+|---|---|---|
+| 9: `CA 01 03EE 01` | 9: `F2 40 01 01 03EE 07D0` | may I; yes, up to 64 frames of 1006 bytes |
+| 9: `FD` | | it begins |
+| 8: `00`, frames, block, `01`, count | | frame 0; count: which message on this line |
+| 8: number, frames, content | 9: `FA` frames frames block | after the last one |
+| 9: `F1 00 83`, `F3 00 00` | | holds the line some 5 s for more; ends it |
 
 ## A phone (`emulator/combox_bt.py`)
 
@@ -106,9 +152,9 @@ brings "Configure Bluetooth" with the box "Bluetooth audio", and "Functions of t
 - The phone stops its music when it rings or dials and goes on 1 s after the call, as real ones do.
 - The phone must begin its stream after the answer to the button (0.5 s here), else the Combox stops it; packets to the Combox are at most 339 bytes, else it restarts the chip.
 - **Titles over the packet channel.** A CIC that boots with the Combox beside it sends 24.0E `436` 2 `01` first; from then on the Combox sends `4A4` over MOST High
-  (`/dev/io-net/mhp0`), which we do not have. PROVEN by its trace (`MLB_TX_DAT - write error 9 after 20 retries! (fd = -1)`, then `NetServiceError: 15`, `WriteError MLB!`,
+  (`/dev/io-net/mhp0`, "The phone book"). Until 2026-12-30 we did not have it. PROVEN by its trace (`MLB_TX_DAT - write error 9 after 20 retries! (fd = -1)`, then `NetServiceError: 15`, `WriteError MLB!`,
   `PowerMng WatchDogReset`): it goes off the network and stays off, so no calls and no music reach the CIC. In all of 4 cold starts; not after a snapshot, whose CIC has sent `436`
-  before the Combox was there. `fake-mlb` answers `436` itself, and the titles come as messages.
+  before the Combox was there. `fake-mlb` answered `436` itself then, and the titles came as messages.
 - Open: once in some 40 starts, on a busy computer, `BMW_MAIN` missed the network chip's answer in its 6th second (`NetServiceError: 12`), reset itself and stayed off the network; in the car
   the whole Combox would start again. The media player starts later since then (Bluetooth is there after 15 s instead of 19 s); not seen in the 8 starts after that (UNTESTED as a cure).
 - Open: the pitch is 0.9 % low (440 Hz comes out as 436); the cause is not known.

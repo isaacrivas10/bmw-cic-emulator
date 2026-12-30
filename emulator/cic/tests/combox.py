@@ -1,6 +1,6 @@
 """The Combox beside the CIC (emulator/combox.py, features/combox.py) and a phone, used as in the car: every step is a turn or press of the
 controller in BMW's own menus, and what the simulated phone has seen says whether it arrived.  Bluetooth on, pairing with the passkey, an
-incoming call heard, accepted and ended, a number dialled, Bluetooth music switched on and played.  The Combox's sound goes to a file here."""
+incoming call heard, accepted and ended, a number dialled, also from the phone book and the lists of calls, Bluetooth music switched on and played.  The Combox's sound goes to a file here."""
 import math
 import os
 import shutil
@@ -113,6 +113,17 @@ def run(t: Test) -> int:
         c.key('fire')
         t.C('and is ended there', phone('call ended')[-1] == 'call ended')
         time.sleep(6)
+        # BMW's Combox reads the phone's book and keeps the lists; the second contact, the last number dialled, the last call received
+        for row, down, name, number in ((1, 1, 'phone book', '+493023125002'), (2, 0, 'redial', '+493023125002'), (3, 0, 'received calls', CALLER)):
+            e.nav('left rot-8 rot+%d fire w3' % row + (' rot+%d' % down if down else ''))
+            e.shot(name.replace(' ', '-'))
+            c.key('fire')
+            seen = phone('call')
+            time.sleep(2)
+            e.shot(name.replace(' ', '-') + '-dialled')
+            c.key('fire')
+            t.C('%s: the entry chosen there is dialled' % name, seen[-2:] == ['dialled: ' + number, 'call'] and phone('call ended')[-1] == 'call ended', str(seen))
+            time.sleep(6)
         e.main_menu()
         e.nav('fire w2 left rot-8 rot+2 fire w2')            # CD/Multimedia, External devices
         e.shot('external-devices')
