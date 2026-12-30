@@ -113,6 +113,22 @@ is small beside it (`tests/bench.c`, emulator: encrypt 0.35 ms, decrypt 0.39 ms,
 `tests/bench_air.c` measures both with the stick and without a phone; for receiving it uses the chip's loopback mode 0x0b, in
 which sent frames come back as received ones.
 
+## What limits the speed in the emulator (2026-12-30)
+
+With a phone: 2.3 to 4.6 Mbit/s down, 2.6 to 3.9 up, different from run to run. Measured one after the other:
+
+| suspect | result |
+|---|---|
+| repeats on the air | no: 0.08 per frame to the phone, 1 % of the phone's frames; the phone sends at 54 Mbit/s |
+| the CIC's TCP window (22 KB send, 16 KB receive by default) | no: with 128 KB 3.9 instead of 3.6 up, 2.3 instead of 4.6 down |
+| USB | no: 17 Mbit/s with half of the processor idle |
+| the processor | **yes**: 0 to 2 % idle during the download, about 10 % during the upload, 88 % at rest |
+
+Most of it is `io-net`: about 0.9 ms per frame through our module. BMW's own cable driver is no better off there: 5 MB to the Mac at
+10 Mbit/s with no idle time, 78 % of it `io-net`. In QEMU's profile the time goes into page table misses of the emulated SH-4
+(`get_physical_address`, `tcg_tb_lookup`), hardly any into the guest's own code. The real processor does these in hardware and a short
+handler, so the car should do better (inferred, not measured).
+
 ## Three faults (2026-12-30, fixed): two in how we used the USB library, one in the chip's settings
 
 At first the Mac often did not find the network (5 of 42 scans; cicwifi on the same stick: 42 of 42). It was not the
@@ -136,8 +152,7 @@ network's name, 40 MHz, EDCA and beacon timing, more elements in the beacon, the
 
 ## Known weaknesses
 
-- **What holds a phone at 3 to 4 Mbit/s is not known.** The USB path alone does 18 to 22 and the processor is not busy. TCP's window on
-  the CIC against the delay to the phone is a guess, not tested. To be measured in the car, whose USB and processor are the real ones.
+- **Speed in the emulator says nothing about the car** (see "What limits the speed in the emulator"). In the car: untested.
 - A device that walked away while the CIC still sends to it holds up the others: 68 ms for each frame until TCP gives up.
 - **Quick replugging can leave the stick unseen** (emulator): the car's `io-usb` then takes no new USB device at all until the unit
   restarts. It also happens without any program of ours running, so it is not cicwlan; whether it is the emulator's USB
