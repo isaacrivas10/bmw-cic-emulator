@@ -13,6 +13,9 @@ The app is `car/apps/bt`: `bt` is the page (make visible, confirm the code, the 
 | what the CIC can do (SDP), serial connections (RFCOMM) | tests on this computer; not yet with a phone |
 | the start of wireless Android Auto: the Wi-Fi's name, password and address to the phone, offered while `car/apps/aa` waits for a phone on Wi-Fi | tests on this computer; not yet with a phone. The messages follow what open projects describe |
 
+All three apps together (`bt`, `wifi`, `aa`, each "Starts at boot", emulator with the real stick): after a restart Bluetooth, Wi-Fi and the offer
+of wireless Android Auto are there without a button press. The page: 17 checks in the emulator with `tests/fakebt.c`.
+
 Not here: music, contacts, calls.
 
 | file | what |
