@@ -148,7 +148,7 @@ static int open_pty(char *tty) {                               /* the CIC has 8;
     return -1;
 }
 static void *ppp_main(void *arg) {
-    uint8_t b[4096]; char tty[16]; pid_t p = -1; uint32_t tick = 0, started = 0, said = 0; int up = 0, wait_s = 1; int chan = ChannelCreate(0), con = ConnectAttach(0, 0, chan, _NTO_SIDE_CHANNEL, 0); (void)arg;
+    uint8_t b[4096]; char tty[16]; pid_t p = -1; uint32_t tick = 0, alive = 0, started = 0, said = 0; int up = 0, wait_s = 1; int chan = ChannelCreate(0), con = ConnectAttach(0, 0, chan, _NTO_SIDE_CHANNEL, 0); (void)arg;
     while (!ppp_stop) {
         uint32_t t = now_s();
         if (p <= 0) {
@@ -163,6 +163,7 @@ static void *ppp_main(void *arg) {
         pthread_mutex_lock(&link_lock);
         if (n > 0) link_from_ppp(&L, b, n, t);
         if (t >= tick + 2) { tick = t; link_ppp_tick(&L); }
+        if (t >= alive + 20) { alive = t; link_keepalive(&L); }
         int u = L.ipcp_up == 3; struct link_stats st = L.st;
         pthread_mutex_unlock(&link_lock);
         if (u != up) { up = u; LOGI(TAG, "network interface %s", u ? "up: the CIC is 192.168.50.1" : "down"); if (u) wait_s = 1; }

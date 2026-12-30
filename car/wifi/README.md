@@ -4,7 +4,8 @@ A program for the CIC that runs an RTL8821CU USB stick (TP-Link Archer T2UB Nano
 the CIC a real network interface for it, `ppp0`. A Mac or phone joins the network and reaches the CIC at `192.168.50.1`; every app on
 the CIC can use the interface with normal sockets.
 
-**State (2026-12-29): tested in the emulator without the stick. Not yet run on the car, not yet part of the installer, starts by hand only.**
+**State (2026-12-29): works in the emulator with the real stick (handed to it with QEMU's `usb-host`): an Android phone joined, pinged and
+reached sshd. Not yet run on the car, not yet part of the installer, starts by hand only.**
 
     phone or Mac ~ stick - cicwifi (USB, 802.11, WPA2, filter) - pty - pppd (BMW's) - npm-pppmgr.so in io-net (BMW's) - ppp0
 
@@ -12,6 +13,7 @@ the CIC can use the interface with normal sockets.
   the CIC opened. All else is dropped in `link.c`: telnet, FTP, the cable address, the car's other networks. BMW's firewall is not relied
   on: its rules name only `ppp0` and did not apply to a newly made interface (emulator).
 - **One device at a time**, WPA2, address `192.168.50.2`; it gets no router and no DNS, so a phone keeps its own internet.
+- **Quiet devices:** cicwifi asks the device every 20 s whether it is there and drops it after 90 s without a sign.
 - **Keys:** `seed` (32 random bytes from the Mac) is replaced at every start. Without it cicwifi does not start.
 - **pppd** loads BMW's `npm-pppmgr.so` into the running `io-net`. That needs the user's go-ahead on the car (CLAUDE.md, G2b condition 6).
 - **pty:** 256 bytes fit towards `pppd`, and BMW's module reads only whole frames, so larger packets go in as IP fragments.

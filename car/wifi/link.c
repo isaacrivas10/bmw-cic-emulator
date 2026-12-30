@@ -169,6 +169,12 @@ static void arp(struct link *l, const uint8_t *a, size_t n) {
     memcpy(r, a, 8); r[7] = 2; memcpy(r + 8, l->cfg.mac, 6); memcpy(r + 14, CIC, 4); memcpy(r + 18, a + 8, 10);
     eth_send(l, l->client, 0x0806, r, 28);
 }
+void link_keepalive(struct link *l) {                  /* an ARP request: every device answers it, also asleep */
+    uint8_t r[28] = {0, 1, 8, 0, 6, 4, 0, 1};
+    if (!l->have_client) return;
+    memcpy(r + 8, l->cfg.mac, 6); memcpy(r + 14, CIC, 4); memcpy(r + 24, CLIENT, 4);
+    eth_send(l, l->client, 0x0806, r, 28);
+}
 static void dhcp(struct link *l, const uint8_t *q, size_t n) {      /* the one address; no router and no DNS: the client keeps its internet */
     static const uint8_t magic[4] = {99, 130, 83, 99};
     uint8_t p[28 + 300], *r = p + 28, *o; unsigned type = 0, rep; const uint8_t *want = 0;

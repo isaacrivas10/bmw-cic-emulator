@@ -110,7 +110,7 @@ int radio_open(const struct radio_cfg *c, uint8_t mac[6]) {
     if (*C.stop) return fail("stopped");
     if (rtl8821c_start_ap(&rtl, mac, C.channel, C.width)) return fail("channel");
     memcpy(mc.bssid, mac, 6); snprintf(mc.ssid, sizeof mc.ssid, "%s", C.ssid); C.random(mc.gtk, sizeof mc.gtk);
-    mc.channel = C.channel; mc.bw_mhz = C.width; mc.sta_idle_timeout_ms = 15000;
+    mc.channel = C.channel; mc.bw_mhz = C.width; mc.sta_idle_timeout_ms = 90000;   /* link_keepalive asks every 20 s */
     memset(&ops, 0, sizeof ops);
     ops.tx_80211 = cb_tx; ops.cam_set_key = cb_key; ops.cam_clear_key = cb_clear; ops.sta_ra_init = cb_rate; ops.sta_media_status = cb_media; ops.rx_eth = cb_eth;
     ops.rand_bytes = cb_random; ops.on_sta_authorized = cb_in; ops.on_sta_disconnected = cb_out; ops.beacon_changed = cb_beacon;

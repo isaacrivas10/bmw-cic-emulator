@@ -113,6 +113,7 @@ int main(void) {
     /* ARP, DHCP */
     memset(F, 0, 42); memcpy(F, "\377\377\377\377\377\377", 6); memcpy(F + 6, MAC, 6); memcpy(F + 12, "\x08\x06\0\1\x08\0\6\4\0\1", 10); memcpy(F + 22, MAC, 6); memcpy(F + 28, "\xc0\xa8\x32\2", 4); memcpy(F + 38, "\xc0\xa8\x32\1", 4);
     en = 0; link_from_wifi(&L, F, 42, 100); ok(en == 42 && E[21] == 2 && !memcmp(E + 22, AP, 6) && E[31] == 1 && !memcmp(E + 32, MAC, 6) && E[41] == 2, "ARP answered"); F[41] = 7; en = 0; link_from_wifi(&L, F, 42, 100); ok(!en, "ARP for others is not");
+    en = 0; link_keepalive(&L); ok(en == 42 && !memcmp(E, MAC, 6) && E[21] == 1 && E[41] == 2, "asks whether the client is there"); link_client(&L, 0); en = 0; link_keepalive(&L); ok(!en, "nobody to ask"); link_client(&L, MAC);
     n = pkt(F + 14, "0.0.0.0", "255.255.255.255", 17, 68, 67, 0, 260); uint8_t *d = F + 42; memset(d, 0, 260); d[0] = d[1] = 1; d[2] = 6; memcpy(d + 28, MAC, 6); memcpy(d + 236, "\x63\x82\x53\x63\x35\1\1\xff", 8);
     en = 0; wifi(n); ok(en == 342 && E[42 + 19] == 2 && E[42 + 242] == 2 && good(E + 14), "DHCP offer"); d[242] = 3; memcpy(d + 243, "\x32\4\xc0\xa8\x32\2\xff", 7); en = 0; wifi(n); ok(en && E[42 + 242] == 5, "DHCP address given");
     d[248] = 9; en = 0; wifi(n); ok(en && E[42 + 242] == 6, "another address refused"); ok(!pn, "DHCP never reaches the CIC");

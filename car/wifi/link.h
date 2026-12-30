@@ -37,5 +37,6 @@ void link_client(struct link *l, const uint8_t mac[6]);              /* the clie
 void link_from_wifi(struct link *l, const uint8_t *eth, size_t len, uint32_t now_s);
 void link_from_ppp(struct link *l, const uint8_t *bytes, size_t len, uint32_t now_s);
 void link_ppp_reset(struct link *l);                                 /* a new pppd */
+void link_keepalive(struct link *l);                                 /* every 20 s: the client must answer, or it counts as gone */
 void link_ppp_tick(struct link *l);                                  /* every 2 s: ask again until the link is up */
 #endif
