@@ -122,7 +122,13 @@ class Emu:
                 raise RuntimeError('the supervisor did not finish its first app scan (see %s)' % self.log_path)
             self._scanned = True
         p = self.ctl.sh('/mnt/hbuser/cicapps/bin/cicprobe apps', 60)
-        return [(int(a), b, c) for a, b, c in re.findall(r'^slot (\d+) name="([^"]*)" title="([^"]*)"', p.replace('\r', ''), re.M)]
+        return [(int(a), b, c) for a, b, c in re.findall(r'^slot (\d+) name="([^"]*)" title="([^"]*)"', p.replace('\r', ''), re.M) if not self.no_page(b)]
+
+    @staticmethod
+    def no_page(name: str) -> bool:
+        """app.conf page=no: declared, but not a row of the Apps list"""
+        p = os.path.join(paths.CAR_APPS, name, 'app.conf')
+        return os.path.isfile(p) and re.search(r'^page=no\b', open(p).read(), re.M) is not None
 
     def app_rows(self) -> list[str]:
         return [n for _, n, _ in self.app_slots()]
