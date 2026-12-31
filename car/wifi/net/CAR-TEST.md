@@ -1,6 +1,6 @@
 # First try of the Wi-Fi driver in the car
 
-Plan for gate G4 (CLAUDE.md §1a). Nothing of it has run in the car yet. The commands are one script with fixed steps,
+Plan for gate G4 (CLAUDE.md §1a). Part A ran in the car on 2026-12-31 (results below). The commands are one script with fixed steps,
 `car/wifi/net/cicwlan/tests/car.py`; the same steps are rehearsed on an emulated unit first.
 
 **Never in this test:** a flash write, a start at boot (part A), ending or restarting a BMW program, taking the module out again.
@@ -50,6 +50,18 @@ while the script watches (both work with the same driver in other runs).
 
 - 2026-12-31 `look`: GO. 94 MB free; in `io-net`: `devn-micrel8841`, `devn-mlb`, `lsm-ipfilter-v4`, `nfm-autoip`, `npm-tcpip-v4`. The packet filter was not
   expected; before anything was loaded, our module was tested next to it in the emulator with the car's files: 51 of 51.
+- `copy`: GO. Between `copy` and `load` the car went to sleep by itself (a charger does not keep it awake: engine or ignition on). `look` again: GO.
+- `load`: GO. `en2`; 60 s with the same `io-net`, `io-usb` and `HmiMain`, the cable answering, memory steady.
+- Stick into the glovebox: nothing on the screen. `radio` first said STOP: the network cable had been pulled out of the Mac for a moment before; after
+  a minute the CIC answered again, nothing had restarted. Then GO: **radio ready after 3.8 s** (20 to 54 s in the emulator).
+- `watch`: GO. 5 minutes with the phone on the network and the car in use: no change in any check, nothing noticed by the user.
+- `speed`, 5 MB each, a real phone: down 3.7 and 5.8 Mbit/s, up 4.9 and 5.1 Mbit/s; best second 6.4 and 6.8 Mbit/s. **Not clearly faster than the
+  emulator, which was expected.** On the air nothing was lost. The CIC's processor was the limit: 0 % idle in the busiest second; at full speed cicwlan
+  takes up to 48 % of it, `io-net` about 20 %, `io-usb` 5 to 10 %, the rest of the car about 12 %. Probably the encryption in software (**inferred**):
+  the chip can do it itself, not used yet.
+- Data waited 22 to 46 ms on average for the dozing phone, 56 ms at most.
+- Stick pulled out, put back 20 s later: noticed, found, radio ready after 3.5 s; the menu went on.
+- Once the chip did not take a new beacon; tried again, nobody lost the connection (the fault that used to restart the radio, so it happens in the car too).
 
 ## Part B: as apps (only after part A was good, on your separate go)
 

@@ -97,6 +97,7 @@ the unit (frames are kept while it sleeps); Wi-Fi off and on at the phone; `kill
 | from the stick, loopback mode 0x0b (`bench_air.c`) | 2000 of 2000 back, twice, 14.7 and 20.3 Mbit/s with 6 and 9 frames on their way; with 16 on their way 22 Mbit/s with 8 receive transfers, 9 to 12 with 4. Without a limit the chip's 16 KB buffer overflows and frames are lost |
 | 300 frames to a device that is not there | 68 ms each with the chip's own limit of repeats, 23 ms with 12 (`REG_RETRY_LIMIT`); the radio stays on |
 | wireless Android Auto with a real phone, its screen off for more than 3 minutes (2026-12-31) | no drop; frames waited 17 to 22 ms on average for the dozing phone, 140 ms at most, none thrown away; before the waiting frames were announced at once: answers after 96 ms on average, 309 ms at most, 99 frames a minute lost |
+| **in the car** (2026-12-31, by hand, gate G4) | radio ready after 3.8 s; a phone joined at once; down 3.7 and 5.8, up 4.9 and 5.1 Mbit/s; the processor is the limit, half of it is this driver; stick pulled out and put back: on again by itself; details in `../CAR-TEST.md` |
 | four hours with the stick, Bluetooth and Android Auto waiting beside it, no phone | the network found by the Mac at -40 or -41 dBm in all 48 checks; no program ended or grew |
 | a phone's ssh to 192.168.50.1 | answered by the CIC's sshd |
 | download by a phone while the stick's Bluetooth is visible | 5.6 Mbit/s |
@@ -183,7 +184,8 @@ network's name, 40 MHz, EDCA and beacon timing, more elements in the beacon, the
 
 ## Known weaknesses
 
-- **Speed in the emulator says nothing about the car** (see "What limits the speed in the emulator"). In the car: untested.
+- **In the car the processor is the limit too** (2026-12-31): at 5 to 6 Mbit/s nothing is left of it, up to 48 % goes to this driver. The encryption is
+  done in software; the chip could do it (rtw88 `sec.c`), not built.
 - A device that walked away while the CIC still sends to it holds up the others: 23 ms for each frame until TCP gives up.
 - **Quick replugging can leave the stick unseen** (emulator): the car's `io-usb` then takes no new USB device at all until the unit
   restarts. It also happens without any program of ours running, so it is not cicwlan; whether it is the emulator's USB
