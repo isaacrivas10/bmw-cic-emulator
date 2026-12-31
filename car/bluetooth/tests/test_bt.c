@@ -87,7 +87,7 @@ int main(int argc, char **argv)
     { static const unsigned ops[] = { 0x0c03, 0x1001, 0xfc6d, 0xfc20, 0x0c01, 0x0c13, 0x0c24, 0x0c56, 0x0c52, 0x0c1a, 0x080f, 0x1005, 0x1009 };
       for (i = 0; i < 26; i++) {
         fresh("BMW CIC"); if (i < 13) mute = ops[i]; else refuse = ops[i - 13];
-        bt_start(&B, T); pump(); for (j = 0; j < 25; j++) { T += 100; bt_tick(&B, T); pump(); }
+        bt_start(&B, T); pump(); for (j = 0; j < BT_CMD_MS / 100 + 5; j++) { if (i < 13 && j == BT_CMD_MS / 100 - 5) OK(B.state == BT_STARTING); T += 100; bt_tick(&B, T); pump(); }
         OK(B.state == BT_FAILED && !B.qn && !B.busy && logs[0]);
         bt_make_visible(&B, 180); OK(!B.visible);
         mute = refuse = pendlen = gotlen = pieces = lastseen = loaded = 0; bt_start(&B, T); pump(); OK(B.state == BT_READY);

@@ -80,7 +80,7 @@ struct bt_chan *l2_open(struct bt *b, struct bt_link *l, unsigned psm)
 {
     struct bt_chan *c = l->state == LK_UP ? new_chan(l, psm) : NULL; uint8_t d[4];
     if (!c) return NULL;
-    c->state = CH_ASKED;
+    c->state = CH_ASKED; c->ours = 1;
     p16(d, psm); p16(d + 2, c->cid);
     sig(b, l, 0x02, next_id(l), d, 4);
     return c;
@@ -127,7 +127,7 @@ static void signal_in(struct bt *b, struct bt_link *l, const uint8_t *p, unsigne
             if (n < 4) break;
             psm = u16(d); peer = u16(d + 2); c = NULL;
             for (i = 0; i < BT_CHANS; i++) if (l->ch[i].state && l->ch[i].peer == peer) result = 4;
-            if (!chan_wanted(b, psm)) result = 2;
+            if (!chan_wanted(b, psm)) { result = 2; bt_say(b, "the phone asks for channel type %u: not here", psm); }
             else if (psm != 1 && !(l->enc && l->paired)) result = 3;    /* everything but the question what we can do: paired phones only */
             else if (peer < 0x40) result = 4;
             else if (!result && !(c = new_chan(l, psm))) result = 4;

@@ -124,8 +124,11 @@ void conn_event(struct bt *b, unsigned code, const uint8_t *e, unsigned len)
         if (e[0] || !(l = by_handle(b, (e[1] | e[2] << 8) & 0xfff))) break;
         ph = phone_find(b, l->addr);
         bt_say(b, "%s disconnected (%02x)", ph ? "a remembered phone" : "a phone", e[3]);
+        headset_left(b, l, e[3]);
         gone(b, l);
-        b->page_wait = BT_PAGE_FIRST; b->page_at = b->now + BT_PAGE_FIRST;      /* out of reach for a moment, or gone: called again soon */
+        /* Out of reach for a moment, or gone: called again soon.  But a phone that hung up itself (13) has no use for us now, it does so
+         * after a minute without a service: only after a long pause, or when there is something new (conn_news). */
+        b->page_wait = e[3] == 0x13 ? BT_PAGE_MAX : BT_PAGE_FIRST; b->page_at = b->now + b->page_wait; b->page_nr = 0;
         changed(b);
         break;
     case 0x06:                                          /* proved, or not: result, handle */
@@ -142,7 +145,7 @@ void conn_event(struct bt *b, unsigned code, const uint8_t *e, unsigned len)
         if (!(l = by_handle(b, (e[1] | e[2] << 8) & 0xfff))) break;
         l->enc = !e[0] && e[3];
         if (!l->enc) { link_hangup(b, l, 0x05); break; }
-        if ((ph = phone_find(b, l->addr))) { l->paired = 1; if (ph->seen != b->seen || !b->seen) { ph->seen = ++b->seen; save(b); } }
+        if ((ph = phone_find(b, l->addr))) { l->paired = 1; headset_here(b, l); if (ph->seen != b->seen || !b->seen) { ph->seen = ++b->seen; save(b); } }
         changed(b);
         break;
     case 0x07:                                          /* its name */
@@ -223,20 +226,19 @@ static void call_next(struct bt *b)                     /* the remembered phones
     bt_cmd(b, CALL, p, 13);
 }
 
-/* Something new is offered: a phone asks what we can do when it connects, not later.  One that uses nothing of ours now is let go and
- * called again a moment later. */
+/* Android Auto waits for a phone again: the ones that are here are told, without letting go of them */
 void conn_news(struct bt *b)
 {
-    unsigned i, k;
-    for (i = 0; i < BT_LINKS; i++) {
-        struct bt_link *l = &b->link[i];
-        for (k = 0; k < RF_N && !l->rf[k].state; k++) ;
-        if (l->state == LK_UP && l->paired && k == RF_N && !b->pair.on) { bt_say(b, "a phone is called again: there is something new for it"); link_hangup(b, l, 0x13); }
-    }
+    unsigned i;
+    memset(b->hs_tries, 0, sizeof b->hs_tries);
+    for (i = 0; i < BT_LINKS; i++) if (b->link[i].state == LK_UP && b->link[i].enc && b->link[i].paired) headset_again(b, &b->link[i]);
+    b->page_nr = 0; b->page_wait = BT_PAGE_FIRST; b->page_at = b->now + 1000;             /* and the ones that are not here are called */
 }
 
 void conn_tick(struct bt *b)
 {
+    unsigned i;
+    for (i = 0; i < BT_LINKS; i++) headset_tick(b, &b->link[i]);
     if (b->pair.ask && b->now - b->pair.t >= BT_ANSWER_MS) { bt_say(b, "nobody confirmed the code"); code_answer(b, 0); }
     if (b->pair.on && !b->pair.ask && b->now - b->pair.t >= 2 * BT_ANSWER_MS) pair_end(b);
     if (!b->hold && !b->pair.on && !b->visible && (int32_t)(b->now - b->page_at) >= 0) call_next(b);

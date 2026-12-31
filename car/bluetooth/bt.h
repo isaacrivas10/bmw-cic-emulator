@@ -7,7 +7,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define BT_CMD_MS      2000         /* a command without an answer after this: the controller is started again */
+#define BT_CMD_MS      10000        /* a command without an answer after this: the controller is started again, which costs every connection. While the
+                                     * stick's Wi-Fi starts, its many small transfers go the same way as our commands: 2 s were too short (2026-12-30) */
 #define BT_VISIBLE_S   180          /* how long the CIC can be found after "make visible" */
 #define BT_NAME_MAX    48
 #define BT_QUEUE       24
@@ -27,13 +28,14 @@ struct bt_phone { uint8_t used, keytype, addr[6], key[16]; char name[32]; uint32
 
 enum { CH_FREE = 0, CH_ASKED, CH_CONFIG, CH_OPEN };
 struct bt_chan {
-    uint8_t  state, mine, theirs, conf_sent;                            /* mine/theirs: that side's settings are agreed */
+    uint8_t  state, mine, theirs, conf_sent, ours;                      /* mine/theirs: that side's settings are agreed; ours: we asked for it */
     uint16_t psm, cid, peer, mtu;                                       /* cid ours, peer theirs, mtu what they take */
 };
 #define RF_N 4                      /* serial connections per phone */
-enum { RF_FREE = 0, RF_ASKED, RF_OPEN };
-struct rf_dlc { uint8_t state, nr, credits; uint16_t mtu; unsigned may_send, given; };     /* may_send: frames the phone takes now; given: what it may send us */
+enum { RF_FREE = 0, RF_ASKED, RF_OPEN, RF_CLOSING, RF_SIZE, RF_CALLS };        /* RF_SIZE, RF_CALLS: we open it (size agreed first, then the call) */
+struct rf_dlc { uint8_t state, nr, credits, out; uint16_t mtu; unsigned may_send, given; };     /* may_send: frames the phone takes now; given: what it may send us; out: we called */
 #define BT_CH_WIRELESS 8            /* our serial channel for the start of wireless Android Auto (also in sdp.c) */
+#define BT_CH_HEADSET  9            /* a headset in name only: a phone looks for wireless Android Auto only where it finds one (also in sdp.c) */
 enum { LK_FREE = 0, LK_CALLING, LK_UP };
 struct bt_link {
     uint8_t  state, addr[6], enc, paired;                               /* paired: its key is one the user confirmed */
@@ -42,6 +44,8 @@ struct bt_link {
     uint8_t  rx[4 + BT_MTU]; unsigned have;                             /* a packet that arrives in pieces */
     struct bt_chan ch[BT_CHANS];
     uint16_t rf_cid, rf_mtu; struct rf_dlc rf[RF_N];                    /* the serial session: the phone's channel number, 0 = none */
+    uint8_t  rf_ours, rf_up, rf_want;                                   /* we opened the session; it stands; the phone's service to call when it does */
+    struct { uint8_t step, nr; uint32_t t; } hs;                        /* headset.c */
 };
 
 struct bt;
@@ -80,6 +84,7 @@ struct bt {
     int      hold;                                                      /* 1: do not call phones yet */
     unsigned dropped;
     struct { struct bt_link *link; char name[33], password[64], bssid[18], ip[16]; unsigned port; uint8_t rx[600], tx[300]; unsigned have, txlen, txat; } aa;
+    uint8_t  hs_tries[BT_PHONES];                                       /* headset.c: calls to each phone since Android Auto was offered */
     int      wireless;                                                  /* the start of wireless Android Auto is offered */
 };
 
@@ -118,6 +123,9 @@ void rf_receive(struct bt *b, struct bt_link *l, struct bt_chan *c, const uint8_
 void rf_reset(struct bt *b, struct bt_link *l);
 int  rf_send(struct bt *b, struct bt_link *l, unsigned channel, const uint8_t *p, unsigned len);         /* -1: not open, or the phone takes nothing now */
 unsigned rf_room(struct bt_link *l, unsigned channel);
+void rf_close(struct bt *b, struct bt_link *l, unsigned nr);                                             /* serial_closed does not follow */
+int  rf_open(struct bt *b, struct bt_link *l, unsigned channel);                                         /* call a service of the phone: headset_opened or headset_failed follows; -1: cannot */
+void rf_started(struct bt *b, struct bt_link *l, struct bt_chan *c);                                     /* a channel for the serial session is open */
 int  serial_wanted(struct bt *b, unsigned channel);                                                     /* chan.c */
 void serial_opened(struct bt *b, struct bt_link *l, unsigned channel);
 void serial_closed(struct bt *b, struct bt_link *l, unsigned channel);
@@ -128,6 +136,17 @@ void wireless_closed(struct bt *b, struct bt_link *l);
 void wireless_data(struct bt *b, struct bt_link *l, const uint8_t *p, unsigned len);
 void wireless_room(struct bt *b, struct bt_link *l);
 void sdp_receive(struct bt *b, struct bt_link *l, struct bt_chan *c, const uint8_t *p, unsigned len);    /* sdp.c */
+unsigned sdp_serial_channel(const uint8_t *p, unsigned len);                                             /* the first serial channel in a phone's answer, 0 = none */
+void headset_here(struct bt *b, struct bt_link *l);                                                     /* headset.c */
+void headset_done(struct bt *b, struct bt_link *l);
+void headset_again(struct bt *b, struct bt_link *l);
+void headset_left(struct bt *b, struct bt_link *l, unsigned why);
+void headset_came(struct bt *b, struct bt_link *l);
+void headset_opened(struct bt *b, struct bt_link *l, unsigned nr);
+void headset_failed(struct bt *b, struct bt_link *l);
+void headset_channel_open(struct bt *b, struct bt_link *l, struct bt_chan *c);
+void headset_answer(struct bt *b, struct bt_link *l, struct bt_chan *c, const uint8_t *p, unsigned len);
+void headset_tick(struct bt *b, struct bt_link *l);
 
 /* rtlfw.c: the part of Realtek's file that fits this chip's ROM version; 0, or -1: not a file we understand */
 int  rtlfw_find(const uint8_t *fw, unsigned len, unsigned rom, const uint8_t **patch, unsigned *patchlen, uint8_t version[4]);

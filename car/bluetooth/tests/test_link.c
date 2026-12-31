@@ -102,6 +102,27 @@ static unsigned serial_up(unsigned credits, unsigned mtu)      /* returns the L2
     return cid;
 }
 
+/* the phone's side when we call: takes our channel to PSM, its number there is MINE; returns our number */
+static unsigned take_chan(unsigned handle, unsigned psm, unsigned mine)
+{
+    const uint8_t *r = sigrsp(2); unsigned cid; OK(r && (r[0] | r[1] << 8) == (int)psm); if (!r) return 0;
+    cid = r[2] | r[3] << 8;
+    { uint8_t s[12] = { 3, r[-3], 8, 0, mine, mine >> 8, cid, cid >> 8, 0, 0, 0, 0 }; nair = 0; tx(handle, 1, s, 12, 1000); OK(sigrsp(4) != NULL); }
+    { uint8_t c[10] = { 5, 1, 6, 0, cid, cid >> 8, 0, 0, 0, 0 }; tx(handle, 1, c, 10, 1000); }
+    { uint8_t c[12] = { 4, 10, 8, 0, cid, cid >> 8, 0, 0, 1, 2, 0xa0, 2 }; tx(handle, 1, c, 12, 1000); }
+    sent(handle, 200); return cid;
+}
+static const uint8_t *data_to(unsigned cid) { unsigned i; for (i = nair; i--; ) if (airl[i] > 8 && (air[i][6] | air[i][7] << 8) == (int)cid) return air[i] + 8; return NULL; }
+/* our question where the headset service is, answered: serial channel CH (0: there is none) */
+static void say_where(unsigned ch)
+{
+    uint8_t none[] = { 7, 0, 1, 0, 5, 0, 2, 0x35, 0, 0 }, one[] = { 7, 0, 1, 0, 24, 0, 21, 0x35, 19, 0x35, 17, 0x09, 0, 4, 0x35, 12, 0x35, 3, 0x19, 1, 0, 0x35, 5, 0x19, 0, 3, 0x08, ch, 0 };
+    const uint8_t *q; unsigned cid;
+    cid = take_chan(0x0b, 1, 0x55); q = data_to(0x55); OK(q && q[0] == 6 && !memcmp(q + 5, "\x35\x03\x19\x11\x12", 5));
+    nair = 0; if (ch) tx(0x0b, cid, one, sizeof one, 1000); else tx(0x0b, cid, none, sizeof none, 1000); sent(0x0b, 200);
+    OK(sigrsp(6) != NULL);
+}
+
 int main(void)
 {
     unsigned i, j, n, cid; uint8_t o[1100], q[80]; uint32_t z = 7;
@@ -172,7 +193,7 @@ int main(void)
     { uint8_t s[7] = { 8, 9, 3, 0, 'a', 'b', 'c' }; nair = 0; sent(0x2a, 200); tx(0x2a, 1, s, 7, 1000); OK(sigrsp(9) && !memcmp(sigrsp(9), "abc", 3)); }
     left(0x2a);
 
-    CASE("what we can do: the device record; wireless Android Auto only when it is switched on; long answers in parts, equal to the whole");
+    CASE("what we can do: the device record, wireless Android Auto and the headset; long answers in parts, equal to the whole");
     for (j = 0; j < 2; j++) {
         static const unsigned mtus[] = { 1017, 672, 48, 60, 129 }; uint8_t whole[1100]; unsigned wn = 0, m;
         for (m = 0; m < 5; m++) for (i = 1; i < 1100; i = i * 3 + 1) {
@@ -191,7 +212,7 @@ int main(void)
     }
     memcpy(q, "\x02\x00\x07\x00\x18\x35\x11\x1c\x4d\xe1\x7a\x00\x52\xcb\x11\xe6\xbd\xf4\x08\x00\x20\x0c\x9a\x66\x00\x10\x00", 27); q[4] = 22;
     n = ask(0x2a, cid, q, 27, o, 1000); OK(n == 14 && o[0] == 3 && o[6] == 1 && o[12] == 2);
-    B.wireless = 0; n = ask(0x2a, cid, q, 27, o, 1000); OK(n == 10 && o[6] == 0);
+    B.wireless = 0; n = ask(0x2a, cid, q, 27, o, 1000); OK(n == 14 && o[6] == 1);          /* a phone asks only when it is paired: it hears of all, on or off */
     memcpy(q, "\x04\x00\x08\x00\x0c\x00\x01\x00\x01\x00\xff\x35\x03\x09\x02\x01\x00", 17); n = ask(0x2a, cid, q, 17, o, 1000); OK(n == 17 && o[0] == 5 && !memcmp(o + 10, "\x09\x02\x01\x09\x0b", 5));
     q[8] = 9; n = ask(0x2a, cid, q, 17, o, 1000); OK(n == 7 && o[0] == 1 && o[6] == 2);              /* no such record */
 
@@ -208,6 +229,38 @@ int main(void)
     { uint8_t w[] = { 0x43, 0x53, 0x01, 0x00 }; nair = 0; tx(0x0b, cid, w, 4, 100); OK(nair == 0 && B.aa.link); }
     B.wireless = 0; { unsigned c2; ready(); calls(1); connected(1, 0x0b); encrypted(0x0b); sent(0x0b, 200); c2 = open_chan(0x0b, 3, 0x70, 672, 1000); sf(0x0b, c2, 0x03, 0x3f, 0, NULL, 0); nair = 0; sf(0x0b, c2, 0x43, 0x3f, 0, NULL, 0); OK(rfr(0x43, 0x1f) != NULL && !B.aa.link); }
 
+    CASE("the headset in name only: taken, closed again by us at once, the rest of the session stays; may come again");
+    for (i = 0; i < 3; i++) {
+        if (!i) cid = serial_up(7, 127);
+        nair = 0; sf(0x0b, cid, 0x4b, 0x3f, 0, NULL, 0); OK(rfr(0x4b, 0x73) != NULL); OK(rfr(0x49, 0x53) != NULL);
+        nair = 0; sf(0x0b, cid, 0x4b, 0xef, 0, "AT\r", 3); OK(nair == 0);                /* crossed our goodbye */
+        if (i < 2) sf(0x0b, cid, 0x49, 0x73, 0, NULL, 0);
+        OK(B.link[0].rf[0].state == RF_OPEN && B.link[0].rf[1].state == (i < 2 ? RF_FREE : RF_CLOSING));
+    }
+    CASE("we call the phone's headset service: asked where it is, called, closed after 5 s or when it asks for Android Auto; three times at most; not once the phone asks for Android Auto");
+    for (j = 0; j < 3; j++) {                           /* 0: nobody has a session yet; 1: the phone has opened one; 2: it asks for Android Auto after the first */
+        unsigned r, pc = 0, mb = j == 1 ? 0 : 2, nr = 5 << 1 | (j == 1); const uint8_t *q;
+        ready(); bt_wireless(&B, "CIC-test", "secret words", "02:43:49:43:00:01", "192.168.50.1", 5288); calls(1); connected(1, 0x0b); encrypted(0x0b); sent(0x0b, 200);
+        if (j == 1) { cid = open_chan(0x0b, 3, 0x70, 672, 1000); sf(0x0b, cid, 0x03, 0x3f, 0, NULL, 0); }
+        nair = 0; run(1300); OK(!sigrsp(2));
+        for (r = 0; r < 3; r++) {
+            nair = 0; run(r ? 15300 : 400); if (j == 2 && r) { OK(!sigrsp(2)); break; }
+            say_where(5);
+            if (!r && j != 1) { cid = take_chan(0x0b, 3, 0x70); q = data_to(0x70); OK(q && q[0] == 0x03 && q[1] == 0x3f); nair = 0; sf(0x0b, cid, 0x03, 0x73, 0, NULL, 0); }
+            q = data_to(0x70); OK(q && q[0] == (1 | mb) && q[1] == 0xef && q[3] == 0x83 && q[5] == nr && q[6] == 0xf0);
+            { uint8_t pn[10] = { 0x81, 0x11, nr, 0xe0, 7, 0, 0x7f, 0, 0, 7 }; nair = 0; sf(0x0b, cid, 1 | (mb ^ 2), 0xef, 0, pn, 10); OK(rfr(nr << 2 | mb | 1, 0x3f) != NULL); }
+            nair = 0; sf(0x0b, cid, nr << 2 | mb | 1, 0x73, 0, NULL, 0); OK(!rfr(nr << 2 | mb | 1, 0x53)); if (j != 2) { run(4800); OK(!rfr(nr << 2 | mb | 1, 0x53)); run(400); OK(rfr(nr << 2 | mb | 1, 0x53) != NULL); }
+            if (j != 2) sf(0x0b, cid, nr << 2 | mb | 1, 0x73, 0, NULL, 0); for (pc = i = 0; i < RF_N; i++) pc += B.link[0].rf[i].state != RF_FREE; OK(pc == (j == 2));
+            if (j == 2) {                               /* in the session we opened: our service 8 has the number 17 */
+                uint8_t pn[10] = { 0x83, 0x11, 17, 0xf0, 7, 0, 0x7f, 0, 0, 7 };
+                sf(0x0b, cid, 0x01, 0xef, 0, pn, 10); nair = 0; sf(0x0b, cid, 17 << 2 | 1, 0x3f, 0, NULL, 0); OK(rfr(17 << 2 | 1, 0x73) != NULL && rfr(17 << 2 | 3, 0xef) != NULL && B.aa.link == &B.link[0] && rfr(nr << 2 | mb | 1, 0x53) != NULL);
+            }
+        }
+        nair = 0; run(60000); OK(!sigrsp(2));
+    }
+    ready(); bt_wireless(&B, "CIC-test", "secret words", "02:43:49:43:00:01", "192.168.50.1", 5288); calls(1); connected(1, 0x0b); encrypted(0x0b); sent(0x0b, 200); nair = 0; run(1700); say_where(0);
+    nair = 0; run(60000); OK(!sigrsp(2));               /* a phone without that service: left alone */
+    ready(); bt_wireless(&B, NULL, "", "", "", 0); calls(1); connected(1, 0x0b); encrypted(0x0b); sent(0x0b, 200); nair = 0; run(60000); OK(!sigrsp(2));     /* nothing offered: nobody called */
     CASE("the start of wireless Android Auto: address, then name and password when asked; also in tiny frames and with one frame of room at a time");
     { static const unsigned cr[] = { 7, 1, 2, 7 }, mt[] = { 127, 127, 30, 600 };
       for (i = 0; i < 4; i++) {
@@ -224,9 +277,16 @@ int main(void)
       } }
     { char l[80]; memset(l, 'x', 79); l[79] = 0; bt_wireless(&B, l, "secret words", "02:43:49:43:00:01", "1.2.3.4", 1); OK(!B.wireless); bt_wireless(&B, "n", l, "02:43:49:43:00:01", "1.2.3.4", 1); OK(!B.wireless); bt_wireless(&B, "n", "short", "02:43:49:43:00:01", "1.2.3.4", 1); OK(!B.wireless); }
 
-    CASE("the offer comes while a phone is connected: called again, it can ask then; not while something runs; no calls while we are to wait");
+    CASE("a phone that hangs up by itself is left alone for two minutes, one out of reach is called soon; the headset calls are counted over its connections");
+    ready(); bt_wireless(&B, "CIC-test", "secret words", "02:43:49:43:00:01", "192.168.50.1", 5288); calls(1); connected(1, 0x0b); encrypted(0x0b); sent(0x0b, 200); nair = 0; run(1700); say_where(0);
+    { uint8_t d[4] = { 0, 0x0b, 0, 0x13 }; n = count[0x0405]; ev(0x05, d, 4); pump(); run(118000); OK(count[0x0405] == n); run(3000); OK(count[0x0405] == n + 1);
+      B.hs_tries[0] = 3; ready(); B.hs_tries[0] = 3; B.wireless = 1; calls(1); connected(1, 0x0b); encrypted(0x0b); sent(0x0b, 200); nair = 0; run(60000); OK(!sigrsp(2));      /* three were enough */
+      d[3] = 0x08; n = count[0x0405]; ev(0x05, d, 4); pump(); OK(B.hs_tries[0] == 0); run(5200); OK(count[0x0405] == n + 1);
+      connected(1, 0x0b); encrypted(0x0b); sent(0x0b, 200); nair = 0; run(1700); OK(sigrsp(2) != NULL);
+      d[3] = 0x13; ev(0x05, d, 4); pump(); n = count[0x0405]; B.wireless = 0; bt_wireless(&B, "CIC-test", "secret words", "02:43:49:43:00:01", "192.168.50.1", 5288); run(1200); OK(count[0x0405] == n + 1); }
+    CASE("the offer comes while a phone is connected: it is told, nobody lets go of it; no calls while we are to wait");
     B.wireless = 0; ready(); calls(1); connected(1, 0x0b); encrypted(0x0b); n = count[0x0406];
-    bt_wireless(&B, "CIC-test", "secret words", "02:43:49:43:00:01", "192.168.50.1", 5288); pump(); OK(count[0x0406] == n + 1 && last_op == 0x0406); left(0x0b);
+    bt_wireless(&B, "CIC-test", "secret words", "02:43:49:43:00:01", "192.168.50.1", 5288); pump(); nair = 0; run(1700); OK(count[0x0406] == n && sigrsp(2) != NULL); left(0x0b);
     n = count[0x0405]; run(5200); OK(count[0x0405] == n + 1);
     serial_up(7, 127); n = count[0x0406]; bt_wireless(&B, NULL, "", "", "", 0); bt_wireless(&B, "CIC-test", "secret words", "02:43:49:43:00:01", "192.168.50.1", 5288); pump(); OK(count[0x0406] == n); left(0x0b);
     ready(); B.hold = 1; n = count[0x0405]; run(60000); OK(count[0x0405] == n); B.hold = 0; run(300); OK(count[0x0405] == n + 1);

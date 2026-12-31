@@ -1,6 +1,6 @@
 /* wireless.c -- the start of wireless Android Auto, on serial channel 8: the phone gets the name and password of the CIC's
  * Wi-Fi and the address where Android Auto listens.  Messages: length, number (2 bytes each, high byte first), content in
- * the protobuf way.  As open projects for wireless Android Auto describe it; not yet seen with a phone of ours.
+ * the protobuf way.  As open projects for wireless Android Auto describe it; an Android phone understands it (2026-12-30).
  *
  *   we: 1 "start: address, port"     phone: 2 "which network?"     we: 3 "name, password, ..."     phone: 6, 7 "how it went" */
 #include <string.h>
@@ -38,12 +38,17 @@ void wireless_opened(struct bt *b, struct bt_link *l)
 }
 void wireless_closed(struct bt *b, struct bt_link *l) { if (b->aa.link == l) { b->aa.link = NULL; b->aa.have = b->aa.txlen = b->aa.txat = 0; } }
 
-static int status_of(const uint8_t *p, unsigned n)      /* field 1 as a number, -1 = none */
+static int status_of(const uint8_t *p, unsigned n, unsigned field)     /* this field as a number; not there = 0, as in protobuf; -1 = nonsense */
 {
-    unsigned i, v = 0;
-    if (n < 2 || p[0] != 0x08) return -1;
-    for (i = 1; i < n && i < 5; i++) { v |= (unsigned)(p[i] & 0x7f) << (7 * (i - 1)); if (!(p[i] & 0x80)) break; }
-    return v;
+    while (n) {
+        unsigned tag = *p++, i, v = 0; n--;
+        if ((tag & 7) == 2) { if (!n || p[0] > 127 || 1u + p[0] > n) return -1; n -= 1 + p[0]; p += 1 + p[0]; continue; }     /* a text: over it */
+        if (tag & 7) return -1;
+        for (i = 0; ; i++) { if (i == n || i == 5) return -1; v |= i < 4 ? (unsigned)(p[i] & 0x7f) << (7 * i) : 0; if (!(p[i] & 0x80)) break; }
+        if (tag >> 3 == field) return v;
+        p += i + 1; n -= i + 1;
+    }
+    return 0;
 }
 
 static void message(struct bt *b, struct bt_link *l, unsigned nr, const uint8_t *p, unsigned n)
@@ -55,8 +60,8 @@ static void message(struct bt *b, struct bt_link *l, unsigned nr, const uint8_t 
         k = text(o, 1, b->aa.name); k += text(o + k, 2, b->aa.password); k += text(o + k, 3, b->aa.bssid); k += number(o + k, 4, 8); k += number(o + k, 5, 1);     /* WPA2 with a password; a network made by the car */
         send(b, l, 3, k);
         break;
-    case 6: bt_say(b, "wireless Android Auto: the phone says about the Wi-Fi: %d (0 = joined)", status_of(p, n)); break;
-    case 7: bt_say(b, "wireless Android Auto: the phone says about the start: %d (0 = well)", status_of(p, n)); break;
+    case 6: bt_say(b, "wireless Android Auto: the phone says about the Wi-Fi: %d (0 = joined)", status_of(p, n, 1)); break;
+    case 7: bt_say(b, "wireless Android Auto: the phone says about the start: %d (0 = well)", status_of(p, n, 3)); break;
     default: bt_say(b, "wireless Android Auto: message %u with %u bytes", nr, n);
     }
 }

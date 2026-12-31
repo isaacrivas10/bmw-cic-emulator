@@ -64,6 +64,7 @@ static struct {
     struct usbd_urb *u_ctl, *u_evt, *u_in[ACL_N], *u_out[OUT_N];
     uint8_t *b_ctl, *b_evt, *b_in[ACL_N], *b_out[OUT_N]; int busy[OUT_N];
     uint8_t event[2 + 255]; unsigned have;                              /* the event being put together */
+    int flying;                                                         /* transfers that have not come back; guarded by mu */
 } A = { .mu = PTHREAD_MUTEX_INITIALIZER };
 
 static uint32_t now_ms(void)
@@ -102,21 +103,36 @@ static void on_done(struct usbd_urb *u, struct usbd_pipe *p, void *h)      /* h:
 {
     uint32_t st = 0, len = 0; uintptr_t v = (uintptr_t)h;
     usbd_urb_status(u, &st, &len);
+    pthread_mutex_lock(&A.mu); A.flying--; pthread_mutex_unlock(&A.mu);
     post(v & 15, v >> 4 & 15, v >> 8 & 0xffff, (st & USBD_URB_STATUS_MASK) == USBD_STATUS_CMP ? len : 0xffffffffu);
 }
 
 /* ---- main thread ---- */
+static int flying(int add) { int n; pthread_mutex_lock(&A.mu); n = A.flying += add; pthread_mutex_unlock(&A.mu); return n; }
+static int fly(struct usbd_urb *u, struct usbd_pipe *p, unsigned h, uint32_t ms)
+{
+    int e;
+    flying(1);
+    if ((e = usbd_io(u, p, on_done, (void *)(uintptr_t)h, ms)) != EOK) flying(-1);
+    return e;
+}
 static void detach(void)
 {
+    int i, e;
     if (!A.attached) return;
     A.attached = 0; A.gen++; A.have = 0;
     bt_stop(&B);
-    if (A.evt) { usbd_abort_pipe(A.evt); usbd_close_pipe(A.evt); }
-    if (A.in) { usbd_abort_pipe(A.in); usbd_close_pipe(A.in); }
-    if (A.out) { usbd_abort_pipe(A.out); usbd_close_pipe(A.out); }
+    if (A.evt) usbd_abort_pipe(A.evt);
+    if (A.in) usbd_abort_pipe(A.in);
+    if (A.out) usbd_abort_pipe(A.out);
+    for (i = 0; i < 60 && flying(0) > 0; i++) usleep(50000);            /* a pipe with a transfer on its way cannot be closed, and the stick then not be taken again */
+    if (A.evt) usbd_close_pipe(A.evt);
+    if (A.in) usbd_close_pipe(A.in);
+    if (A.out) usbd_close_pipe(A.out);
     if (A.ctl) usbd_close_pipe(A.ctl);
     A.evt = A.in = A.out = A.ctl = NULL; memset(A.busy, 0, sizeof A.busy);
-    if (A.dev) usbd_detach(A.dev);
+    if (A.dev && A.present && (e = usbd_detach(A.dev)) != EOK) { say("stick: cannot let go of it (%d): this program starts again", e); A.quit = 1; }
+    else if (A.dev && !A.present) usbd_detach(A.dev);
     A.dev = NULL;
 }
 static void later(void) { detach(); A.retry_wait = A.retry_wait ? (A.retry_wait < 800 ? A.retry_wait * 2 : 800) : 50; A.retry_in = A.retry_wait; }
@@ -124,12 +140,12 @@ static void later(void) { detach(); A.retry_wait = A.retry_wait ? (A.retry_wait 
 static int listen_evt(void)
 {
     usbd_setup_interrupt(A.u_evt, URB_DIR_IN | URB_SHORT_XFER_OK, A.b_evt, EVT_SIZE);
-    return usbd_io(A.u_evt, A.evt, on_done, (void *)(uintptr_t)(EV_EVT | (A.gen & 0xffff) << 8), USBD_TIME_INFINITY);
+    return fly(A.u_evt, A.evt, EV_EVT | (A.gen & 0xffff) << 8, USBD_TIME_INFINITY);
 }
 static int listen_acl(unsigned n)
 {
     usbd_setup_bulk(A.u_in[n], URB_DIR_IN | URB_SHORT_XFER_OK, A.b_in[n], ACL_SIZE);
-    return usbd_io(A.u_in[n], A.in, on_done, (void *)(uintptr_t)(EV_ACL | n << 4 | (A.gen & 0xffff) << 8), USBD_TIME_INFINITY);
+    return fly(A.u_in[n], A.in, EV_ACL | n << 4 | (A.gen & 0xffff) << 8, USBD_TIME_INFINITY);
 }
 
 static void op_cmd(struct bt *b, const uint8_t *p, unsigned len)
@@ -147,7 +163,7 @@ static void op_acl(struct bt *b, const uint8_t *p, unsigned len)
     memcpy(A.b_out[n], p, len); A.busy[n] = 1;
     usbd_setup_bulk(A.u_out[n], URB_DIR_OUT, A.b_out[n], len);
     /* always with a function to call: without one it comes back before the stick has the data (car/wifi/net/cicwlan/README.md) */
-    if (usbd_io(A.u_out[n], A.out, on_done, (void *)(uintptr_t)(EV_SENT | n << 4 | (A.gen & 0xffff) << 8), 5000) != EOK) { A.busy[n] = 0; say("stick: a packet did not go out"); }
+    if (fly(A.u_out[n], A.out, EV_SENT | n << 4 | (A.gen & 0xffff) << 8, 5000) != EOK) { A.busy[n] = 0; say("stick: a packet did not go out"); }
 }
 static void op_log(struct bt *b, const char *t) { say("%s", t); }
 static void op_state(struct bt *b)
@@ -254,7 +270,7 @@ static void start(void)
 
     A.retry_in = 0;
     if (!A.present || A.attached) return;
-    if ((e = usbd_attach(A.conn, &A.inst, 0, &A.dev)) != EOK) { say("stick: attach failed (%d)", e); A.dev = NULL; later(); return; }
+    if ((e = usbd_attach(A.conn, &A.inst, 0, &A.dev)) != EOK) { say("stick: attach failed (%d)%s", e, e == EBUSY ? ": this program starts again" : ""); A.dev = NULL; if (e == EBUSY) A.quit = 1; else later(); return; }
     A.attached = 1; A.errors = 0;
     if (usbd_open_pipe(A.dev, (usbd_descriptors_t *)usbd_device_descriptor(A.dev, &inode), &A.ctl) != EOK) goto bad;
     if (!usbd_interface_descriptor(A.dev, A.inst.config, 0, 0, &inode)) goto bad;
@@ -336,6 +352,7 @@ static void tick(void)
     page_tick();
     if (t++ % 50 == 0) wireless();
     if (!A.conn) { if (!A.no_usb && ++A.look % 20 == 0) connect_usb(); return; }
+    usb_pulse();                                /* what has arrived first: after a long wait for the processor an answer may lie here */
     if (A.attached) {
         bt_tick(&B, now_ms());
         if (B.state == BT_FAILED) { say("trying again in %u s", (A.retry_wait ? A.retry_wait * 2 : 50) / 10); later(); }
