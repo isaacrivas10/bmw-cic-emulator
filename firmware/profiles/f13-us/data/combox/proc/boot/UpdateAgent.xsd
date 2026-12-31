@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" >
+
+    <xs:element name="Priority">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="Thread" type="xs:integer" minOccurs="1" maxOccurs="1"/>
+                <xs:element name="Pulse"  type="xs:integer" minOccurs="1" maxOccurs="1"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+
+    <xs:element name="DeviceFiles">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="UpdateAgent" type="xs:string" minOccurs="0" maxOccurs="1"/>
+                <xs:element name="UpdateManager" type="xs:string" minOccurs="0" maxOccurs="1"/>
+                <xs:element name="OnOffCtrl" type="xs:string" minOccurs="0" maxOccurs="1"/>
+                <xs:element name="ErrorMem" type="xs:string" minOccurs="0" maxOccurs="1"/>
+                <xs:element name="CodingAgent" type="xs:string" minOccurs="0" maxOccurs="1"/>
+                <xs:element name="FlashAgent" type="xs:string" minOccurs="0" maxOccurs="1"/>
+                <xs:element name="StartUpMgr" type="xs:string" minOccurs="0" maxOccurs="1"/>
+                <xs:element name="MediaDetect" type="xs:string" minOccurs="0" maxOccurs="1"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+
+    <xs:element name="Installer">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="Command" type="xs:string" minOccurs="0" maxOccurs="1"/>
+                <xs:element name="Config" type="xs:string" minOccurs="0" maxOccurs="1"/>
+                <xs:element name="Repository" type="xs:string" minOccurs="0" maxOccurs="1"/>
+                <xs:element name="Path" type="xs:string" minOccurs="0" maxOccurs="1"/>
+                <xs:element name="TmpDir" type="xs:string" minOccurs="0" maxOccurs="1"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+
+    <xs:element name="Installation">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="TmpDir" type="xs:string" minOccurs="0" maxOccurs="1"/>
+                <xs:element name="Partition" type="xs:string" minOccurs="0" maxOccurs="1"/>
+                <xs:element name="MaxSize" type="xs:integer" minOccurs="0" maxOccurs="1"/>
+                <xs:element name="SchemaDir" type="xs:string" minOccurs="0" maxOccurs="1"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+
+    <xs:element name="RegularExpressions">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="SwupcName" type="xs:string" minOccurs="0" maxOccurs="1"/>
+                <xs:element name="SwipName" type="xs:string" minOccurs="0" maxOccurs="1"/>
+                <xs:element name="SwupName" type="xs:string" minOccurs="0" maxOccurs="1"/>
+                <xs:element name="SwipNameOTA" type="xs:string" minOccurs="0" maxOccurs="1"/>
+                <xs:element name="SwupNameOTA" type="xs:string" minOccurs="0" maxOccurs="1"/>
+                <xs:element name="XmlTagSwipFrmtStr" type="xs:string" minOccurs="0" maxOccurs="1"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+
+    <xs:element name="Archiver">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="Command" type="xs:string" minOccurs="0" maxOccurs="1"/>
+                <xs:element name="Copy" type="xs:string" minOccurs="0" maxOccurs="1"/>
+                <xs:element name="Move" type="xs:string" minOccurs="0" maxOccurs="1"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+
+    <xs:element name="UpdateInfo">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="WorkDir" type="xs:string" minOccurs="0" maxOccurs="1"/>
+                <xs:element name="JournalName" type="xs:string" minOccurs="0" maxOccurs="1"/>
+                <xs:element name="HistoryName" type="xs:string" minOccurs="0" maxOccurs="1"/>
+                <xs:element name="InstallationCycleMemory" type="xs:string" minOccurs="0" maxOccurs="1"/>
+                <xs:element name="ErrorMemBackup" type="xs:string" minOccurs="0" maxOccurs="1"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+
+    <xs:element name="UpdateAgentConfiguration">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element ref="Priority" minOccurs="0" maxOccurs="1"/>
+                <xs:element ref="DeviceFiles" minOccurs="0" maxOccurs="1"/>
+                <xs:element ref="Installer" minOccurs="0" maxOccurs="1"/>
+                <xs:element ref="Installation" minOccurs="0" maxOccurs="1"/>
+                <xs:element ref="RegularExpressions" minOccurs="0" maxOccurs="1"/>
+                <xs:element ref="Archiver" minOccurs="0" maxOccurs="1"/>
+                <xs:element ref="UpdateInfo"  minOccurs="0" maxOccurs="1"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+
+</xs:schema>

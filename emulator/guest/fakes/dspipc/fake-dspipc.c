@@ -27,7 +27,7 @@
  *
  * NOT modelled: DSP load and timing, audio output (audio is accepted and dropped).  ASSUMED, no evidence: AUDIO_FULL, the amount of
  * audio that starts the clock; which command channel an event arrives on (0x15).
- * EMULATOR ONLY.  usage: dev-dspipc [-v]   (installed under the car's name) */
+ * EMULATOR ONLY.  usage: dev-dspipc [-v | -p]   (installed under the car's name)   -p: only /dev/pci, for the Combox, which has no DSP */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -370,6 +370,7 @@ static void *painter(void *u) { (void)u; for (;;) { struct timespec t = { 0, 100
  * The car's players ask the PCI server where the graphics memory is, and nothing else: the Carmine (10cf:202b), base address 2.  Answered
  * with the emulated chip's memory, 1:1 on CPU and bus.  Message layout: sys/pci_serv.h; the reply is the whole message. */
 #define GFX_MEM 0xd0000000u          /* as on the car (pci -v): BAR 2, 256 MiB, 128 of them memory */
+#define SND_FPGA 0x06800000u         /* QEMU 0043: only the FPGA's sound channels are there, for the car's io-audio */
 static int pci_msg(resmgr_context_t *ctp, io_msg_t *msg, RESMGR_OCB_T *ocb)
 {
     struct _pci_message m; struct pci_dev_info *c = &m.msg.lock.configbuffer;
@@ -378,10 +379,14 @@ static int pci_msg(resmgr_context_t *ctp, io_msg_t *msg, RESMGR_OCB_T *ocb)
     memset(&m, 0, sizeof m);
     if (MsgRead(ctp->rcvid, &m, sizeof m, 0) < 16) return EBADMSG;
     if (msg->i.subtype == IOM_PCI_ATTACH_DEVICE) {
-        if (c->VendorId != 0x10cf || c->DeviceId != 0x202b) return ENODEV;
         m.msg.lock.handle = (void *)1;
-        c->PciBaseAddress[2] = c->CpuBaseAddress[2] = GFX_MEM; c->BaseAddressSize[2] = 0x10000000;
-        say("pci: graphics chip asked for: memory at %08x", GFX_MEM);
+        if (c->VendorId == 0x10ee && (c->DeviceId == 0x7534 || c->DeviceId == 0xb019)) {
+            c->PciBaseAddress[0] = c->CpuBaseAddress[0] = SND_FPGA; c->BaseAddressSize[0] = 0x400000;
+            say("pci: Harman FPGA asked for: registers at %08x", SND_FPGA);
+        } else if (c->VendorId == 0x10cf && c->DeviceId == 0x202b) {
+            c->PciBaseAddress[2] = c->CpuBaseAddress[2] = GFX_MEM; c->BaseAddressSize[2] = 0x10000000;
+            say("pci: graphics chip asked for: memory at %08x", GFX_MEM);
+        } else return ENODEV;
     } else if (msg->i.subtype != IOM_PCI_DETACH_DEVICE) return ENOSYS;
     m.rep_hdr.reply_status = 0;
     return MsgReply(ctp->rcvid, 0, &m, sizeof m) == -1 ? errno : _RESMGR_NOREPLY;
@@ -482,24 +487,25 @@ static int dsp_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb
 }
 int main(int argc, char **argv)
 {
-    dispatch_t *dpp; resmgr_attr_t ra; dispatch_context_t *ctp; void *m; pthread_t th;
+    dispatch_t *dpp; resmgr_attr_t ra; dispatch_context_t *ctp; void *m; pthread_t th; int dsp = argc < 2 || strcmp(argv[1], "-p");
     verbose = argc > 1 && !strcmp(argv[1], "-v");
     { static char b[1024]; setvbuf(stdout, b, _IOLBF, sizeof b); }       /* whole lines: size 0 means unbuffered on QNX */
+    if (!dsp) goto up;
     m = mmap_device_memory(0, HP_SIZE, PROT_READ | PROT_WRITE | PROT_NOCACHE, 0, HP_PHYS);
     if (m != MAP_FAILED && *(volatile uint32_t *)m == 0x50495048) hp = m; else say("no video cic-hostpipe: nothing will decode");
     m = mmap_device_memory(0, 0x1000, PROT_READ | PROT_WRITE | PROT_NOCACHE, 0, QL_PHYS);
     if (m != MAP_FAILED && *(volatile uint32_t *)m == 0x514c4159u) ql = m; else say("no SM501 host overlay window");
     image_load();
-    if (!(dpp = dispatch_create())) { perror("dispatch_create"); return 1; }
+up: if (!(dpp = dispatch_create())) { perror("dispatch_create"); return 1; }
     memset(&ra, 0, sizeof ra); ra.nparts_max = 1; ra.msg_max_size = 2048;
     iofunc_func_init(_RESMGR_CONNECT_NFUNCS, &cf, _RESMGR_IO_NFUNCS, &iof);
     cf.open = dsp_open; iof.devctl = dsp_devctl; iof.close_ocb = dsp_close; iof.unblock = dsp_unblock;
-    if (resmgr_attach(dpp, &ra, "/dev/dspipc/dm642.0", _FTYPE_ANY, _RESMGR_FLAG_DIR, &cf, &iof, 0) == -1) { perror("resmgr_attach"); return 1; }
+    if (dsp && resmgr_attach(dpp, &ra, "/dev/dspipc/dm642.0", _FTYPE_ANY, _RESMGR_FLAG_DIR, &cf, &iof, 0) == -1) { perror("resmgr_attach"); return 1; }
     {   static resmgr_connect_funcs_t pc; static resmgr_io_funcs_t pi; static iofunc_attr_t pa;
         iofunc_func_init(_RESMGR_CONNECT_NFUNCS, &pc, _RESMGR_IO_NFUNCS, &pi); pi.msg = pci_msg; iofunc_attr_init(&pa, S_IFNAM | 0666, 0, 0);
         if (resmgr_attach(dpp, &ra, "/dev/pci", _FTYPE_ANY, 0, &pc, &pi, &pa) == -1) { perror("/dev/pci"); return 1; }
     }
-    if (pthread_create(&th, 0, painter, 0) || pthread_create(&th, 0, ticker, 0)) { perror("pthread_create"); return 1; }
+    if (dsp && (pthread_create(&th, 0, painter, 0) || pthread_create(&th, 0, ticker, 0))) { perror("pthread_create"); return 1; }
     say("up pid=%d", getpid());
     ctp = dispatch_context_alloc(dpp);
     for (;;) { if (!(ctp = dispatch_block(ctp))) { perror("dispatch_block"); return 1; } dispatch_handler(ctp); }

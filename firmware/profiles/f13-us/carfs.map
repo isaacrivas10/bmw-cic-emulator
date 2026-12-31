@@ -41,8 +41,10 @@ EFS_RO/Hmi/data/ro/stations_it_IT.txt                          efs:Hmi/data/ro/s
 EFS_RO/Hmi/data/ro/stations_ja_JP.txt                          efs:Hmi/data/ro/stations_ja_JP.txt
 EFS_RO/Hmi/data/ro/stations_nl_NL.txt                          efs:Hmi/data/ro/stations_nl_NL.txt
 HmiMain.elf                                                    copy:carfs/hmi/HmiMain
+aa-carfs/deva-ctrl-hb_fpga.so                                   boot:lib/dll/deva-ctrl-hb_fpga.so
 aa-carfs/devu-ehci.so                                          img:lib/dll/devu-ehci.so
 aa-carfs/devu-ohci.so                                          img:lib/dll/devu-ohci.so
+aa-carfs/io-audio                                              boot:sbin/io-audio
 aa-carfs/io-usb                                                img:sbin/io-usb
 aa-carfs/libasound.so.2                                        boot:lib/libasound.so.2
 aa-carfs/libdspipc.so                                          img:lib/libdspipc.so

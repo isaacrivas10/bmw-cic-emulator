@@ -11,6 +11,7 @@ cic run [UNIT]                    # the stock car: default unit car, created fro
 cic run lab --headless --fresh    # no window; --fresh wipes the unit to its factory state first
 cic run --enable-apps             # the app platform: Apps entry, supervisor, sshd and every app of car/apps (aa, doom, example)
 cic run --shadow car              # shadow mode, see below
+cic run --recovery DUMP           # BMW's recovery (programming) system instead of the normal one, see below
 ```
 
 Without `--enable-apps` the unit is the car's firmware only: telnet and FTP as on the car, no platform, no supervisor, no sshd, no
@@ -30,6 +31,7 @@ tools use the same key. A unit's first boot (its factory boot) runs without `--e
 | `--fresh` | wipe the unit first |
 | `--snapshot auto\|off\|refresh` | use, ignore, or re-create the boot snapshot |
 | `--watchdog car\|off` | the HMI watchdog model (below) |
+| `--recovery DUMP` | the recovery system (below), with `--stick DIR` and `--wake-reason N` |
 
 Developer tuning (boot delays, key timing, ports, watchdog periods) is in `emulator/cic.toml`; any value can be set for one run as
 `CIC_<SECTION>_<KEY>`, for example `CIC_BOOT_NETDELAY=20`.
@@ -57,6 +59,7 @@ is reported as FORBIDDEN; a new plugin directory inside a `mount -uw` window is 
 
 `key NAMES [--hold S]` (enter MENU BACK OPTION RADIO CD NAV TEL up right down left) · `rot N` · `shot [NAME]` · `sh COMMAND` (guest shell) ·
 `logs [console|mtp|aa|apps] [-n N]` · `wait-line PATTERN` · `wait-quiet` · `inj LINE` (a fake-mtp line, for example `rot 1` or `click`) ·
+`phone [ring NUMBER | hangup | play [FILE] | pause]` (the simulated phone behind the Combox; alone it shows what the phone has seen last) ·
 `reset` (IOC reset; disks keep their state) · `status` · `quit`.
 
 ## Snapshots
@@ -76,6 +79,24 @@ console and a QMP `system_reset`, then the normal bring-up runs again. An HmiMai
 watchdog test has been logged (untested). `--watchdog off` runs without the model; the car's own `NO_HMI_WATCHDOG` flag is modelled by
 creating `/dev/shmem/NO_HMI_WATCHDOG` in the guest (`fake-mtp -N`; the former `--no-hmi-watchdog`).
 
+## The recovery system
+
+`cic run --recovery DUMP [--stick DIR] [--wake-reason N]` starts BMW's recovery system, the one the unit falls back to when the FPGA tag is gone
+(`docs/research/BOOT-CHAIN.md`). DUMP is a dump of the whole flash: a folder with `fs0p0.img` .. `fs0p7.img`, or one 128 MiB file of `/dev/fs0`.
+It is only read. There is no HMI and no picture: use telnet, the console, or `cic ctl sh`, `logs`, `wait-line`, `reset`, `status`, `quit`.
+
+- **Flash:** an emulated chip that is erased and written like the real one, by the car's own `devf-generic`. Its content is
+  `var/units/<name>/recovery-flash.img` and stays between runs, half written states included; `--fresh` starts over. The run clears the FPGA tag when
+  the flash would start the normal system. The unit's normal flash windows are not touched, but its hard disk is the same one.
+- **What starts next:** the boot loader itself does not run. At every restart the tool decides as it does and prints the result. If the normal system
+  is next, the run ends: it cannot be started from this flash copy.
+- **USB stick:** a copy of DIR as a FAT disk, plugged in 12 s after the system is up, because BMW's launcher ignores a stick in its first 10 s.
+  DIR itself is not written: the stick as the unit left it is in `stick/` of the run's output directory (`var/runs/run/<time>/`) after the run.
+- **Wake-up reason:** which one a car reports after a restart is **unknown**. With 5, 10 (default) or 42 BMW's code checks the installed software at once
+  and puts a cleared tag back; with any other it does not.
+- Real: kernel, boot script, flash driver, `Bootloader`, USB, telnet and script launcher from the dump's `fs0p4`. Faked by `fake-recboard`: the IOC
+  channels, MOST and the board's registers; the EEPROM values are made up. **What works here is not proven on a car.**
+
 ## What is real, what is faked
 
 Real (from your dump, unmodified): the root image's kernel and libraries, HmiMain and the HMI's data, the layer manager, the car's
@@ -88,10 +109,11 @@ Replaced, because the hardware or the other control units are absent:
 | CPU/board | patched QEMU `r2d` machine with `-cpu sh7785` | SH7785 interrupt controller, timers, serial; a second RAM bank; migration for snapshots |
 | display | QEMU SM501 model plus the guest driver `devg-qsm501` | host layer compositor, video overlay, car video chain model (deinterlace, capture) |
 | iDrive controller (ch4) | `fake-ch4` | keys arrive on a serial channel from the window or `cic ctl`; a recording can be replayed |
-| MOST/MTP side (other control units) | `fake-mtp` | startup queue, rule files for devices outside the unit (settings values), heartbeat watchdog, an inject file |
+| MOST/MTP side (other control units) | `fake-mtp` | startup queue, rule files for devices outside the unit (settings values), heartbeat watchdog, an inject file; the CIC's own phone book, from the contacts of the Combox |
 | OTF trace agent | `fake-otf` | accepts and logs trace writes |
 | coding store | `fake-eeprom` | serves `/dev/eeprom/Coding/...` from files generated from the profile's coding; writes are dropped and logged |
 | video capture | `devg-qsm501` | the I2C and capture functions the car's own `dev-videoctrl` calls; its video decoder chip is a register stand-in |
+| sound hardware (SH7785 DMA, FPGA channels) | QEMU (patch 0043) | the car's own `io-audio` and driver run on it; heard on the system's default output (`[sound] output` in `cic.toml`; silent with `--headless`). Navigation speech, speech output, and the Bluetooth music of the Combox, each at its volume ([SOUND.md](research/SOUND.md)) |
 | video DSP (DM642) | `fake-dspipc` | `/dev/dspipc/dm642.0` as the car's `libdspipc.so` uses it, with the chip's picture size limit; decoding is done on the Mac |
 | video displayable | `fake-root` | registers displayable 28, as `CicHighEceUsaRoot` does |
 | phone on USB | QEMU `usb-android` | a phone with the Android Open Accessory switch, plugged in while the `adb forward` exists; the car's `io-usb` drives it |

@@ -1,0 +1,240 @@
+From: emu speed
+Subject: target/sh4: let softfloat use the host's FPU
+
+diff -Nru a/target/sh4/op_helper.c b/target/sh4/op_helper.c
+--- a/target/sh4/op_helper.c
++++ b/target/sh4/op_helper.c
+@@ -237,6 +237,17 @@
+     cpu_load_fpscr(env, val);
+ }
+ 
++/*
++ * CIC emu (patch 0046): before an operation.  softfloat computes with the host's FPU only when "inexact" is set already.  If the guest has it in
++ * its sticky flags and does not want an exception for it, it is: all that differs is that the cause field says "inexact" after an exact operation too.
++ */
++static void begin_fp(CPUSH4State *env)
++{
++    const uint32_t flag = 1 << FPSCR_FLAG_SHIFT, enable = 1 << FPSCR_ENABLE_SHIFT;
++
++    set_float_exception_flags((env->fpscr & (flag | enable)) == flag ? float_flag_inexact : 0, &env->fp_status);
++}
++
+ static void update_fpscr(CPUSH4State *env, uintptr_t retaddr)
+ {
+     int xcpt, cause, enable;
+@@ -278,7 +289,7 @@
+ 
+ float32 helper_fadd_FT(CPUSH4State *env, float32 t0, float32 t1)
+ {
+-    set_float_exception_flags(0, &env->fp_status);
++    begin_fp(env);
+     t0 = float32_add(t0, t1, &env->fp_status);
+     update_fpscr(env, GETPC());
+     return t0;
+@@ -286,7 +297,7 @@
+ 
+ float64 helper_fadd_DT(CPUSH4State *env, float64 t0, float64 t1)
+ {
+-    set_float_exception_flags(0, &env->fp_status);
++    begin_fp(env);
+     t0 = float64_add(t0, t1, &env->fp_status);
+     update_fpscr(env, GETPC());
+     return t0;
+@@ -296,7 +307,7 @@
+ {
+     int relation;
+ 
+-    set_float_exception_flags(0, &env->fp_status);
++    begin_fp(env);
+     relation = float32_compare(t0, t1, &env->fp_status);
+     update_fpscr(env, GETPC());
+     return relation == float_relation_equal;
+@@ -306,7 +317,7 @@
+ {
+     int relation;
+ 
+-    set_float_exception_flags(0, &env->fp_status);
++    begin_fp(env);
+     relation = float64_compare(t0, t1, &env->fp_status);
+     update_fpscr(env, GETPC());
+     return relation == float_relation_equal;
+@@ -316,7 +327,7 @@
+ {
+     int relation;
+ 
+-    set_float_exception_flags(0, &env->fp_status);
++    begin_fp(env);
+     relation = float32_compare(t0, t1, &env->fp_status);
+     update_fpscr(env, GETPC());
+     return relation == float_relation_greater;
+@@ -326,7 +337,7 @@
+ {
+     int relation;
+ 
+-    set_float_exception_flags(0, &env->fp_status);
++    begin_fp(env);
+     relation = float64_compare(t0, t1, &env->fp_status);
+     update_fpscr(env, GETPC());
+     return relation == float_relation_greater;
+@@ -335,7 +346,7 @@
+ float64 helper_fcnvsd_FT_DT(CPUSH4State *env, float32 t0)
+ {
+     float64 ret;
+-    set_float_exception_flags(0, &env->fp_status);
++    begin_fp(env);
+     ret = float32_to_float64(t0, &env->fp_status);
+     update_fpscr(env, GETPC());
+     return ret;
+@@ -344,7 +355,7 @@
+ float32 helper_fcnvds_DT_FT(CPUSH4State *env, float64 t0)
+ {
+     float32 ret;
+-    set_float_exception_flags(0, &env->fp_status);
++    begin_fp(env);
+     ret = float64_to_float32(t0, &env->fp_status);
+     update_fpscr(env, GETPC());
+     return ret;
+@@ -352,7 +363,7 @@
+ 
+ float32 helper_fdiv_FT(CPUSH4State *env, float32 t0, float32 t1)
+ {
+-    set_float_exception_flags(0, &env->fp_status);
++    begin_fp(env);
+     t0 = float32_div(t0, t1, &env->fp_status);
+     update_fpscr(env, GETPC());
+     return t0;
+@@ -360,7 +371,7 @@
+ 
+ float64 helper_fdiv_DT(CPUSH4State *env, float64 t0, float64 t1)
+ {
+-    set_float_exception_flags(0, &env->fp_status);
++    begin_fp(env);
+     t0 = float64_div(t0, t1, &env->fp_status);
+     update_fpscr(env, GETPC());
+     return t0;
+@@ -369,7 +380,7 @@
+ float32 helper_float_FT(CPUSH4State *env, uint32_t t0)
+ {
+     float32 ret;
+-    set_float_exception_flags(0, &env->fp_status);
++    begin_fp(env);
+     ret = int32_to_float32(t0, &env->fp_status);
+     update_fpscr(env, GETPC());
+     return ret;
+@@ -378,7 +389,7 @@
+ float64 helper_float_DT(CPUSH4State *env, uint32_t t0)
+ {
+     float64 ret;
+-    set_float_exception_flags(0, &env->fp_status);
++    begin_fp(env);
+     ret = int32_to_float64(t0, &env->fp_status);
+     update_fpscr(env, GETPC());
+     return ret;
+@@ -386,7 +397,7 @@
+ 
+ float32 helper_fmac_FT(CPUSH4State *env, float32 t0, float32 t1, float32 t2)
+ {
+-    set_float_exception_flags(0, &env->fp_status);
++    begin_fp(env);
+     t0 = float32_muladd(t0, t1, t2, 0, &env->fp_status);
+     update_fpscr(env, GETPC());
+     return t0;
+@@ -394,7 +405,7 @@
+ 
+ float32 helper_fmul_FT(CPUSH4State *env, float32 t0, float32 t1)
+ {
+-    set_float_exception_flags(0, &env->fp_status);
++    begin_fp(env);
+     t0 = float32_mul(t0, t1, &env->fp_status);
+     update_fpscr(env, GETPC());
+     return t0;
+@@ -402,7 +413,7 @@
+ 
+ float64 helper_fmul_DT(CPUSH4State *env, float64 t0, float64 t1)
+ {
+-    set_float_exception_flags(0, &env->fp_status);
++    begin_fp(env);
+     t0 = float64_mul(t0, t1, &env->fp_status);
+     update_fpscr(env, GETPC());
+     return t0;
+@@ -410,7 +421,7 @@
+ 
+ float32 helper_fsqrt_FT(CPUSH4State *env, float32 t0)
+ {
+-    set_float_exception_flags(0, &env->fp_status);
++    begin_fp(env);
+     t0 = float32_sqrt(t0, &env->fp_status);
+     update_fpscr(env, GETPC());
+     return t0;
+@@ -418,7 +429,7 @@
+ 
+ float64 helper_fsqrt_DT(CPUSH4State *env, float64 t0)
+ {
+-    set_float_exception_flags(0, &env->fp_status);
++    begin_fp(env);
+     t0 = float64_sqrt(t0, &env->fp_status);
+     update_fpscr(env, GETPC());
+     return t0;
+@@ -426,7 +437,7 @@
+ 
+ float32 helper_fsrra_FT(CPUSH4State *env, float32 t0)
+ {
+-    set_float_exception_flags(0, &env->fp_status);
++    begin_fp(env);
+     /* "Approximate" 1/sqrt(x) via actual computation.  */
+     t0 = float32_sqrt(t0, &env->fp_status);
+     t0 = float32_div(float32_one, t0, &env->fp_status);
+@@ -444,7 +455,7 @@
+ 
+ float32 helper_fsub_FT(CPUSH4State *env, float32 t0, float32 t1)
+ {
+-    set_float_exception_flags(0, &env->fp_status);
++    begin_fp(env);
+     t0 = float32_sub(t0, t1, &env->fp_status);
+     update_fpscr(env, GETPC());
+     return t0;
+@@ -452,7 +463,7 @@
+ 
+ float64 helper_fsub_DT(CPUSH4State *env, float64 t0, float64 t1)
+ {
+-    set_float_exception_flags(0, &env->fp_status);
++    begin_fp(env);
+     t0 = float64_sub(t0, t1, &env->fp_status);
+     update_fpscr(env, GETPC());
+     return t0;
+@@ -461,7 +472,7 @@
+ uint32_t helper_ftrc_FT(CPUSH4State *env, float32 t0)
+ {
+     uint32_t ret;
+-    set_float_exception_flags(0, &env->fp_status);
++    begin_fp(env);
+     ret = float32_to_int32_round_to_zero(t0, &env->fp_status);
+     update_fpscr(env, GETPC());
+     return ret;
+@@ -470,7 +481,7 @@
+ uint32_t helper_ftrc_DT(CPUSH4State *env, float64 t0)
+ {
+     uint32_t ret;
+-    set_float_exception_flags(0, &env->fp_status);
++    begin_fp(env);
+     ret = float64_to_int32_round_to_zero(t0, &env->fp_status);
+     update_fpscr(env, GETPC());
+     return ret;
+@@ -483,7 +494,7 @@
+ 
+     bank = (env->sr & FPSCR_FR) ? 16 : 0;
+     r = float32_zero;
+-    set_float_exception_flags(0, &env->fp_status);
++    begin_fp(env);
+ 
+     for (i = 0 ; i < 4 ; i++) {
+         p = float32_mul(env->fregs[bank + m + i],
+@@ -505,7 +516,7 @@
+ 
+     bank_matrix = (env->sr & FPSCR_FR) ? 0 : 16;
+     bank_vector = (env->sr & FPSCR_FR) ? 16 + n : n;
+-    set_float_exception_flags(0, &env->fp_status);
++    begin_fp(env);
+     for (i = 0 ; i < 4 ; i++) {
+         r[i] = float32_zero;
+         for (j = 0 ; j < 4 ; j++) {

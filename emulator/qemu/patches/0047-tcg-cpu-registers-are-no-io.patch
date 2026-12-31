@@ -1,0 +1,108 @@
+From: emu speed
+Subject: accel/tcg, sh7750: the CPU's own registers without the global lock and without ending the TB
+
+diff -Nru a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -1272,15 +1272,18 @@
+ 
+ static MemoryRegionSection *
+ io_prepare(hwaddr *out_offset, CPUState *cpu, CPUTLBEntryFull *full,
+-           vaddr addr, uintptr_t retaddr)
++           vaddr addr, uintptr_t retaddr, bool store)
+ {
+     MemoryRegionSection *section;
++    MemoryRegion *mr;
+     hwaddr mr_offset;
+ 
+     section = full->section;
+     mr_offset = full->xlat_offset + addr;
+     cpu->mem_io_pc = retaddr;
+-    if (!cpu->neg.can_do_io) {
++    mr = section->mr;
++    if (!cpu->neg.can_do_io &&
++        !(mr->cpu_regs && (!store || (mr_offset >= mr->cpu_regs_store_lo && mr_offset < mr->cpu_regs_store_hi)))) {
+         cpu_io_recompile(cpu, retaddr);
+     }
+ 
+@@ -1974,9 +1977,13 @@
+ 
+     tcg_debug_assert(size > 0 && size <= 8);
+ 
+-    section = io_prepare(&mr_offset, cpu, full, addr, ra);
++    section = io_prepare(&mr_offset, cpu, full, addr, ra, false);
+     mr = section->mr;
+ 
++    if (mr->cpu_regs) {
++        return int_ld_mmio_beN(cpu, full, ret_be, addr, size, mmu_idx,
++                               type, ra, mr, mr_offset);
++    }
+     BQL_LOCK_GUARD();
+     return int_ld_mmio_beN(cpu, full, ret_be, addr, size, mmu_idx,
+                            type, ra, mr, mr_offset);
+@@ -1993,7 +2000,7 @@
+ 
+     tcg_debug_assert(size > 8 && size <= 16);
+ 
+-    section = io_prepare(&mr_offset, cpu, full, addr, ra);
++    section = io_prepare(&mr_offset, cpu, full, addr, ra, false);
+     mr = section->mr;
+ 
+     BQL_LOCK_GUARD();
+@@ -2488,9 +2495,13 @@
+ 
+     tcg_debug_assert(size > 0 && size <= 8);
+ 
+-    section = io_prepare(&mr_offset, cpu, full, addr, ra);
++    section = io_prepare(&mr_offset, cpu, full, addr, ra, true);
+     mr = section->mr;
+ 
++    if (mr->cpu_regs) {
++        return int_st_mmio_leN(cpu, full, val_le, addr, size, mmu_idx,
++                               ra, mr, mr_offset);
++    }
+     BQL_LOCK_GUARD();
+     return int_st_mmio_leN(cpu, full, val_le, addr, size, mmu_idx,
+                            ra, mr, mr_offset);
+@@ -2506,7 +2517,7 @@
+ 
+     tcg_debug_assert(size > 8 && size <= 16);
+ 
+-    section = io_prepare(&mr_offset, cpu, full, addr, ra);
++    section = io_prepare(&mr_offset, cpu, full, addr, ra, true);
+     mr = section->mr;
+ 
+     BQL_LOCK_GUARD();
+diff -Nru a/include/system/memory.h b/include/system/memory.h
+--- a/include/system/memory.h
++++ b/include/system/memory.h
+@@ -571,6 +571,12 @@
+     bool rom_device;
+     bool flush_coalesced_mmio;
+     bool lockless_io;
++    /*
++     * CIC emu (patch 0047): registers of the CPU itself.  Reading one, or writing one at an offset from store_lo to below store_hi, does nothing but that:
++     * TCG need not make it the last instruction of its TB.
++     */
++    bool cpu_regs;
++    hwaddr cpu_regs_store_lo, cpu_regs_store_hi;
+     bool unmergeable;
+     uint8_t dirty_log_mask;
+     bool is_iommu;
+diff -Nru a/hw/sh4/sh7750.c b/hw/sh4/sh7750.c
+--- a/hw/sh4/sh7750.c
++++ b/hw/sh4/sh7750.c
+@@ -804,6 +804,13 @@
+     memory_region_add_subregion(sysmem, 0xf0000000, &s->mmct_iomem);
+ 
+     if (cpu->env.id & SH_CPU_SH7785) {
++        /*
++         * CIC emu (patch 0047): PTEH to CCR are state of the CPU and nothing else's (the ports in this region are not on this board).  QNX's system call,
++         * interrupt and TLB miss entries read them some 100,000 times a second.  Writing PTEL, TTB or TEA changes no translation; PTEH and MMUCR do.
++         */
++        s->iomem.cpu_regs = true;
++        s->iomem.cpu_regs_store_lo = 0x1f000004;
++        s->iomem.cpu_regs_store_hi = 0x1f000010;
+         /* SH7785 has different INTC, TMU and SCIF blocks: see sh7785.c */
+         sh7785_init(cpu, sysmem, &s->intc);
+         return s;

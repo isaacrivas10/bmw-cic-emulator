@@ -26,6 +26,8 @@ any project named here. Product names and trademarks belong to their owners and 
 | `car/bluetooth/fw/rtl8821c_fw.bin`, `rtl8821c_config.bin` (the firmware of the stick's Bluetooth, unmodified, `rtl_bt/` of linux-firmware as of 2026-12-30; cicbt loads it into the stick's RAM) | Realtek Semiconductor Corporation | Realtek's firmware license ([text](car/bluetooth/fw/LICENCE.rtlwifi_firmware.txt)): redistribution in binary form without modification, with the notice; no reverse engineering; its patent license names open-source operating systems only | nothing |
 | Mbed TLS, linked into `cicwlan` (taken by `car/wifi/net/cicwlan/build.sh` from the bmw-cic-androidauto submodule's own submodule, not copied here) | The Mbed TLS Contributors | Apache-2.0 or GPL-2.0-or-later | nothing |
 | `third_party/qnx632-openssh` (submodule, not copied here) | chundla; OpenSSH: the OpenBSD project and others | BSD-2-Clause; OpenSSH's own licenses | the build recipe `car/installer/build-sshd.sh` |
+| [Bumble](https://github.com/google/bumble) (installed with pip, not copied here), used by `emulator/combox_bt.py` for the simulated Bluetooth chip and phone | Google LLC | Apache-2.0 ([text](LICENSES/Apache-2.0.txt)) | `combox_bt.py` |
+| [sounddevice](https://github.com/spatialaudio/python-sounddevice) with [PortAudio](https://www.portaudio.com) (installed with pip, not copied here), used by `emulator/combox_bt.py` for the computer's microphone | Matthias Geier; Ross Bencina, Phil Burk | MIT | nothing |
 | `car/apps/car/font.h` (letters drawn from the font Barlow) | The Barlow Project Authors | SIL Open Font License 1.1 ([text](car/apps/car/font/OFL.txt)) | the conversion `font/make.swift` |
 
 ## Parts with a noncommercial license
@@ -48,7 +50,7 @@ removed, open an issue.
 
 | Part | Owner |
 |---|---|
-| `firmware/profiles/*/data/`: programs, libraries, images and data of the head unit | BMW, Harman, QNX and their suppliers |
+| `firmware/profiles/*/data/`: programs, libraries, images and data of the head unit and of the Combox | BMW, Harman, QNX and their suppliers |
 | `emulator/guest/startup/callouts_sh7785.S` (copied bytes of the head unit's startup code) and the excerpts of configuration files, strings and disassembly in `archive/` and `docs/research/`, the symbol lists in `car/platform/car-symbols/`, and what screenshots show of the HMI | the same |
 | the startup code (`crt1.o`, `crti.o`, `crtn.o` and the like) that the QNX 6.3.2 compiler links into `car/coding/codewrite`; the rest of that program is ours (`codewrite.c`) | QNX |
 | `car/apps/doom/pixels.c`, `pixels.h`, and parts of `qnx_backend.c`, `qnx_backend.h`, `lmgr.c` (also built into the example and status apps) | josemalm32, from `cic-plugin-framework`, which has no license |

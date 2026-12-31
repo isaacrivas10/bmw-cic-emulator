@@ -1,0 +1,35 @@
+# Start values of the network chip's functions (fake-mlb.c): FKT HEX, 01.FKT HEX for its NetBlock.  How BMW_MAIN reads them:
+# docs/research/COMBOX-EMULATION.md
+300 0102
+# watchdog: off
+30a 00ffffffff
+# version: OS81050 rev. 0F, firmware 1.10.7 (one of the versions in BMW_MAIN's table at 0x825e04c)
+200 00000810500f0406011007110100020104110100
+# accepted, meaning not known yet
+306 01
+303 00
+304 0000
+30b 0000
+407 00
+40f 00
+502 00
+506 01
+508 01
+50a 00000000
+50e 0000
+50f 00
+510 0001
+512 00
+# network state: 3 = normal operation (INFERRED)
+503 03
+# position in the ring: available, 1st of 2, address (INFERRED)
+40e 0101020101
+# NetBlock: own address, group address, ?, retries
+01.003 0101
+01.004 03c8
+01.005 00
+01.007 0b06
+HAS 01000201
+HAS 01000500
+# the CIC's vehicle service: terminal R (0800, PROVEN-EMU: "ClampR = ON") is on.  Without it the Combox lets a phone go after every call
+TELL 05 00 21f 080000

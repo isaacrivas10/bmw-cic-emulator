@@ -28,6 +28,8 @@
 
 **Revised 2026-12-31, at the user's instruction:** gate G4 (§1a): the Wi-Fi app may load our network module into BMW's network process `io-net`, once per start of the CIC. Evidence (emulator): `car/wifi/net/DESIGN.md` §6.
 
+**Revised 2026-12-30, at the user's instruction:** correction — `fs0p4` is not "reserved / blank" (§4): it holds BMW's recovery system. No rule changes; H1 covers it as before. Evidence: `docs/research/BOOT-CHAIN.md`, addition of 2026-12-30.
+
 **Revised 2026-12-22, at the user's instruction:** §6 item 3 also allows them to be installed on the user's own CIC, in the AA app's directory, exactly as in the emulator.
 
 ---
@@ -171,7 +173,7 @@ If unsure which class applies, treat it as the more dangerous one and ask.
 | `fs0p1` | `/mnt/equalizing` (EQ/audio presets; **not** coding) | high |
 | `fs0p2` | root IFS, read-only RAM-backed | **BRICK** if written |
 | `fs0p3` | `/mnt/EFS_RO` (HMI userland, DSP blobs) | **high** |
-| `fs0p4` | reserved / blank | — |
+| `fs0p4` | BMW's recovery (programming) system, boot image at chip `0x6dc0000` | **high**: the only fallback when `fs0p2` or the FPGA set is bad |
 | `fs0p5` | `/mnt/HBpersistence` (FSC certs, HMI persistency; **not** coding) | moderate |
 | `fs0p6` | `/mnt/logistics` (SVK/version) | moderate |
 | `fs0p7` | `BIOSCTRL` | **BRICK** |

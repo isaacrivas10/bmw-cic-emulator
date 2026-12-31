@@ -86,7 +86,8 @@ def run(t: Test) -> int:
                 tl = [(int(ms), bytes.fromhex(x)) for x, ms in got if len(x) % 2 == 0]
                 if len(tl) == len(re.findall(r'MTP in ', text)) and all(struct.unpack('>H', b[:2])[0] == len(b) for _, b in tl):
                     break
-            return tl
+            # without the one the HMI itself sends at each start when the car is coded with a telephone: it subscribes (001) to the display's 0C01
+            return [(ms, b) for ms, b in tl if b.hex() != '0011020001008200000100010101000c01']
 
         def display():
             d = Display()

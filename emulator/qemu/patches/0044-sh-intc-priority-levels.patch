@@ -1,0 +1,91 @@
+From: emu sound
+Subject: sh_intc: interrupts are taken by priority, and only above SR.IMASK (on-chip sources too)
+
+diff -Nru a/hw/intc/sh_intc.c b/hw/intc/sh_intc.c
+--- a/hw/intc/sh_intc.c	2026-12-29 13:11:56
++++ b/hw/intc/sh_intc.c	2026-12-29 13:11:56
+@@ -78,37 +78,62 @@
+     }
+ }
+ 
+-int sh_intc_get_pending_vector(struct intc_desc *desc, int imask)
++/*
++ * CIC emu (patch 0044): the level (0-15) at which a source asks, as SR.IMASK is compared with it.  IRL pins carry it in the vector
++ * (INTEVT 0x200 = 15 .. 0x3c0 = 1).  An on-chip source has it in its priority field or its group's; a field of 5 bits (SH7785 INT2PRI) is
++ * rounded down to 4.  A source without a field asks at the highest level, as all did before.
++ */
++static int sh_intc_level(struct intc_desc *desc, intc_enum id)
+ {
+-    unsigned int i;
++    struct intc_source *source = &desc->sources[id];
++    unsigned int i, k;
+ 
+-    /* slow: use a linked lists of pending sources instead */
+-    /* wrong: take interrupt priority into account (one list per priority) */
+-
+-    if (imask == 0x0f) {
+-        return -1; /* FIXME, update code to include priority per source */
++    if (source->vect >= 0x200 && source->vect <= 0x3c0) {
++        return 15 - ((source->vect - 0x200) >> 5);
+     }
++    for (i = 0; i < desc->nr_prio_regs; i++) {
++        struct intc_prio_reg *pr = desc->prio_regs + i;
++        unsigned int fields = pr->reg_width / pr->field_width;
+ 
+-    for (i = 0; i < desc->nr_sources; i++) {
+-        struct intc_source *source = &desc->sources[i];
++        for (k = 0; k < fields; k++) {
++            intc_enum e = pr->enum_ids[k];
++            uint32_t v;
+ 
+-        if (source->pending) {
+-            /*
+-             * CIC emu (patch 0033): IRL pin interrupts (INTEVT 0x200..0x3c0)
+-             * carry the priority encoded on the pins (0x200 = 15 .. 0x3c0 = 1)
+-             * and are accepted only above SR.IMASK.  The CIC kernel raises
+-             * IMASK to the level being serviced and re-enables interrupts,
+-             * which without this check re-takes the same IRL forever.
+-             */
+-            if (source->vect >= 0x200 && source->vect <= 0x3c0 &&
+-                15 - ((source->vect - 0x200) >> 5) <= imask) {
++            if (e && e != id && !desc->sources[e].vect) {       /* a group: is the source in its chain? */
++                for (e = desc->sources[e].next_enum_id; e && e != id; e = desc->sources[e].next_enum_id) {
++                }
++            }
++            if (e != id) {
+                 continue;
+             }
+-            trace_sh_intc_pending(desc->pending, source->vect);
+-            return source->vect;
++            v = pr->value >> ((fields - 1 - k) * pr->field_width) & ((1u << pr->field_width) - 1);
++            return pr->mask_level ? (v & 31) >> 1 : v & 15;
+         }
+     }
+-    return -1;  /* only IRLs at or below IMASK are pending */
++    return 15;
++}
++
++/*
++ * The pending source with the highest level, if that is above the CPU's (imask).  The CIC kernel raises SR.IMASK to the level being
++ * serviced and opens interrupts again before it masks the source: a lower one that got in there lowered IMASK, the serviced one was taken a
++ * second time, and its driver then waited forever for an interrupt that the kernel held masked (counted twice, unmasked once).
++ */
++int sh_intc_get_pending_vector(struct intc_desc *desc, int imask)
++{
++    int i, level, best = imask, vect = -1;
++
++    for (i = 0; i < desc->nr_sources && desc->pending; i++) {
++        struct intc_source *source = &desc->sources[i];
++
++        if (source->pending && (level = sh_intc_level(desc, i)) > best) {
++            best = level;
++            vect = source->vect;
++        }
++    }
++    if (vect != -1) {
++        trace_sh_intc_pending(desc->pending, vect);
++    }
++    return vect;
+ }
+ 
+ typedef enum {

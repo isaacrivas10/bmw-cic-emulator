@@ -127,7 +127,7 @@ echo CIC-START
 /usr/bin/waitfor /dev/layermanager 40
 echo M4-LM-RC=$?
 [ -n "$OTF" ] && { /usr/bin/fake-otf & /usr/bin/waitfor /dev/BMWOTFagent 10; }
-/usr/bin/fake-mtp $MTPARGS -l /dev/shmem/mtp.log &
+/usr/bin/fake-mtp $MTPARGS -C ${EEPDIR:-/etc/coding}/Telefon_Telematik_Online -l /dev/shmem/mtp.log &
 /usr/bin/waitfor /dev/name/local/mtp00-out 10
 /usr/bin/waitfor /dev/name/local/mtp00-in 10
 echo M4-MTP-UP
@@ -145,6 +145,9 @@ if [ -n "$CIC_UNIT" ] && [ -x /usr/bin/dev-videoctrl ]; then
     /usr/bin/fake-root &                              # emulator: Root's video displayable
     /usr/bin/dev-dspipc &                             # the car's dev-dspipc + video DSP: emulator stand-in
     /usr/bin/waitfor /dev/dspipc/dm642.0/ctrl 10
+    # the car's own sound system, with the arguments of its starter.cfg; it finds the FPGA through the /dev/pci of the line above
+    LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/lib/dll /sbin/io-audio -d hb_fpga fpga_pci_device_id=0x7534,playback_devices=5,capture_devices=1,dindex=0,play_fpga_offset=0x0180000,play_dma_channel=0,play_interrupt_vector=7,play_name=FABNavi,dindex=1,play_fpga_offset=0x0160000,play_dma_channel=3,play_interrupt_vector=7,play_name=FABSDS,dindex=2,play_fpga_offset=0x02a0000,play_dma_channel=6,play_interrupt_vector=7,play_name=FABSys1,dindex=3,play_fpga_offset=0x02c0000,play_dma_channel=7,play_interrupt_vector=7,play_name=FABSys2,dindex=4,play_fpga_offset=0x0280000,play_dma_channel=9,play_interrupt_vector=7,play_name=FABDMB,dindex=0,cap_fpga_offset=0x0e0000,cap_dma_channel=1,cap_interrupt_vector=6,cap_name=FACBMIC &
+    /usr/bin/waitfor /dev/snd/pcmC0D0p 10 && echo UNIT-SOUND-UP || echo UNIT-SOUND-FAILED
 fi
 /usr/Hmi/bin/HmiMain -c=MTP,mtp00-out,mtp00-in -ro=/usr/Hmi/data/ro -rw=/hbp/rw ${CPARG:--cp=/hbp/coding} -mp=11 -p1=11 -z=2 -p5=9 $HMIARGS &
 echo HMIPID=$!

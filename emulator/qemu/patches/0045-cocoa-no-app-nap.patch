@@ -1,0 +1,17 @@
+From: emu cocoa
+Subject: ui/cocoa: no App Nap while the emulated machine runs
+
+--- a/ui/cocoa.m	2026-12-29 19:36:56
++++ b/ui/cocoa.m	2026-12-29 19:36:56
+@@ -1213,6 +1213,11 @@
+ - (void)applicationDidFinishLaunching: (NSNotification *) note
+ {
+     COCOA_DEBUG("QemuCocoaAppController: applicationDidFinishLaunching\n");
++
++    /* no App Nap: with its window covered the machine would run at a twentieth of its speed */
++    [[[NSProcessInfo processInfo] beginActivityWithOptions:
++        NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical
++        reason: @"an emulated machine is running"] retain];
+     allow_events = true;
+ }
+ 

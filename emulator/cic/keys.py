@@ -10,10 +10,11 @@ from typing import Callable
 from .config import cfg
 
 # event codes: must match fake-ch4.c ser_event
-EV = dict(up=1, right=2, down=3, left=4, push=5, rot=6, MENU=7, BACK=8, OPTION=9, RADIO=10, CD=11, NAV=12, TEL=13, pad0=14, stat=0x3E, ping=0x3F)
+EV = dict(up=1, right=2, down=3, left=4, push=5, rot=6, MENU=7, BACK=8, OPTION=9, RADIO=10, CD=11, NAV=12, TEL=13, pad0=14, vol=15, mute=16, stat=0x3E, ping=0x3F)
 PAD = ('up', 'right', 'down', 'left')
 HARD = ('MENU', 'BACK', 'OPTION', 'RADIO', 'CD', 'NAV', 'TEL')
-KEY_NAMES = PAD + HARD + ('enter', 'fire', 'esc', 'rotl', 'rotr', 'quit')
+TURN = {'rotl': ('rot', 0), 'rotr': ('rot', 1), 'vol-': ('vol', 0), 'vol+': ('vol', 1)}      # the two knobs: one detent, repeated while held
+KEY_NAMES = PAD + HARD + ('mute', 'enter', 'fire', 'esc', 'quit') + tuple(TURN)
 
 
 def frame(ev: int, down: bool) -> bytes:
@@ -68,7 +69,7 @@ class Keys:
         if name in self.down:
             return                                         # autorepeat
         self.down.add(name)
-        if name in PAD or name in HARD:
+        if name in PAD or name in HARD or name == 'mute':
             self.sink(name, 1)
         elif name == 'fire':
             self.sink('push', 1)
@@ -79,8 +80,8 @@ class Keys:
         elif name == 'esc':
             self.sink('push', 1)
             self._later('esc', self.hs(self.ESC_HOLD), lambda: self._end('esc'))
-        elif name in ('rotl', 'rotr'):
-            self._rot(name)
+        elif name in TURN:
+            self._turn(name)
         elif name == 'quit':                               # BACK held long
             self.sink('BACK', 1)
             self._later('quit', self.hs(self.BACK_QUIT), lambda: (self.sink('BACK', 0), self.down.discard('quit')))
@@ -95,21 +96,21 @@ class Keys:
             self.sink('push', 1)
             self._later('fire', self.hs(self.FIRE_REFRESH), self._refire)
 
-    def _rot(self, name, first=True):
+    def _turn(self, name, first=True):
         if name in self.down:
-            self.sink('rot', 1 if name == 'rotr' else 0)
-            self._later(name, self.ROT_DELAY if first else self.ROT_RATE, lambda: self._rot(name, False))
+            self.sink(*TURN[name])
+            self._later(name, self.ROT_DELAY if first else self.ROT_RATE, lambda: self._turn(name, False))
 
     def release(self, name: str):
         if name not in self.down:
             return
         self.down.discard(name)
-        if name in PAD or name in HARD:
+        if name in PAD or name in HARD or name == 'mute':
             self.sink(name, 0)
         elif name == 'fire':
             self._cancel('fire')
             self.sink('push', 0)
-        elif name in ('rotl', 'rotr'):
+        elif name in TURN:
             self._cancel(name)
         # enter and esc release themselves on their timers
 
@@ -130,6 +131,7 @@ class Keys:
 QCODE_MAP = {'left': 'left', 'right': 'right', 'up': 'up', 'down': 'down', 'spc': 'fire', 'ctrl': 'fire', 'ctrl_r': 'fire',
              'ret': 'enter', 'kp_enter': 'enter', 'esc': 'esc', 'q': 'rotl', 'e': 'rotr', 'comma': 'rotl', 'dot': 'rotr',
              '1': 'MENU', '2': 'BACK', '3': 'OPTION', '4': 'RADIO', '5': 'CD', '6': 'NAV', '7': 'TEL',
+             'equal': 'vol+', 'kp_add': 'vol+', 'minus': 'vol-', 'kp_subtract': 'vol-', 'm': 'mute',
              'backspace': 'quit', 'delete': 'quit'}
 
 

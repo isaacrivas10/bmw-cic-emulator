@@ -312,7 +312,10 @@ def run_boot(t: Test) -> int:
     name = 't-boot'
     tmp = tempfile.mkdtemp(prefix='cic-impboot-')
     try:
-        if firmware.local_missing(name) or not os.path.isfile(paths.image(name + '.ifs')):
+        def same(f):                                              # an import of another day, before what is taken from a dump changed, is made again
+            a, b = os.path.join(paths.LOCAL, name, f), os.path.join(paths.PROFILES, firmware.TEMPLATE, f)
+            return os.path.isfile(a) and open(a).read() == open(b).read()
+        if firmware.local_missing(name) or not os.path.isfile(paths.image(name + '.ifs')) or not all(map(same, ('carfs.map', 'needs.txt', 'coding.args'))):
             r = cli('usb', 'import', fixture_stick(os.path.join(tmp, 'stick')), '--name', name, '--force')
             t.C('imported a stick-shaped dump as profile %s' % name, r.returncode == 0, (r.stdout + r.stderr).strip().splitlines()[-1][:100])
             r = cli('image', 'build', '--profile', name)

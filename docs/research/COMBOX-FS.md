@@ -83,6 +83,10 @@ firmware cannot affect their quality at all. Three findings fix the ceiling:
   The actual A2DP decode runs in the **Bluetooth controller chip's own firmware** (not in this
   dump). So AAC/aptX cannot be "added" by editing the app firmware; the BT-music ceiling is the
   chip — SBC on this generation. *(proven absence; chip-side decode inferred.)*
+  **Correction 2026-12-29: wrong.** The search did not cover the phone partition (`HBPhone`), which was not in the dump. The SBC decoder is
+  software there: `scp` with `libbssservice` (`UseInternalSbcDecoder = YES`), which decodes the stream and plays it through the Combox's own
+  `io-audio`. PROVEN-EMU: a song from the simulated phone comes out of it, with no decoder in our chip (`COMBOX-EMULATION.md`). SBC is still the only
+  codec found. The conclusions below about sound quality do not depend on where it is decoded, except that this codec *is* in the Combox's software.
 - **There is no DSP/EQ engine in the Combox.** `io-audio` is a stock QNX software PCM mixer;
   `lib/deva-ctrl-hb_fpga.so` and `lib/deva-ctrl-hb_siof.so` are hardware I/O drivers (FPGA + SH-4
   SIOF serial-audio port). The only "equalizer" present is a **media-player SQLite table**

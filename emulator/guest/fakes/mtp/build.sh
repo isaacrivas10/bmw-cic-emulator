@@ -5,11 +5,11 @@ set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/../../../paths.sh"
 docker run --rm --platform linux/386 --entrypoint sh \
-    -v "$SDK:/sdk:ro" -v "$HERE:/w" bmw-cic-sh4-sdk:qnx632 -c '
+    -v "$SDK:/sdk:ro" -v "$HERE/..:/fakes" bmw-cic-sh4-sdk:qnx632 -c '
 set -eu
 sh /usr/local/bin/setup-sdk.sh >/dev/null 2>&1
 export PATH="$QNX_HOST/usr/bin:$PATH"
-mkdir -p /w/build && cd /w/build
+mkdir -p /fakes/mtp/build && cd /fakes/mtp/build
 for p in fake-mtp mtp-client; do
   sh-unknown-nto-qnx6.3.0-gcc -m4 -O2 -Wall -o $p ../$p.c
   sh-unknown-nto-qnx6.3.0-readelf -d $p | grep NEEDED

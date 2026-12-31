@@ -13,12 +13,15 @@ dependencies = [
     "rich>=15,<16",
 ]
 
+[project.optional-dependencies]
+combox = ["bumble==0.0.236", "sounddevice>=0.5,<1"]        # emulator/combox_bt.py: the simulated Bluetooth chip and phone; the microphone
+
 [project.scripts]
 cic = "cic.cli:app"
 
 [tool.setuptools]
 package-dir = {"" = "emulator"}
-py-modules = ["paths"]
+py-modules = ["paths", "combox", "combox_bt", "combox_swe"]
 
 [tool.setuptools.packages.find]
 where = ["emulator"]

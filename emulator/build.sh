@@ -27,9 +27,11 @@ bin "$GUEST_FAKES/eeprom" fake-eeprom
 bin "$GUEST_FAKES/root" fake-root vctl
 bin "$GUEST_FAKES/dspipc" fake-dspipc
 bin "$GUEST_FAKES/moip" fake-moip moip-relay
+bin "$GUEST_FAKES/recovery" fake-recboard
 bin "$GUEST_UNIT" unit-trip
 bin "$GUEST_TOOLS/p_ch4" p_ch4
 bin "$GUEST_TOOLS/gfxhog" gfxhog
+bin "$GUEST_TOOLS/tone" tone
 bin "$GUEST_MIRROR_RX" mirror-rx
 bin "$CAR_MIRROR" p_mirror
 sh "$IMAGE_BUILDER/mkimg-unit.sh" "$PROFILE"

@@ -13,7 +13,7 @@ Sources: receive-only recordings of the car's `:7331` trace, and static reading 
 | 50.01 | telephone, Combox telematics | yes |
 | 50.02 | telephone, Combox hands-free (main phone) | yes, full calls |
 | 50.03 | telephone, second hands-free | yes, idle only |
-| 51.01 | phone book | yes |
+| 51.01 | phone book, in the CIC (corrected below) | yes |
 | 54.00 | Bluetooth management (which unit hosts it: unknown) | yes |
 | 24.0E | Combox Bluetooth audio | yes |
 | 24.0B | "MULF_PLAYER" | yes (2026-12-15) |
@@ -52,6 +52,8 @@ CallState 3 was seen after `250` DialNumberStd (outgoing). The meaning of the va
 
 ## Corrections to earlier notes
 
+- 2026-12-29, this file, table and "that these instances are in the Combox": not 51.01 and ED.01. The CIC's main program keeps the phone book itself, copied from the Combox
+  (`CGFSMPIMPhonebookActionHandler` in `CicHighEceUsaRoot`; HmiMain has both under the instance name `CHAMP2`, the CIC). The Combox's own phone book is 51.00 (PROVEN-EMU, its software).
 - `BLUETOOTH-COMBUS-ARCHITECTURE.md` 3.1/3.2, "numeric FBlockID of Telephone unknown": it is 0x50.
 - Same document, 6.3, "no eSNK_AMP; sinks are all inside the head unit or rear-seat units": the connection table's SPEAKERS sink is 22.01, the audio amplifier FBlock.
 - Same document, 7.6, keys 0x2420, 0x240C, 0x240D, 0xCE02, 0x0300: FBlock and instance: 24.20 (HDD player), 24.0C, 24.0D (USB), CE.02 (speech), 03.00 (ConnectionMaster).

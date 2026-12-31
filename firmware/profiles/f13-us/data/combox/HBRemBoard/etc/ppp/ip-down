@@ -1,0 +1,3 @@
+#!/bin/sh
+
+/HBRemBoard/qnx/tools/ipnat -C -F

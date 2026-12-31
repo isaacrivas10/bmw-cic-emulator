@@ -56,7 +56,9 @@ a logged test, it goes in a domain document, labelled.
 | `SCREENSHOT-FEASIBILITY.md` | 400 | why `lmgrScreenshot` **cannot** capture the video plane; the devctl family it belongs to; the silent-failure trap | deciding whether a screenshot can prove anything about the plane |
 | `SSH-ON-CIC.md` | 378 | whether we can run `sshd` instead of telnet: payload, entropy without `/dev/random`, config traps, risk and rollback | planning the transport for the test bench |
 | `BLUETOOTH-COMBUS-ARCHITECTURE.md` | 1004 | BT is external (Combox/MOST); the unwired CSR chip path; Combox detection; what the bus unlocks | Bluetooth, A2DP, telephony, audio routing |
-| `COMBOX-MOST.md` | 78 | The Combox on MOST, the MOST over IP port (10200): function blocks, sound connections (which source to which amplifier input), a call step by step, what `:7331` cannot show | Combox, phone, Bluetooth music, MOST names |
+| `COMBOX-MOST.md` | 127 | The Combox on MOST, the MOST over IP port (10200): function blocks, sound connections (which source to which amplifier input), a call step by step, what `:7331` cannot show | Combox, phone, Bluetooth music, MOST names |
+| `COMBOX-EMULATION.md` | 215 | the Combox's own programs in our emulator: what runs, how it runs beside the CIC, the MOST driver and network chip we fake, its phone, Bluetooth and speech subsystems, the simulated phone, the MOST messages of pairing and calls, the sound of a call, where the partitions come from | running or faking the Combox |
+| `SOUND.md` | 42 | the CIC's sound in the emulator: BMW's own `io-audio` on faked FPGA and DMA hardware, who is heard when, the volume knob and BMW's volume table; what is missing | sound and volume |
 | `SYMBOL-USAGE-AUDIT.md` | 120 | who imports what across 453 ELFs — proven-in-production vs available-but-unused | "is this API actually used?" |
 | `LIBRARY-INVENTORY.md` | 138 | what the unit already provides; what is worth compiling; header gaps | "do we vendor this?" |
 

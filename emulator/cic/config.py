@@ -11,6 +11,8 @@ DEFAULTS: dict[str, dict] = {
     'keys': {'guest_speed': 0.4, 'tap_gap': 0.3, 'rotate_gap': 0.4},
     'qemu': {'max_machines': 4},
     'aa': {'phone_port': 5277},
+    'combox': {'start': True},
+    'sound': {'output': 'auto', 'input': 'auto'},
     'shadow': {'port': 15302, 'knob': 'most', 'speed': 1.0, 'seconds': 900, 'trace': 'car', 'autostart': True,
                'engine': '169.254.199.99:10200'},          # the car's diagnosis service, for the apps
 }

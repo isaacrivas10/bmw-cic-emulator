@@ -1,7 +1,7 @@
 """The control socket: how anything outside `cic run` drives a running unit (windowed or headless).
 
 Server (inside `cic run`): a unix socket, one command per line, reply lines ended by a line '.'.  Commands:
-  key NAME..            tap keys (enter, BACK, MENU, OPTION, RADIO, CD, NAV, TEL, up/right/down/left, quit = BACK held long)
+  key NAME..            tap keys (enter, BACK, MENU, OPTION, RADIO, CD, NAV, TEL, up/right/down/left, quit = BACK held long, vol+, vol-, mute)
   hold NAME SECS        hold a key               rot N             knob detents (+ clockwise, - counter-clockwise)
   button NAME [SECS]    a button that reaches the HMI over MOST: voice, phone (steering wheel), fav1..fav8 (favourites; 3 s stores)
   shot [NAME]           screenshot, replies the .png path (the .ppm lies beside it)
@@ -13,6 +13,8 @@ Server (inside `cic run`): a unix socket, one command per line, reply lines ende
   reset                 IOC reset (reboot; disks keep their state), returns when the HMI menu is back
   shadow live|dump|stats|status      shadow-mode feeder (runs started with --shadow)
   aa disconnect         drop the phone connection as a USB unplug would (runs started with --enable-apps)
+  phone [ring NUMBER | hangup | play [FILE] | pause]    the simulated phone behind the Combox: somebody calls it, the caller hangs up, its music (FILE: a music
+                        file, needs ffmpeg); replies what it has seen so far
   status                JSON: readiness, unit, ports, boot timings, snapshot, resets, AA and shadow facts
   quit                  end the emulator
 Client: `Client` below, and the `cic ctl` command."""
@@ -152,13 +154,7 @@ class Server:
                 time.sleep(wait)
             return 'ok'
         if cmd == 'reset':
-            self.ready.clear()
-            g.rebringup_menu = True
-            from .features import watchdog
-            watchdog.reset(g, 'ctl reset')
-            p = g.shot('ctl-reset')
-            self.ready.set()
-            return 'ok' if p and screen.nonblack(p) > 50000 else 'ERR HMI menu not drawn after the reset'
+            return self.s.reset()
         if cmd == 'shadow':
             return self._shadow(arg)
         if cmd == 'aa':
@@ -166,12 +162,14 @@ class Server:
                 self.s.aa.disconnect_phone()
                 return 'ok'
             return 'ERR aa disconnect (needs a run started with --enable-apps)'
+        if cmd == 'phone':
+            return self.s.combox.phone(arg) if self.s.combox else 'ERR there is no Combox in this run'
         if cmd == 'status':
             return json.dumps(self.s.status(self.is_ready()))
         if cmd == 'quit':
             threading.Thread(target=self.s.quit, daemon=True).start()
             return 'bye'
-        return 'ERR unknown command %r (key, hold, rot, shot, wait-quiet, sh, logs, wait-line, inj, reset, shadow, aa, status, quit)' % cmd
+        return 'ERR unknown command %r (key, hold, rot, shot, wait-quiet, sh, logs, wait-line, inj, reset, shadow, aa, phone, status, quit)' % cmd
 
     def _logs(self, arg: str) -> str:
         w = arg.split()

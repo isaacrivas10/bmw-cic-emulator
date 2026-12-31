@@ -10,17 +10,18 @@ import paths
 
 from . import console, control, unit as units
 from .config import cfg
-from .features import aa as aa_feature, apps as apps_feature, shadow as shadow_feature
+from .features import aa as aa_feature, apps as apps_feature, combox as combox_feature, shadow as shadow_feature, watchdog
 from .guest import Guest, Spec
 from .keys import QemuKeySource
 from .qemu import free_ports
+from .screen import nonblack
 
 APPS_HELP = 'Apps: CD/Multimedia (Enter), Left, rotate to "Apps", Enter: the list of apps; Enter on one, Enter on "Open"; MENU (key 1) leaves an app.'
 
 
 class Session:
-    def __init__(self, name: str, spec: Spec, aa: aa_feature.AaHost | None, console_port: int, headless: bool):
-        self.name, self.spec, self.aa, self.headless = name, spec, aa, headless
+    def __init__(self, name: str, spec: Spec, aa: aa_feature.AaHost | None, combox: combox_feature.Combox | None, console_port: int, headless: bool):
+        self.name, self.spec, self.aa, self.combox, self.headless = name, spec, aa, combox, headless
         self.done = threading.Event()
         self.console_port = console_port
         self.guest: Guest = None
@@ -39,6 +40,16 @@ class Session:
 
     def quit(self):
         self.done.set()
+
+    def reset(self) -> str:
+        """the control command `reset`: IOC reset, back when the menu is"""
+        g = self.guest
+        self.server.ready.clear()
+        g.rebringup_menu = True
+        watchdog.reset(g, 'ctl reset')
+        p = g.shot('ctl-reset')
+        self.server.ready.set()
+        return 'ok' if p and nonblack(p) > 50000 else 'ERR HMI menu not drawn after the reset'
 
     # ---- the run ----
     def start_guest(self):
@@ -68,7 +79,7 @@ class Session:
 
     def serve(self) -> int:
         g, sp = self.guest, self.spec
-        console.say('booting the CIC%s ... console: nc localhost %d ; control: cic ctl%s ...  (socket %s)%s' % (
+        console.say('booting the CIC%s ... console: 127.0.0.1 port %d ; control: cic ctl%s ...  (socket %s)%s' % (
             ' (apps)' if sp.apps else ' (shadow)' if sp.shadow_source else '', self.console_port, '' if self.name == 'car' else ' --unit ' + self.name, self.server.path,
             '' if self.headless else '; type into the QEMU window (click it once if not focused).'))
         if not g.boot_cic():
@@ -127,6 +138,16 @@ class Session:
         console.say('shadow session: %s (+ .report.json; `cic shadow report %s` decodes it again)' % (base, base))
 
 
+def start_run(out: str | None) -> str:
+    """what every kind of run needs first: QEMU, and its output directory (returned)"""
+    if not os.path.isfile(paths.QEMU_BIN):
+        raise SystemExit('QEMU %s is missing: build it with `cic qemu build`' % paths.QEMU_BIN)
+    out = os.path.abspath(out) if out else os.path.join(paths.RUNS, 'run', time.strftime('%Y%m%dT%H%M%S'))
+    os.makedirs(out, exist_ok=True)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))        # kill/pkill: still run the finally blocks (QEMU, relay, sink)
+    return out
+
+
 def run(name: str = 'car', profile: str = paths.DEFAULT_PROFILE, headless: bool = False, enable_apps: bool = False, aa_conf: str | None = None,
         shadow: str = '', fresh: bool = False, snapshot_mode: str = 'auto', watchdog: str = 'car', ephemeral: bool = False,
         out: str | None = None, image: str | None = None) -> int:
@@ -142,12 +163,7 @@ def run(name: str = 'car', profile: str = paths.DEFAULT_PROFILE, headless: bool 
     ifs = os.path.abspath(image or paths.image(default))
     if not os.path.isfile(ifs):
         raise SystemExit('image %s is missing: build it with `cic image build%s`' % (ifs, hint))
-    qemu_bin = paths.QEMU_BIN
-    if not os.path.isfile(qemu_bin):
-        raise SystemExit('QEMU %s is missing: build it with `cic qemu build`' % qemu_bin)
-    out = os.path.abspath(out) if out else os.path.join(paths.RUNS, 'run', time.strftime('%Y%m%dT%H%M%S'))
-    os.makedirs(out, exist_ok=True)
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))        # kill/pkill: still run the finally blocks (QEMU, relay, sink)
+    out = start_run(out)
     with open(ifs, 'rb') as f:
         has_unit_stack = b'etc/hddmgr.conf' in f.read()            # only the unit images carry the car's HDD/flash/network stack
     if enable_apps and not has_unit_stack:
@@ -156,9 +172,9 @@ def run(name: str = 'car', profile: str = paths.DEFAULT_PROFILE, headless: bool 
     if enable_apps and not unit.meta['factory_done']:
         raise SystemExit('unit %s has not had its factory boot yet (the first boot of profile %s formats its HDD): start it once without '
                          '--enable-apps (cic run %s), quit, then with --enable-apps' % (name, unit.meta['profile'], name))
-    spec = Spec(ifs=ifs, qemu=qemu_bin, out=out, window=not headless, unit=unit, snapshot=snapshot_mode, apps=enable_apps, watchdog=watchdog,
+    spec = Spec(ifs=ifs, qemu=paths.QEMU_BIN, out=out, window=not headless, unit=unit, snapshot=snapshot_mode, apps=enable_apps, watchdog=watchdog,
                 aa_conf=aa_conf, shadow_source=shadow)
-    aa = None
+    aa = combox = None
     sess = None
     try:
         if unit:
@@ -188,10 +204,17 @@ def run(name: str = 'car', profile: str = paths.DEFAULT_PROFILE, headless: bool 
         if shadow:
             spec.shadow = shadow_feature.session(shadow, os.path.join(out, 'shadow.mirror'), apps=enable_apps)
             spec.qextra += spec.shadow.qemu_args()
-        sess = Session(name, spec, aa, console_port, headless)
+        if cfg.combox.start and not shadow:                        # in shadow mode the car's own Combox speaks
+            combox = combox_feature.Combox(out, heard=not headless)
+            spec.qextra += combox.qemu_args()
+        sess = Session(name, spec, aa, combox, console_port, headless)
         sess.start_guest()
+        if combox:
+            combox.watch(sess.guest)
         return sess.serve()
     finally:
+        if combox:
+            combox.stop()
         if sess:
             sess.finish()
         elif aa:

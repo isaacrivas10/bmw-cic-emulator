@@ -1,5 +1,6 @@
 """The `cic` command line: argument parsing and help text only; the work is in the other modules."""
 import json
+import os
 import subprocess
 from enum import Enum
 from typing import Annotated, Optional
@@ -67,6 +68,9 @@ def run(
     fresh: Annotated[bool, typer.Option('--fresh', help='wipe the unit first (factory state)')] = False,
     snapshot: Annotated[SnapMode, typer.Option(help='boot snapshot: auto, off or refresh')] = SnapMode.auto,
     watchdog: Annotated[Watchdog, typer.Option(help='HMI watchdog model: car (a dead or hung HmiMain resets the unit) or off (never resets; the car\'s own NO_HMI_WATCHDOG flag is modelled by creating /dev/shmem/NO_HMI_WATCHDOG in the guest)')] = Watchdog.car,
+    recovery: Annotated[Optional[str], typer.Option(metavar='DUMP', help="start BMW's recovery (programming) system instead, on a copy of this dump of the whole flash (a folder with fs0p0.img .. fs0p7.img, or one 128 MiB file)")] = None,
+    stick: Annotated[Optional[str], typer.Option(metavar='DIR', help='with --recovery: a USB stick with a copy of this folder, plugged in once the system is up')] = None,
+    wake_reason: Annotated[Optional[int], typer.Option(help='with --recovery: the wake-up reason the IOC reports (default 10); for 5, 10 and 42 BMW\'s code puts a cleared FPGA tag back at once')] = None,
     ephemeral: Annotated[bool, typer.Option('--ephemeral', hidden=True)] = False,
     out: Annotated[Optional[str], typer.Option('--out', hidden=True)] = None,
     image: Annotated[Optional[str], typer.Option('--image', hidden=True)] = None,
@@ -77,6 +81,13 @@ def run(
     long, 1-7 MENU BACK OPTION RADIO CD NAV TEL, F12 quit.
     """
     from . import session
+    if recovery:
+        if enable_apps or aa_conf or shadow or image:
+            raise typer.BadParameter('--recovery goes with --stick, --wake-reason, --fresh and --profile only')
+        from . import recovery as rec
+        raise typer.Exit(rec.run(unit, profile, recovery, stick, rec.recovery_image.WAKE if wake_reason is None else wake_reason, fresh, ephemeral, out))
+    if stick or wake_reason is not None:
+        raise typer.BadParameter('--stick and --wake-reason need --recovery')
     code = session.run(unit, profile, headless, enable_apps, aa_conf, shadow, fresh, snapshot.value, watchdog.value, ephemeral, out, image)
     raise typer.Exit(code)
 
@@ -87,16 +98,16 @@ def ctl_main(ctx: typer.Context, unit: Annotated[str, typer.Option('--unit', hel
     ctx.obj = unit
 
 
-def _ctl(ctx: typer.Context, line: str, timeout: float | None = 900):
+def _ctl(ctx: typer.Context, line: str, timeout: float | None = 900, last: int = 0):
     from . import control
     r = control.Client.for_unit(ctx.obj).send(line, timeout)
-    console.say(r)
+    console.say('\n'.join(r.splitlines()[-last:]))
     if r.startswith('ERR'):
         raise typer.Exit(1)
 
 
 @ctl_app.command()
-def key(ctx: typer.Context, names: Annotated[list[str], typer.Argument(help='enter MENU BACK OPTION RADIO CD NAV TEL up right down left esc quit')],
+def key(ctx: typer.Context, names: Annotated[list[str], typer.Argument(help='enter MENU BACK OPTION RADIO CD NAV TEL up right down left esc quit vol+ vol- mute')],
         hold: Annotated[Optional[float], typer.Option('--hold', help='hold the key this many seconds')] = None):
     """Tap one or more keys (or hold one)."""
     _ctl(ctx, ('hold %s %s' % (names[0], hold)) if hold is not None else 'key ' + ' '.join(names))
@@ -126,6 +137,15 @@ def logs(ctx: typer.Context, which: Annotated[str, typer.Argument(help='console,
          n: Annotated[int, typer.Option('-n', help='last N lines')] = 40):
     """Show the console, fake-mtp, Android Auto app or platform supervisor log."""
     _ctl(ctx, 'logs %s %d' % (which, n))
+
+
+@ctl_app.command()
+def phone(ctx: typer.Context, action: Annotated[str, typer.Argument(help='ring NUMBER, hangup, play [FILE], pause; nothing: only show')] = '',
+          what: Annotated[str, typer.Argument(help='the number that calls, or a music file (needs ffmpeg)')] = ''):
+    """Use the simulated phone; prints what it has seen last."""
+    if action == 'play' and what:
+        what = os.path.abspath(os.path.expanduser(what))
+    _ctl(ctx, ' '.join(('phone', action, what)).strip(), last=10)
 
 
 @ctl_app.command('wait-line')
@@ -218,11 +238,16 @@ def unit_delete(name: Annotated[str, typer.Argument(help='unit name')]):
 @image_app.command('build')
 def image_build(profile: Annotated[Optional[str], typer.Option(help='profile of the images (an imported one: cic firmware list)')] = None,
                 enable_apps: Annotated[bool, typer.Option('--enable-apps', help='also the apps image: the app platform and every app (an app that fails to build or lacks an input is left out with a warning)')] = False):
-    """Build the stock unit image (and with --enable-apps the apps image) from the tracked sources plus your profile's firmware inputs."""
+    """Build the stock unit image (and with --enable-apps the apps image) from the tracked sources plus your profile's firmware inputs,
+    and the Combox's."""
+    import combox
     from . import unit
     unit.emu_creds(quiet=True)          # the emulator-only login the unit image carries (emulator/emu.env), created when missing
     script = ['sh', paths.EMULATOR + '/build.sh'] + (['--enable-apps'] if enable_apps else []) + ([profile] if profile else [])
-    raise typer.Exit(subprocess.run(script).returncode)
+    code = subprocess.run(script).returncode
+    if not code:
+        combox.build()
+    raise typer.Exit(code)
 
 
 @qemu_app.command('build')

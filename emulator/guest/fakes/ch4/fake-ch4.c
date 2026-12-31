@@ -29,7 +29,7 @@
  * device (the guest's /dev/ser2 = SCIF0, wired to a host unix socket) and emits the same CH4 messages as the inject
  * commands.  Frame: b0 = 0x80 | down<<6 | ev (ev 0..0x3F), b1 = (~b0) & 0x7F.  ev: 1..4 pad up/right/down/left,
  * 5 knob push, 6 knob rotation (down=1: +1 detent, down=0: -1), 7..13 hard key MENU BACK OPTION RADIO CD NAV TEL,
- * 14 pad0 (all released), 0x3E print "CH4SER rx= bad=" on stderr, 0x3F ping (ignored).  Works together with -I.
+ * 14 pad0 (all released), 15 volume knob (as 6), 16 volume knob pushed (mute), 0x3E print "CH4SER rx= bad=" on stderr, 0x3F ping (ignored).  Works together with -I.
  * -M FILE (with -S): every key event is ALSO appended as a fake-mtp inject command to FILE (rot +-1, press, release,
  * pad DIR, key N on the down edge), so one host key reaches both the raw IOC path (ch4) and HmiMain over MOST, as on the car.
  * Behaviour is documented, with evidence labels, in docs/research/emulator/m2-notes/ch4-fake.md.
@@ -186,15 +186,15 @@ static void start_clock(void)             /* caller holds g_mx or is single-thre
 
 /* ---- inject mode ------------------------------------------------------- */
 
-static void inj_msg(unsigned fkt, unsigned fblk, const unsigned char *pay)   /* plen 7 */
+static void inj_from(unsigned src, unsigned fkt, unsigned fblk, const unsigned char *pay, unsigned plen)   /* src: FBlock and instance */
 {
-    unsigned char *m = (unsigned char *)malloc(23);
+    unsigned char *m = (unsigned char *)malloc(16 + plen);
     unsigned i = 0;
-    m[i++] = (unsigned char)g_seq++; m[i++] = 1; m[i++] = 7 + 11;
-    m[i++] = 0x01; m[i++] = 0x02; m[i++] = 0xE5; m[i++] = 0x01;
+    m[i++] = (unsigned char)g_seq++; m[i++] = 1; m[i++] = plen + 11;
+    m[i++] = 0x01; m[i++] = 0x02; m[i++] = (unsigned char)(src >> 8); m[i++] = (unsigned char)src;
     m[i++] = (unsigned char)(fkt >> 8); m[i++] = (unsigned char)fkt; m[i++] = (unsigned char)fblk;
-    m[i++] = 0x00; m[i++] = 7; m[i++] = 0x06; m[i++] = 0x00;
-    memcpy(m + i, pay, 7); i += 7; m[i++] = 0xFA; m[i++] = 0xDE;
+    m[i++] = 0x00; m[i++] = (unsigned char)plen; m[i++] = 0x06; m[i++] = 0x00;
+    memcpy(m + i, pay, plen); i += plen; m[i++] = 0xFA; m[i++] = 0xDE;
     pthread_mutex_lock(&g_mx);
     g_grp = (Grp *)realloc(g_grp, (g_ng + 1) * sizeof(Grp));
     g_grp[g_ng].d = m; g_grp[g_ng].n = i; g_grp[g_ng].delay_ms = 0; g_ng++;
@@ -310,6 +310,17 @@ static void mtp_line(const char *fmt, ...)
     va_start(ap, fmt); vfprintf(f, fmt, ap); va_end(ap); fclose(f);
 }
 
+static void inj_msg(unsigned fkt, unsigned fblk, const unsigned char *pay) { inj_from(0xE501, fkt, fblk, pay, 7); }
+/* the volume knob of the centre panel, FBlock 15:0C, as recorded on the car (LEDGER.md 2026-12-22): 0xC01 direction (2 up, 1 down) and steps,
+ * then three times 00 00; 0xC04 pressed / released */
+static void inj_volume(int up)
+{
+    unsigned char p[2]; int i;
+    p[0] = up ? 2 : 1; p[1] = 1; inj_from(0x150C, 0xC01, 0x0C, p, 2);
+    p[0] = p[1] = 0; for (i = 0; i < 3; i++) inj_from(0x150C, 0xC01, 0x0C, p, 2);
+}
+static void inj_mute(int down) { unsigned char p = down ? 1 : 0; inj_from(0x150C, 0xC04, 0x0C, &p, 1); }
+
 static void ser_event(unsigned ev, int down)
 {
     static const char *pn[4] = { "up", "right", "down", "left" };
@@ -318,6 +329,8 @@ static void ser_event(unsigned ev, int down)
     else if (ev == 5) mtp_line(down ? "press\n" : "release\n");
     else if (ev == 6) mtp_line(down ? "rot 1\n" : "rot -1\n");
     else if (ev >= 7 && ev <= 13 && down) mtp_line("key %u\n", 1u << (ev - 7));
+    else if (ev == 15) { mtp_line(down ? "vol 1\n" : "vol -1\n"); inj_volume(down); }
+    else if (ev == 16) { if (down) mtp_line("mute\n"); inj_mute(down); }
     if (ev >= 1 && ev <= 4) {              /* pad: the wire mask is the set of held directions (diagonals) */
         unsigned m = 1u << (ev - 1);
         if (down) g_padheld |= m; else g_padheld &= ~m;

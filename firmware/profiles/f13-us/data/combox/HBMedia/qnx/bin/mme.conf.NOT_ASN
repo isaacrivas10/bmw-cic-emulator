@@ -1,0 +1,755 @@
+<?xml version="1.0" ?>
+<!-- The MME configuration element -->
+<Configuration>
+
+    <!-- Control Context configuration
+         The 'PathPrefix' attribute is the root of the path of all the
+         control contexts created and is optional;
+         its default is "/dev/mme" if not provided. -->
+    <ControlContext PathPrefix="/dev/mme">
+
+        <!-- The maximum number of control contexts. In future,
+             this element may be removed. -->
+        <Maximum>2</Maximum>
+
+        <!-- Enable/disable early unblock in the MME when requested. This must
+             be enabled to use the mme_api_timeout functions. This will also
+             cause a MME call to unblock a caller early if the caller is hit by
+             a signal. -->
+        <Unblock enabled="true"/>
+
+    </ControlContext>
+
+    <!-- The initial locale to use; can be changed via the API.
+         May be a 5 character string, but only the 2-character
+         language code is used. -->
+    <Locale>en</Locale>
+
+    <!-- Database control elements -->
+    <Database>
+
+        <!-- Path to the MME's database -->
+        <Mountpath>/dev/qdb/mme</Mountpath>
+
+        <!--
+        Timeout setting for the database in milliseconds.  A value of 0
+        indicates no timeout.  Note that values other than 0 can create errors
+        because of operations that take longer than the specified timeout.
+        -->
+        <Timeout>0</Timeout>
+
+        <!-- Enable/disable vacuuming of database in MME.  This should be
+	     disabled when auto_vacuuming is being used. -->
+        <Vacuum enabled="false"/>
+
+        <!--
+        External Character Conversion
+        The character encoding conversion can be overridden by your own DLL.
+        If you have your own DLL that implements this functionality then specify
+        that DLL name here -->
+        <!--<CharacterEncodingConverter dll="custom_mme_char_converter.so"/>-->
+
+
+        <!-- Synchronization control elements -->
+        <Synchronization>
+
+            <!-- Controls whether syncing is automatic or not. (Not
+                 means synchronization must be done manually.)
+                 Attributes are as follows:
+                     "enabled"  Enables or disables the automatic synchronization of mediastores
+                                at insertion. The values are:
+                                    "true"   Automatic synchronization is enabled (default).
+                                    "false"  Automatic synchronization is disabled.
+                     "options"  A comma deliminated string indicating which synchronization passes
+                                will be performed when automatic syncronization is enabled. Valid
+                                options are:
+                                    "files"     Perform the files pass.
+                                    "metadata"  Perform the metadata pass.
+                                    "playlists" Perform the playlists pass.
+                                    "all"       Perform all passes (default).
+                                    "recursive" Enable recursive synchronization (default).
+            -->
+            <!--<Automatic enabled="true" options="all,recursive"/>-->
+                        <Automatic enabled="false"/>
+
+            <!-- Set the synchronization thread's priorities;
+                 0 means no change from default.  Non-zero values are
+                 absolute priority values. -->
+            <Priority>0</Priority>
+
+            <!-- Controls whether or not devices are automatically detected
+                 by the MME. This is independent of synchronization. -->
+                        <DeviceDetection enabled="false"/>
+
+            <!-- Sets the priority of the thread that monitors the
+                 device paths. 0 means no change from default.  Non-zero
+                 values are absolute priority values. -->
+            <!--<MonitorPriority>0</MonitorPriority>-->
+
+            <!-- The maximum depth number of foreground synchronization
+                 threads that are permitted to run at one time. -->
+            <MaxThreads>20</MaxThreads>
+
+            <!-- The maximum depth to recurse when synchronizing a media
+                 store. -->
+            <!-- IF YOU CHANGE THIS, make sure to change the value MAX_SYNC_FOLDER_DEPTH 
+                 in CPMediastoreStatusClairvoyant.hpp to the same value -->
+            <MaxRecursionDepth>13</MaxRecursionDepth>
+
+            <!-- The maximum number of synchronization records
+                 in the buffers between the foreground and background
+                 synchronization threads. (TODO: Describe customer effect.)
+                 -->
+                        <MaxSyncBuffers>150</MaxSyncBuffers>
+
+            <!-- Files that match this POSIX regex pattern will not be synced.
+                 Only a single SyncFileMask can be specified. The first setting
+                 below is the default (i.e. empty mask), the second can be used
+                 to skip files that begin with ".". The third can be used to
+                 skip files that match "Recycle Bin" or that start with a .
+                 Please note that complex regex patterns will slow down
+                 firstpass sync-->
+            <!-- <SyncFileMask></SyncFileMask> -->
+            <!-- <SyncFileMask>^\.</SyncFileMask> -->
+            <!-- <SyncFileMask>(^\.)|(^Recycle Bin$)</SyncFileMask> -->
+
+            <SyncFileMask>(^\.FS_info\.)|(^\.alb$)</SyncFileMask>
+
+            <!-- If on, the accurate column will be assigned 1 after a
+                 full synchronization of all media on a media store.
+                 (TODO: What happens otherwise? -->
+            <!--<ForceAccurateAfterFullSync enabled="off"/>-->
+
+            <!-- Update the library with metadata found during playback -->
+                        <UpdateLibraryFromNowplaying enabled="off"/>
+
+            <!-- Controls if titles that are not definitely known are stored
+                 in the database as NULL strings, or a best guess or derived
+                 name is used. -->
+            <UnknownTitlesNull enabled="false"/>
+
+            <!-- Controls what optional synchronization events are emitted.
+                 The attribute's value determines if they're enabled or not.
+                 Only folder events are currently controllable. -->
+            <Events folder="on"/>
+
+            <!-- Controls how much time is delayed after a sync merge is completed -->
+            <DelayAfterMerge>50</DelayAfterMerge>
+
+            <!-- Controls the maximum number of items that are read from folders.
+                 The limit value includes any filtered items in the folder
+                 except for "." and "..".
+                 If 0, no limit is used. -->
+            <MaxFolderItems>0</MaxFolderItems>
+
+            <!-- Controls whether sync stops when a database limit has been
+                 reached or not. -->
+            <StopOnDbLimit enabled="true"/>
+
+            <!-- Specifies which file extensions are used. If the <playlists>
+                or <library> element is specified, all extensions pertaining to
+                that element must be explicitly specified. -->
+            <extensions>
+
+                <!-- Playlist extensions don't need any attributes -->
+                <playlists>
+                                        <extension value="m3u"/>
+                                        <extension value="pls"/>
+                    <extension value="wpl"/>
+                </playlists>
+
+                <!-- Library extensions need an ftype attribute specifying the
+                     ftype field in the library. ftype should be one of "audio",
+                     "photo" or "video". -->
+
+                <library>
+                    <!-- Audio types -->
+                    <extension value="aac"   ftype="audio"/>                    
+                    <extension value="m4a"   ftype="audio"/>
+                    <extension value="m4b"   ftype="audio"/>                    
+                    <extension value="mp3"   ftype="audio"/>
+					<extension value="mp4"   ftype="audio"/>
+                    <extension value="wav"   ftype="audio"/>
+                    <extension value="wma"   ftype="audio"/>
+                </library>
+            </extensions>
+
+            <!-- Metadata string maximums. Size is number
+                             of multibyte characters -->
+            <MetadataStringMaximums>
+                                <metadatastring field="artist"      maximum="35"/>
+                                <metadatastring field="album"       maximum="35"/>
+                                <metadatastring field="genre"       maximum="35"/>
+                                <metadatastring field="composer"    maximum="35"/>
+                                <metadatastring field="category"    maximum="0" />
+                                <metadatastring field="title"       maximum="35"/>
+                                <metadatastring field="conductor"   maximum="0" />
+                                <metadatastring field="soloist"     maximum="0" />
+                                <metadatastring field="ensemble"    maximum="0" />
+                                <metadatastring field="opus"        maximum="0" />
+                                <metadatastring field="description" maximum="0" />
+								<metadatastring field="language"    maximum="0"/>
+            </MetadataStringMaximums>
+
+            <!-- Media Data Plugin elements.
+                 MDP plugins can find their configuration under the
+                 "Configuration/Synchronization/MDP/<name>" path. -->
+            <MDP>
+
+                <!-- configuration for the dvdifo MDP plugin.
+                     The "skipdurationzero" attribute controls whether or not
+                     entries with duration of 0 msec are registered in the
+                     database. -->
+                <dvdifo skipdurationzero="true">
+
+                    <!-- DVD Audio synchronization control elements -->
+                    <dvdaudio>
+
+                        <!-- Controls whether or not a device file ID for the
+                             entire device is added to the library during
+                             synchronization. -->
+                                                <devicefid create="false"/>
+
+                        <!-- Controls whether or not the IFO parser is enabled;
+                             if not, then individual tracks on the DVD will not
+                             be found during synchronization. -->
+                                                <chapterfids create="false"/>
+
+                    </dvdaudio>
+
+                    <!-- DVD Video synchronization control elements -->
+                    <dvdvideo>
+
+                        <!-- Controls whether or not a device file ID for the
+                             entire device is added to the library during
+                             synchronization. -->
+                        <!--<devicefid create="true"/>-->
+
+                        <!-- Controls whether or not the IFO parser is enabled;
+                             if not, then individual tracks on the DVD will not
+                             be found during synchronization. -->
+                                                <chapterfids create="false"/>
+
+                    </dvdvideo>
+
+                </dvdifo>
+
+                                <!-- Music Brainz Embedded MDP for Audio CD's
+                                         This MDP will use a QDB database with MusicBrainz data to perform
+                                         local lookups.
+                                         -->
+                                <!--
+                                <musicbrainz_embedded rating="71">
+                                        <databasepath>/dev/qdb/musicbrainz</databasepath>
+                                </musicbrainz_embedded>
+                                -->
+
+                                <!-- Music Brainz MDP for Audio CD's
+                                         This MDP will do internet HTTP queries to MusicBrainz web services.
+                                         -->
+                                <!--
+                                <musicbrainz rating="70"/>
+                                -->
+
+                <!-- Gracenote MDP plugin configuration; can be disabled
+                    completely. Can also set how high it ranks against other
+                    MDP plugins by modifying the rating. -->
+                <!-- Set mountpath and rating for the gracenote server. -->
+                <!-- Must un-comment to enable
+                <gracenote_srvr rating="88">
+                        <mountpath>/dev/gracenote</mountpath>
+                </gracenote_srvr>
+                Must un-comment to enable -->
+                <!-- Load the gracenote client DLL. -->
+                <!-- <dll name="mdp-gracenote_client.so"></dll> -->
+
+                <!-- Set parameters for the internal gracenote database -->
+                <gracenote enabled="false" rating="71">
+
+                    <!-- path to the gracenote keyfile -->
+                    <keyfile></keyfile>
+
+                    <!-- path to the gracenote database files -->
+                    <databasepath></databasepath>
+
+                    <!-- Gracenote classical music parsing. Classical music
+                         metadata will only be extracted from the genres listed
+                         below, if enabled is set to "true". The genres are
+                         explicitely configured in case Gracenote adds new ones. -->
+                    <classical enabled="true">
+                        <genrekey genre="Baroque"/>
+                        <genrekey genre="Chamber Music"/>
+                        <genrekey genre="Choral"/>
+                        <genrekey genre="Classical Guitar"/>
+                        <genrekey genre="Contemporary"/>
+                        <genrekey genre="Ensembles"/>
+                        <genrekey genre="General Classical"/>
+                        <genrekey genre="Japanese Classical"/>
+                        <genrekey genre="Medieval"/>
+                        <genrekey genre="Romantic Era"/>
+                        <genrekey genre="Piano"/>
+                        <genrekey genre="Renaissance Era"/>
+                        <genrekey genre="Strings"/>
+                    </classical>
+                </gracenote>
+
+                <!-- CD-TEXT MDP plugin configuration. You can set how high it
+                     ranks against other MDP plugins by modifying the rating. -->
+                <!-- <cdtext rating="80"/> -->
+
+            </MDP>
+
+            <!-- MediaStore Synchronization elements.
+                 MSS plugins can find their configuration under the
+                 "Configuration/Synchronization/MSS/<name>" path. -->
+            <MSS>
+
+                <!-- The nosync plugin is used to prevent the MME from
+                    synchronizing a mediastore. -->
+
+                <nosync>
+
+                    <!-- maxrootentries defines how many entries we check in
+                         the root folder before giving up. Default 100
+                    <maxrootentries>100</maxrootentries> -->
+
+                    <!-- series of case sensitive "path" elements with
+                                                 "storagetype" attributes. If any of the files specified
+                                                 below exist in the first maxrootentries entries of the root
+                                                 folder of the mediastore, no scanning is done and a new
+                                                 entry with the specified storage type is inserted into the
+                                                 mediastores table. The only valid storage types that can be
+                                                 specified here are MME_STORAGETYPE_NAVIGATION (17),
+                                                 MME_STORAGETYPE_UPGRADE (18) or
+                                                 custom storage types (i.e.  >= 100) -->
+
+                    <!-- If the mediastore contains a navinfo.nfo folder
+                         the MME will insert it with type
+                         MME_STORAGETYPE_NAVIGATION into the mediastores table -->
+                    <!-- <path storagetype="17">navinfo.nfo</path> -->
+
+                    <!-- If the mediastore contains a swupdate01.dat file
+                         the MME will insert it with type
+                         MME_STORAGETYPE_UPGRADE into the mediastores table -->
+                    <!-- <path storagetype="18">swupdate01.dat</path> -->
+
+                    <!-- If the mediastore contains a swupdate/swupdate01.dat file
+                         the MME will insert it with type
+                         MME_STORAGETYPE_UPGRADE into the mediastores table -->
+                    <!-- <path storagetype="18">swupdate01/swupdate01.dat</path> -->
+                </nosync>
+
+                <!-- Elements to control the operation of iPod media store
+                     synchronization. -->
+                <ipod>
+
+                    <!-- A note on iPod synchronization. For a number of reasons,
+                        the preferred handling of iPods is not via the
+                        synchronization processs, but instead through the
+                        explorer API. -->
+
+                    <!-- The maximum number of synchronized folders permitted
+                        in the library from an ipod. If 0, means no restrictions.
+                        This affects only folders found in previous
+                        synchronizations; the current synchronization may exceed
+                        this limit. -->
+                    <!--<synced_folders limit="32"/>-->
+
+                    <!-- This option overrides the normal iPod synchronization
+                        behaviour of not being automatically synchronized when
+                        automatic synchronization is on. -->
+                    <!--<auto_sync permitted="false"/>-->
+
+                    <!-- This option overrides the normal iPod synchronization
+                        behaviour carefully synchronizing only certain paths
+                        on a full sync. -->
+                    <!--<full_sync everything="false"/>-->
+
+                </ipod>
+
+
+            </MSS>
+
+            <!-- Playlist synchronization elements. -->
+            <PLSS>
+                <!-- The maximum number of lines in a playlist before ending
+                    synchronization. -->
+                <MaxLines>15000</MaxLines>
+            </PLSS>
+
+        </Synchronization>
+
+        <!-- Database pruning control elements -->
+        <Prune>
+
+            <!-- The high water mark of the database size.  If the
+                 database exceeds this size then the prune managers
+                 will attempt to prune the database.
+                 If this is set to 0 then this type of prune management
+                 is disabled.  Value is in kB
+                 >0 starts limiting -->
+            <MaxDatabaseSize>8192</MaxDatabaseSize>
+
+            <!-- After this many synced files the MME will check to
+                 see how big the database is.  The bigger the number
+                 the faster the sync, with a low number it is
+                 possible to go over the highsize by a larger amount.
+                 If set to 0 then it will not check in the middle of
+                 a sync.
+                 >0 starts limiting -->
+            <SyncInterval>500</SyncInterval>
+
+            <!-- Controls the delay between subsequent calls to purge library_*
+                 table, which opens larger windows during which the database isn't
+                 locked. This is something that occurs when pruning a large size DB. 
+                 Value is in milliseconds.  -->
+            <LibraryOrphanedMetadataPurgeDelay>200</LibraryOrphanedMetadataPurgeDelay>
+
+
+            <!-- The WhenUnavailable element is used to control what happens
+                 and what is permitted to happen with respect to media store
+                 pruning when media stores are unavailable.
+                 The 'OnEject' attribute controls whether or not the mediastore
+                 is pruned when the media store becomes unavailable (on
+                 ejection).
+                 For all pruning (except those those needed for database usage
+                 limitations) media stores that are pruned must match the
+                 criteria configured in this element. -->
+            <!--<WhenUnavailable OnEject="false">
+                <MediastoreMatching storagetype="2"/>
+            </WhenUnavailable>-->
+
+        </Prune>
+
+    </Database>
+
+    <!-- Explore API control elements -->
+    <Explore>
+
+        <!-- Media Store eXplorer control elements -->
+        <MSX>
+
+            <!-- iPod MSX control element.
+                 The attribute 'show_all' is used to control whether or
+                 the .FS_info. folder and its contents are visible when
+                 an iPod is explored. If the attribute value is one of the
+                 positive boolean strings, it will be seen. The default
+                 behaviour is to hide this folder and its contents. -->
+            <!-- <ipod show_all="false"/> -->
+
+        </MSX>
+
+    </Explore>
+
+    <!-- Copying control elements -->
+    <Copying>
+        <!-- Set the ripping mode:
+             'background' = Background Ripping (playback has priority)
+             'priority' = Priority Background Ripping (ripping has priority) -->
+        <!--<Mode>background</Mode>-->
+
+        <!-- Default operation is to not delete copyqueue entries when errors occur
+             - nonrecoverable errors include errors due to authorization failure or file corruption -->
+        <!--<DeleteOnError type="any"/>              - new functionality: delete on any error -->
+        <!--<DeleteOnError type="nonrecoverable"/>   - replaces DeleteOnNonRecoverableError -->
+        <!--<DeleteOnError type="none"/>             - default: no automatic deletion -->
+
+        <!-- Make source and destination metadata accurate
+            If the source fid is marked as inaccurate (metadata isn't accurate)
+            then with this option enabled the source will be synced before the
+            copy begins so that both source and destination are accurate -->
+        <!--<UpdateMetadata enabled="true"/> -->
+
+        <!-- Default copying destination assignment -->
+        <Destination>
+
+            <!-- Default destination mediastore for ripping  -->
+            <!--<MSID>1</MSID>-->
+
+            <!-- Default destination folder for ripping  -->
+            <!--<Folder>/ripped/$ARTIST/$ALBUM/</Folder>-->
+
+            <!-- Default destination filename for ripping  -->
+            <!--<Filename>$0TRACK-$TITLE(date=$DATESTAMP,time=$TIMESTAMP,srcfid=$SRCFID)</Filename>-->
+
+            <!-- Element to control override requested filename with default filename if metadata is non-accurate -->
+            <!-- <IgnoreNonAccurate enabled="false"/>  -->
+
+            <!-- Element to control if folder paths to the copied file is preserved  -->
+            <!-- <PreservePath enabled="false"/>  -->
+
+            <!-- Element to control overwrite dest file if dest file exist -->
+            <!-- <FileOverwrite enabled="false"/> -->
+
+        </Destination>
+
+        <!-- Default copying encoding -->
+        <Encoding>
+            <!-- Default encoder format id -->
+            <!--<ENCODEFORMATID>2</ENCODEFORMATID>-->
+        </Encoding>
+    </Copying>
+
+    <!-- Playback control elements
+         The optional 'played_count' attribute may be set to "off", "start"
+         or "end" (default) to affect when during track playback the
+         'fullplay_count' column for the track is incremented. -->
+    <Playback played_count="off">
+
+        <!-- How many rows are written or deleted from the trksessionview at a
+             time. Larger numbers yield higher performance, but lock the
+             trksessionview for longer periods of time. -->
+        <TrksessionViewWriteSize>1000</TrksessionViewWriteSize>
+
+        <!-- If set to true, the trksessionview is automatically be written
+             out to the DB. If set to false, it will only be written out when
+             mme_trksessionview_flush() gets called. -->
+        <TrksessionViewAutoWrite enabled="false"/>
+
+        <!-- Controls how much time is delayed after a trksessionview write is completed -->
+        <!-- <TrksessionViewDelayAfterWrite>0</TrksessionViewDelayAfterWrite> -->
+
+        <!-- Behaviour at end of seek; Note that devices that support their own
+                         tracksessions may not honour this setting (i.e. an iPod always uses the
+                        'play' setting:
+                                'play' means to play forward,
+                                'seek' keep seeking (same direction) -->
+        <AtEndOfSeek>play</AtEndOfSeek>
+
+        <!-- The number of consecutive play errors that can occur before the track session
+             is stopped prematurely.  The event MME_EVENT_FINISHED_WITH_ERRORS will be delivered
+             in this case.
+             The consecutive play error count is reset under the following conditions:
+               -Playback of a tracksession is started at any given offset by a client.
+               -Playback of a tracksession is resumed by a client.
+               -Playback is stopped by the client.
+               -Playback is forced to the next/previous track by a client.
+             The consecutive play error count is incremented under the following conditions:
+               -Playback cannot be started on a track.
+               -An error prevents playback of the track to complete.
+
+                     LKaufhold 24.03.2009
+                     The MME is sometimes jammed when searching for unplayable tracks.
+                     If the nonplayable file is on a badly scratched disc, the mme does the seeking to the next playable file
+                     in a loop and does not return the play call, so we are blocked for duration <N> * <ATAPI timeout>,
+                     which will send us in a watchdog error.
+                     So we DISABLE ConsecutivePlayErrorsBeforeStop and use a Workaround from DevCtrl to skip unplayable tracks.
+                     Also we have to DISABLE SkipUnplayable. DO NOT SET IT TRUE !!!!!!!!!!!!!!!!!!!!!!!!
+                -->
+                <ConsecutivePlayErrorsBeforeStop>1</ConsecutivePlayErrorsBeforeStop>
+
+        <!-- If enabled, the MME will automatically save the trksession state
+                         when a device is removed during playback (i.e. when an
+                         MME_PLAY_ERROR_DEVICEREMOVED event is received, and this option is
+                         enabled, there is no need to call mme_trksession_save_state() -->
+        <!-- <DeviceRemovalSavesState enabled="true"/> -->
+
+                <!-- Control if non-playable files should be skipped automatically
+
+                     LKaufhold 24.03.2009
+                     Also we have to DISABLE SkipUnplayable. DO NOT SET IT TRUE. See Comment for ConsecutivePlayErrorsBeforeStop !!!!!!!!!!!!!!!!!!!!!
+                -->
+                <SkipUnplayable enabled="false"/>
+    </Playback>
+
+    <!-- Device control elements -->
+    <Devices>
+
+        <!-- Media Content Detector configuration
+             The MME monitors three file descriptors provided by MCD
+             for device (media store) insertion (active or available) and removal (ejection).
+             The root path to these devices may also be specified, but
+             in all cases both must have the same root path. -->
+        <MCD root="/dev/mcd/"
+             insert_active="INSERTED"
+             insert_available="AVAILABLE"
+             ejection="EJECTED"/>
+
+        <!-- Element to control internal CD changer support.
+             The optional 'priority' attribute indicates the absolute priority
+             of the device driver monitor thread (if non-zero). -->
+        <InternalChanger enabled="false" priority="0"/>
+
+        <!-- Element to control external CD changer support. -->
+        <ExternalChanger enabled="false"/>
+
+	<!-- Element to control non-removable device serial number support. -->
+	<!-- <LegacyNonremovableMediaIdentifier enabled="false"/> -->
+
+    </Devices>
+
+    <!-- Metadata Interface -->
+    <MetadataInterface>
+        <ImageExtraction>
+           <!-- The Metadata Interface needs access to temporary storage when extracting
+             images from files. The configuration is as follows:
+
+                 "path" Is a temporary location that only needs to persist
+                     for the duration of the MME life span. MME must have read/write
+                     access to this location.
+           -->
+           <TemporaryLocation path="/tmp"/>
+           <!-- The Meatadata Interface can be configured to cache loaded images. The PersistentLocation
+                element configures the cache.
+                "path"    Is a persistent location that persists over MME restarts and power
+                     cycles.  MME must have read/write access to this location.
+                "enabled" Boolean enabling or disabling the image cache.
+                "max_size" The maximum number of image bytes to cache before older cache entries
+                     are pruned from the cache.
+                "prune_algorithm" The cache pruning algorithm to use when the maximum size is hit. Default is 0.
+                            0 = Oldest Hit Files, Remove cached with the oldeset hit times first.
+                            1 = Least Hit Files, Remove cached entries with the least amount of hits first.
+                            2 = Least Hit/FIFO, Remove cached entries, oldest inserted and least hits first.
+		"cache_original" Boolean allowing the original extracted imaged be cached or discarded.
+        -->
+           <!-- <PersistentLocation enabled="true" path="/tmp/imagecache" max_size="10000000" prune_algorithm="2"/> -->
+
+           <!-- The ImageExtension element will append a user defined extension to the generated image URL that is
+                returned when loading images.  The default value is to have no extension appended to the image URL.
+           -->
+           <!--<ImageExtension value="IMG"/>-->
+        </ImageExtraction>
+        <ImageProcessing>
+            <!--
+            The "ConversionThreadOptions" element sets attributes associated to the image conversion thread that is
+            run when a image loading occurs, with a profile.  The attributes are as follows:
+                    "priority"  An absolute priority for the conversion thread to run at.  0 indicates the same priority
+                                as the MME. Default is 0.
+            -->
+            <!--<ConversionThreadOptions priority="0"/>-->
+
+        <!-- Custom image processing modules can be added to the system by adding the "ImageProcessing/Libraries"
+             XML element.
+             More than one DLL can be loaded, each representing a image processing modules, that will be rated.
+             The "dll" element denotes a module that will be loaded at startup. The arguments are as follows:
+                 "name" The name of the DLL to load.  DLL must be in LD_LIBRARY_PATH, and must conform to the
+                        image processing module API.
+        -->
+            <Libraries>
+                <dll name="mme-imgprc-gf.so"/>
+            </Libraries>
+        <!--
+            When loading images using the metadata interface one can specifiy profiles to perform image transformations
+            and transcoding.  The following section defines the image profiles.
+
+            The "Profile" element begins a profile.
+                "index" This is required and is the profile number that will be given to the metadata interface API.
+                "maxpixels" If the image contains more pixels than this value, image processing will be aborted.
+		"enablecache" Optional element to enable or disable caching for a given profile, if omitted, 
+		 enablecache="true" is assumed.
+
+            Within a "Profile" the following elements can be present:
+            "Transform" Element begins the transformation definition, all sub transformation elements are processed in
+                        order.
+                        Within a "Transform" elemtnt the follwing elements can be present:
+
+                        "Scale"  The scale element allows you to scale the image and has the following arguments:
+                                 "width"  The width of the image in pixels.
+                                 "height" The height of the image in pixels.
+                                 "percentage" Value can be "false" or "true", indicates the width and height are
+                                              actually a percentage of the current image size.
+                                 If only one of the width/height arguments are present, then the image will be scaled
+                                 to fit the argument keeping the aspect ratio.
+
+                        "Rotate" The rotate element allows you to rotate the image.  Arguments are the following:
+                                 "method"  The rotation required can be one of the following:
+                                           "90cw"  90 degree rotation clockwise.
+                                           "90ccw" 90 degress rotation counter clockwise.
+                                           "180"   189 degree rotation.
+            "Transcode" Element begins the transcoding defintion, if present it must be the last element.  If not
+                        present, no transcoding will be performed, and the image we be encode back to it's source
+                        format.
+
+                        Within the "Transcode" element the following elements can be present:
+                        "Output" This element defines the output transcoding definition. Arguments are as follows:
+                                 "encoding" The output image coding, one of the following:
+                                          "jpeg" JPEG image format.
+                                          "bmp"  BMP image format.
+                                          "gif"  GIF image format.
+                                          "png"  PNG image format.
+                                          "tiff" TIFF image format.
+                                          "ppm"  PPM image format.
+                                 "format" The output image format, one of the following:
+                                          "mono"  Monochromatic bitmap with 1 bit/pixel, packing 8 pixels per byte.
+                                          "grey"  8-bits/pixel graymap.
+                                          "rgb24" 24-bits/pixel RGB with 8 bits per channel as an ordered byte sequence.
+                                 "quality" The image quality, for codec that support compression, 0-100.
+        -->
+            <Profile index="0">
+                <Transform>
+                    <Scale width="140" height="140"/>
+                </Transform>
+                <Transcode>
+                    <Output encoding="png" format="rgb565le"/>
+                </Transcode>
+            </Profile>
+            <Profile index="1">
+                <Transform>
+                    <!-- <Rotate method="90cw"/> -->
+                    <Scale width="140" height="140"/>
+                </Transform>
+                <Transcode>
+                    <Output encoding="jpeg" format="rgb565le"/>
+                </Transcode>
+            </Profile>
+            <Profile index="2">
+                <Transform>
+                    <!-- <Rotate method="90cw"/> -->
+                    <Scale  width="320" height="320"/>
+                </Transform>
+                <Transcode>
+                    <Output encoding="jpeg" format="rgb565le"/>
+                </Transcode>
+            </Profile>
+            <Profile index="3">
+                <Transform>
+                    <!-- <Rotate method="90cw"/> -->
+                    <Scale  width="320" height="320"/>
+                </Transform>
+                <Transcode>
+                    <Output encoding="jpeg" format="rgb565le"/>
+                </Transcode>
+            </Profile>
+            <Profile index="4">
+                <Transform>
+                    <Scale width="200" height="200" percentage="true"/>
+                </Transform>
+                <Transcode>
+                    <Output encoding="gif" format="rgb565le"/>
+                </Transcode>
+            </Profile>
+        </ImageProcessing>
+
+        <ExternalArtwork>
+           <!-- External artwork images are images that are placed in folders adjacent to the media file. The following
+                are configuration elements that control the search behavior for external artwork.  External artwork
+                images will be delivered in the standard metadata interface.
+
+                "when" Defines when the search for external images will occur. The value can be set
+                     to the following values:
+
+                     never = Never search for external images. (Default)
+                     always = Always search for external images.
+                     noimages = Only search if there are no embedded images in the requested file.
+
+                "ignore_case"  Boolean Set the case sensitivity of the file matching search.
+
+                "search_limit"  Sets the maximum number of files in the folder to look for matching files before
+                                     giving up.
+           -->
+           <!--<SearchBehaviour when="always" ignore_case="true" search_limit="100"/>-->
+           <ArtworkFileNames>
+               <!--
+                   Non-embedded artwork can have many different file names, the following section allows
+                   definition of regular expressions that will be matched based on the artwork search rules. A maximum number
+                   of file specifiers equal to CONFIG_MAX_ARTWORK_FILE_SPECIFIERS can be defined.
+               -->
+               <!--<FileSpecifier value="folder\.jp[e]?g"/>-->
+               <!--<FileSpecifier value="album\.jp[e]?g"/>-->
+           </ArtworkFileNames>
+
+        </ExternalArtwork>
+
+    </MetadataInterface>
+
+</Configuration>
