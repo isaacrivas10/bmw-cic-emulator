@@ -88,6 +88,8 @@ int  wl_init(struct wl *w, const struct wl_ops *ops, const char *ssid, const uin
              unsigned channel, const uint16_t *ports, unsigned nports);       /* 0, or -1 for a setting we refuse */
 void wl_rx(struct wl *w, const uint8_t *frame, unsigned len, uint32_t now);   /* a frame from the air */
 void wl_down(struct wl *w, const uint8_t *eth, unsigned len, uint32_t now);   /* a frame from the CIC */
+unsigned wl_ports_read(const char *text, uint16_t *ports, unsigned *n);       /* gate.c */
+void wl_ports(struct wl *w, const uint16_t *ports, unsigned n);
 void wl_tick(struct wl *w, uint32_t now);                                     /* about ten times a second */
 int  wl_psk(const char *password, const char *ssid, uint8_t pmk[32]);         /* slow: 4096 rounds; -1 = password or name not allowed */
 int  wl_channel_ok(unsigned ch);                                              /* 36-48 and 149-161 only: no radar channels */

@@ -5,12 +5,11 @@
  *   /cicbt (RAM)            btshm.h: what the page shows and asks for
  *   DIR/rtl8821c_bt.bin, rtl8821c_bt.cfg   Realtek's firmware and settings file
  *   /dev/shmem/cicbt.status one line about the state
- *   /dev/cicbt              the entrance for programs (clients.c, README.md "For apps"); /mnt/hbuser/cicapps/apps/NAME/bluetooth.conf: their services
+ *   /dev/shmem/bluetooth              the entrance for programs (clients.c, README.md "For apps"); /mnt/hbuser/cicapps/apps/NAME/bluetooth.conf: their services
  *   kill -USR1              visible for 3 minutes (for tests)
  *
  * One thread, one loop, as car/wifi/net/cicwlan: libusbdi calls us from its own thread, which only notes what came back
  * and sends a pulse.  The Wi-Fi driver uses the stick's interface 2 at the same time, in its own process. */
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -33,18 +32,20 @@
 #include <sys/usbdi.h>
 #include "bt.h"
 #include "btshm.h"
+#include "appfiles.h"
 
 #define P_USB   (_PULSE_CODE_MINAVAIL + 1)
 #define P_TICK  (_PULSE_CODE_MINAVAIL + 2)
 #define P_SIG   (_PULSE_CODE_MINAVAIL + 3)
 #define P_SOCK  (_PULSE_CODE_MINAVAIL + 4)
+#define P_APPS  (_PULSE_CODE_MINAVAIL + 5)
 #define EVT_SIZE 64                     /* one event arrives in pieces of 16 bytes; a short one ends it */
 #define ACL_SIZE 2048
 #define ACL_N    4
 #define OUT_N    16                     /* packets on their way to the stick; the controller never lets us have more than 12 */
-#define APPS        "/mnt/hbuser/cicapps/apps/"
+#define APPS        "/mnt/hbuser/cicapps/apps"
 #define HOLD_MS     90000                                  /* at boot: this long at most until the apps with services are there too */
-#define DOOR        "/dev/cicbt"
+#define DOOR        "/dev/shmem/bluetooth"
 #define CTL_MS   1000
 
 enum { EV_IN = 1, EV_OUT, EV_EVT, EV_ACL, EV_SENT };
@@ -57,7 +58,8 @@ static struct {
     int coid, quit;
     struct timespec t0;
     BtShm *h; unsigned cmd_seq, page_beat, page_t; int page_seen;
-    int door, door_armed; char owner[BT_SERVICES][41];                  /* the entrance; which app a service belongs to */
+    int door, door_armed;                                               /* the entrance */
+    int apps_there;                                                     /* the apps' files were read */
     struct usbd_connection *conn; int no_usb; unsigned look;
     pthread_mutex_t mu;                 /* guards q, qn, inst_new only */
     struct ev q[48]; unsigned qn;
@@ -222,35 +224,24 @@ static void load(struct bt *b)
     say("%u phones remembered", n);
 }
 
-/* ---- the services of the installed apps: APPS/NAME/bluetooth.conf, looked at again every 5 s ---- */
+/* ---- the services of the installed apps: APPS/NAME/bluetooth.conf (car/platform/appfiles.h) ---- */
+static void services_changed(void) { MsgSendPulse(A.coid, -1, P_APPS, 0); }              /* the reader's thread */
 static void services(void)
 {
-    static uint32_t before; static char text[4096]; char p[200]; DIR *d; struct dirent *e; struct stat st; uint32_t sum = 1; int pass, wait = 0, fd, n; unsigned i, first;
-
-    for (pass = 0; pass < 2; pass++) {
-        if (pass) { if (sum == before) break; before = sum; bt_services_begin(&B); }
-        if (!(d = opendir(APPS))) return;
-        while ((e = readdir(d))) {
-            if (e->d_name[0] == '.' || strlen(e->d_name) > 40) continue;
-            snprintf(p, sizeof p, APPS "%s/bluetooth.conf", e->d_name);
-            if (stat(p, &st)) continue;
-            if (!pass) { sum = sum * 31 + (uint32_t)st.st_mtime * 7 + (uint32_t)st.st_size + (uint32_t)st.st_ino; continue; }
-            if ((fd = open(p, O_RDONLY)) < 0) continue;
-            n = read(fd, text, sizeof text - 1); close(fd);
-            text[n > 0 ? n : 0] = 0; first = B.svc_n;
-            bt_services_add(&B, e->d_name, text);
-            for (i = first; i < B.svc_n; i++) { snprintf(A.owner[i], sizeof A.owner[i], "%s", e->d_name); B.served[i] = 0; }
-        }
-        closedir(d);
-        if (pass) say("%u services of the installed apps", B.svc_n);
-    }
-    /* At boot a phone that is called asks at once for what it knows: called when the apps that start at boot are there, or after a while without them */
-    for (i = 0; i < B.svc_n && now_ms() < HOLD_MS && !wait; i++) {
-        if (B.served[i]) continue;
-        snprintf(p, sizeof p, APPS "%s/BOOT", A.owner[i]); if (access(p, F_OK)) continue;
-        snprintf(p, sizeof p, APPS "%s/DISABLE", A.owner[i]); wait = access(p, F_OK) != 0;
-    }
-    B.hold = wait;
+    unsigned n, i, k; const struct appfile *f = appfiles_lock(&n);
+    bt_services_begin(&B);
+    for (i = 0; i < n; i++) bt_services_add(&B, f[i].app, f[i].text, f[i].boot && !f[i].off);
+    for (i = 0; i < BT_CLIENTS; i++) for (k = 0; k < B.svc_n; k++) if (B.client[i].state && !strcmp(B.client[i].name, B.svc[k].name)) B.svc[k].served = 1;
+    appfiles_unlock();
+    A.apps_there = 1;
+    say("%u services of the installed apps", B.svc_n);
+}
+/* At boot a device that is called asks at once for what it knows: called when the apps that start at boot are there, or after a while without them */
+static void hold(void)
+{
+    unsigned i; int wait = !A.apps_there;
+    for (i = 0; i < B.svc_n; i++) if (B.svc[i].boot && !B.svc[i].served) wait = 1;
+    B.hold = wait && now_ms() < HOLD_MS;
 }
 
 /* ---- the entrance for programs: a socket each (clients.c) ---- */
@@ -411,7 +402,8 @@ static void tick(void)
 {
     static unsigned t;
     page_tick();
-    if (t++ % 50 == 0) { services(); door(); }
+    if (t++ % 50 == 0) door();
+    hold();
     clients_all();
     if (!A.conn) { if (!A.no_usb && ++A.look % 20 == 0) connect_usb(); return; }
     usb_pulse();                                /* what has arrived first: after a long wait for the processor an answer may lie here */
@@ -461,11 +453,13 @@ int main(int argc, char **argv)
     SIGEV_PULSE_INIT(&ev, A.coid, SIGEV_PULSE_PRIO_INHERIT, P_TICK, 0);
     if (timer_create(CLOCK_REALTIME, &ev, &tm)) return 1;
     memset(&it, 0, sizeof it); it.it_value.tv_nsec = it.it_interval.tv_nsec = 100000000; timer_settime(tm, 0, &it, NULL);
+    if (appfiles_start(APPS, "bluetooth.conf", services_changed)) say("the apps' files cannot be read");
     connect_usb();
     while (!A.quit) {
         if (MsgReceivePulse(ch, &p, sizeof p, NULL) < 0) { if (errno == EINTR) continue; break; }
         if (p.code == P_USB) { usb_pulse(); clients_all(); }
         else if (p.code == P_SOCK) sock_pulse(p.value.sival_int);
+        else if (p.code == P_APPS) services();
         else if (p.code == P_TICK) tick();
         else if (p.code == P_SIG) { if (p.value.sival_int == SIGUSR1) bt_make_visible(&B, BT_VISIBLE_S); else A.quit = 1; }
     }

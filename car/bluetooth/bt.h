@@ -51,7 +51,8 @@ struct bt_link {
 };
 
 enum { BT_SERIAL = 1, BT_CHANNEL };
-struct bt_service { char name[24]; uint8_t kind; uint16_t nr; uint8_t rec[320]; unsigned rec_len; };       /* rec: its properties, as a phone gets them (services.c) */
+struct bt_service { char name[24]; uint8_t kind; uint16_t nr; uint8_t rec[320]; unsigned rec_len; uint8_t live, boot, served; };       /* rec: its properties, as a phone gets them (services.c); live: from a running
+                                                                         * program, not from a file; boot: its app starts at boot; served: a program has been there for it */
 enum { CL_FREE = 0, CL_LINE, CL_SERVES, CL_EVENTS, CL_CALLS, CL_ASKS, CL_FOUND, CL_OPENS, CL_TAKEN, CL_OPEN };
 struct bt_client {                                                      /* a program at the entrance (clients.c) */
     uint8_t  state, kind, dev, rang, ulen, uuid[16]; char name[24];
@@ -98,7 +99,7 @@ struct bt {
     int      hold;                                                      /* 1: do not call phones yet */
     unsigned dropped;
     /* the programs */
-    struct bt_service svc[BT_SERVICES]; unsigned svc_n; uint8_t served[BT_SERVICES];         /* served: a program has been there for it */
+    struct bt_service svc[BT_SERVICES]; unsigned svc_n;
     struct bt_client client[BT_CLIENTS];
 };
 
@@ -111,8 +112,10 @@ void bt_make_visible(struct bt *b, unsigned seconds);                   /* 0 = a
 
 void bt_acl(struct bt *b, const uint8_t *p, unsigned len, uint32_t now);        /* one ACL packet from the controller */
 void bt_answer(struct bt *b, int yes);                                  /* the user's answer to the code */
-void bt_services_begin(struct bt *b);                                   /* the list of what the apps offer: made anew, one file after the other (services.c) */
-void bt_services_add(struct bt *b, const char *app, const char *text);
+void bt_services_begin(struct bt *b);                                   /* the list of what the apps' files offer: made anew, one file after the other (services.c) */
+void bt_services_add(struct bt *b, const char *app, const char *text, int boot);
+const char *bt_service_live(struct bt *b, const char *name, char *props);        /* a running program offers it; NULL, or what is wrong */
+void bt_services_sweep(struct bt *b);                                   /* the ones whose program is gone */
 void bt_forget(struct bt *b, unsigned nr);                              /* a remembered phone removed by the user */
 
 /* between the files */

@@ -17,35 +17,35 @@ more from the driver (a sound connection over the stick, not built).
 
 ## For apps
 
-An app that wants Bluetooth brings one file and opens one socket. `car/apps/aa` (wireless Android Auto) does it like this, and
-`tests/btcat.c` is the smallest example.
-
-**1. `bluetooth.conf` in the app's directory** says what the app offers. A device asks for this list once, when it is paired, and remembers the
-answer. So the services of all installed apps are always in it, running or not, and a device that was paired before an app came must be paired
-again to see it. Changes are noticed within 5 s; what is wrong is said in the log, and only that service left out.
-
-    service=my-service          its name at the entrance
-    title=My service            the name a phone may show
-    uuid=1101                   what it is: 4 or 32 hex digits; several lines, the most exact first
-    type=serial                 serial (RFCOMM) or channel (packets, L2CAP)
-    number=12                   serial 1 to 30, left out: the next free one; channel: its PSM
-    profile=1108 0102           if the standard asks for it
-    attr=0302 2800              any other property, in hex as the standard writes it
-
-**2. The socket `/dev/cicbt`** (local, `SOCK_STREAM`). Write one line, read lines:
+Nothing is asked of an app that does not use Bluetooth, and one that does needs no file: it opens the socket `/dev/shmem/bluetooth` (local,
+`SOCK_STREAM`), writes one line and reads lines. `tests/btcat.c` is the smallest example, `car/apps/aa/aabt.c` a real one.
 
 | you write | you get |
 |---|---|
-| `serve my-service` | `ok`; later `connected DEVICE NAME`: a device has come |
+| `serve my-service uuid=1101 type=serial title=My service` | `ok`; later `connected DEVICE NAME`: a device has come |
 | `call DEVICE serial UUID` (or its number) | `connected DEVICE NAME`, or `failed` and why; a device that is not here is called over the air |
 | `call DEVICE channel PSM` | the same for a channel with packets |
 | `events` | `known DEVICE NAME`, `ready`, `off`, `here DEVICE NAME`, `gone DEVICE` |
 
 DEVICE is 1 to 8. After `connected` the socket **is** the connection: a serial one carries plain bytes, a channel packets, each with its length
 before it (2 bytes, low one first). Closing the socket closes the connection, and the other way round. One socket is one connection: to serve
-two devices, open two. A program that does not read stops the device, nothing is lost on a serial connection; on a channel, packets are dropped
-then, as is usual for sound. Only paired, encrypted devices get through. The driver may start after your app, or start anew: open the socket
-again when it closes.
+two devices, open two with the same line. A program that does not read stops the device, nothing is lost on a serial connection; on a channel,
+packets are dropped then, as is usual for sound. Only paired, encrypted devices get through. The driver may start after your app, or start anew:
+open the socket again when it closes.
+
+What a service is, after its name (`title=` last, it takes the rest of the line):
+
+    uuid=1101                   what it is: 4 or 32 hex digits; several, the most exact first
+    type=serial                 serial (RFCOMM) or channel (packets, L2CAP)
+    number=12                   serial 1 to 30, left out: the next free one; channel: its PSM
+    profile=1108-0102           if the standard asks for it
+    attr=0302-2800              any other property, in hex as the standard writes it
+    title=My service            the name a phone may show
+
+**Optional: `bluetooth.conf` in the app's directory.** A device asks what we offer once, when it is paired, and remembers the answer. A service that
+a program offers while it runs is only seen by a device that asks in that time. An app that wants to be seen always, also when it is not running
+at the moment of pairing, writes the same properties into this file, one per line, each service begun with `service=NAME`; the program then says only
+`serve NAME`. Changes are noticed within 5 s; what is wrong is said in the log, and only that service left out.
 
 At most 16 services and 16 sockets together, 4 devices connected at once.
 

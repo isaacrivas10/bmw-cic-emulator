@@ -1,7 +1,8 @@
-/* services.c -- what the installed apps offer over Bluetooth.  Each app brings a file bluetooth.conf (README.md, "For apps"); from these
- * the list is made that a phone gets when it asks what we can do (sdp.c).
+/* services.c -- what programs offer over Bluetooth: the list that a phone gets when it asks what we can do (sdp.c).  Two ways into it, both
+ * optional (README.md, "For apps"): a running program says it at the entrance (clients.c: "serve NAME uuid=... type=..."), and it is in the
+ * list while the program is there; or its app brings a file bluetooth.conf, and it is always in the list.  The same properties in both:
  *
- *   service=NAME                 begins one; the app asks for its connections with this name ("serve NAME", clients.c)
+ *   service=NAME                 (in the file) begins one; the app asks for its connections with this name ("serve NAME", clients.c)
  *   title=TEXT                   the name a phone may show
  *   uuid=UUID                    what it is: 4 or 32 hex digits (- allowed); several lines: the most exact first
  *   type=serial | channel        a serial connection (RFCOMM), or a channel with packets (L2CAP)
@@ -28,10 +29,12 @@ static int hexits(const char *s, uint8_t *o, unsigned max)      /* how many byte
     return half < 0 ? (int)n : -1;
 }
 
+static int plain(const char *s, unsigned max) { unsigned n = strlen(s); if (!n || n > max) return 0; for (; *s; s++) if (*s <= ' ' || *s > '~') return 0; return 1; }
+
 static unsigned uuid_put(uint8_t *o, const uint8_t *u, unsigned n) { o[0] = n == 2 ? 0x19 : 0x1c; memcpy(o + 1, u, n); return 1 + n; }
 static unsigned head(uint8_t *o, unsigned id) { o[0] = 0x09; o[1] = id >> 8; o[2] = id; return 3; }
 
-static const char *finish(struct bt *b, struct draft *d)        /* the draft becomes a service; NULL, or what is wrong */
+static const char *finish(struct bt *b, struct draft *d, int live, int boot)        /* the draft becomes a service; NULL, or what is wrong */
 {
     struct bt_service *s = &b->svc[b->svc_n]; uint8_t *o = s->rec; unsigned i, k = 0, m, last = 0x0100;
 
@@ -58,16 +61,58 @@ static const char *finish(struct bt *b, struct draft *d)        /* the draft bec
         if (k + 3 + d->at[i].n > sizeof s->rec) return "too long";
         k += head(o + k, d->at[i].id); memcpy(o + k, d->at[i].v, d->at[i].n); k += d->at[i].n;
     }
-    s->rec_len = k; strcpy(s->name, d->name); s->kind = d->kind; s->nr = d->nr;
+    s->rec_len = k; strcpy(s->name, d->name); s->kind = d->kind; s->nr = d->nr; s->live = live; s->boot = boot; s->served = live;
     b->svc_n++;
     return NULL;
 }
 
-static int plain(const char *s, unsigned max) { unsigned n = strlen(s); if (!n || n > max) return 0; for (; *s; s++) if (*s <= ' ' || *s > '~') return 0; return 1; }
 
-void bt_services_begin(struct bt *b) { b->svc_n = 0; }
+/* one property into the draft; NULL, or what is wrong */
+static const char *property(struct draft *d, const char *l, const char *v)
+{
+    if (!strcmp(l, "title")) { if (strlen(v) >= sizeof d->title) return "title= is too long"; strcpy(d->title, v); return NULL; }
+    if (!strcmp(l, "uuid")) { int k = d->nu < 4 ? hexits(v, d->uuid[d->nu], 16) : -1; if (k != 2 && k != 16) return "uuid=: 4 or 32 hex digits, four of them at most"; d->ulen[d->nu++] = k; return NULL; }
+    if (!strcmp(l, "type")) { d->kind = !strcmp(v, "serial") ? BT_SERIAL : !strcmp(v, "channel") ? BT_CHANNEL : 0; return d->kind ? NULL : "type=: serial or channel"; }
+    if (!strcmp(l, "number")) { char *q; d->nr = strtoul(v, &q, 0); return *q || !d->nr ? "number=: a number" : NULL; }
+    if (!strcmp(l, "profile")) { uint8_t p[4]; if (hexits(v, p, 4) != 4) return "profile=: two times 4 hex digits"; d->puuid = p[0] << 8 | p[1]; d->pver = p[2] << 8 | p[3]; return NULL; }
+    if (!strcmp(l, "attr")) {
+        uint8_t p[82]; int k = d->na < 6 ? hexits(v, p, sizeof p) : -1;
+        if (k <= 2 || !sdp_one_value(p + 2, k - 2)) return "attr=: number and value in hex, six of them at most";
+        d->at[d->na].id = p[0] << 8 | p[1]; d->at[d->na].n = k - 2; memcpy(d->at[d->na++].v, p + 2, k - 2); return NULL;
+    }
+    return "not understood";
+}
+static void drop(struct bt *b, unsigned i) { b->svc_n--; memmove(&b->svc[i], &b->svc[i + 1], (b->svc_n - i) * sizeof b->svc[0]); }
+
+void bt_services_begin(struct bt *b) { unsigned i = 0; while (i < b->svc_n) if (b->svc[i].live) i++; else drop(b, i); }
+void bt_services_sweep(struct bt *b)
+{
+    unsigned i = 0, k;
+    while (i < b->svc_n) {
+        for (k = 0; k < BT_CLIENTS && !(b->client[k].state && !strcmp(b->client[k].name, b->svc[i].name)); k++) ;
+        if (b->svc[i].live && k == BT_CLIENTS) drop(b, i); else i++;
+    }
+}
+const char *bt_service_live(struct bt *b, const char *name, char *props)        /* "uuid=... type=... title=..."; title= last: it takes the rest of the line */
+{
+    static struct draft d; const char *e; char *v, *next; unsigned i;
+    for (i = 0; i < b->svc_n; i++) if (!strcmp(b->svc[i].name, name)) return b->svc[i].live ? NULL : "an app's bluetooth.conf has a service of this name";       /* live: another connection for the same */
+    memset(&d, 0, sizeof d);
+    if (!plain(name, sizeof d.name - 1)) return "a name of 23 letters at most";
+    strcpy(d.name, name); d.on = 1;
+    for (; *props; props = next) {
+        while (*props == ' ') props++;
+        if (!*props) break;
+        if (!strncmp(props, "title=", 6)) next = props + strlen(props); else { next = props + strcspn(props, " "); if (*next) *next++ = 0; }
+        if (!(v = strchr(props, '='))) return "not understood";
+        *v++ = 0;
+        if ((e = property(&d, props, v))) return e;
+    }
+    return finish(b, &d, 1, 0);
+}
+
 /* one app's file.  What is wrong is said, and only that service left out */
-void bt_services_add(struct bt *b, const char *app, const char *text)
+void bt_services_add(struct bt *b, const char *app, const char *text, int boot)
 {
     static struct draft d; char l[260]; unsigned n, line = 0, any = 0; const char *e, *why = NULL; char *v;
 
@@ -82,7 +127,7 @@ void bt_services_add(struct bt *b, const char *app, const char *text)
         if (!(v = strchr(l, '='))) { why = "not understood"; goto bad; }
         *v++ = 0; why = NULL;
         if (!strcmp(l, "service")) {
-            if ((e = finish(b, &d))) bt_say(b, "%s: service %s left out: %s", app, d.name, e);
+            if ((e = finish(b, &d, 0, boot))) bt_say(b, "%s: service %s left out: %s", app, d.name, e);
             memset(&d, 0, sizeof d);
             any = 1;
             if (!plain(v, sizeof d.name - 1)) { why = "a name without spaces, 23 letters at most"; goto bad; }
@@ -90,17 +135,9 @@ void bt_services_add(struct bt *b, const char *app, const char *text)
             continue;
         }
         if (!d.on) { if (any) continue; why = "no service= before it"; any = 1; goto bad; }                 /* else: belongs to one that was left out */
-        if (!strcmp(l, "title")) { if (strlen(v) < sizeof d.title) strcpy(d.title, v); else why = "too long"; }
-        else if (!strcmp(l, "uuid")) { int k = d.nu < 4 ? hexits(v, d.uuid[d.nu], 16) : -1; if (k == 2 || k == 16) d.ulen[d.nu++] = k; else why = "4 or 32 hex digits, four lines at most"; }
-        else if (!strcmp(l, "type")) { d.kind = !strcmp(v, "serial") ? BT_SERIAL : !strcmp(v, "channel") ? BT_CHANNEL : 0; if (!d.kind) why = "serial or channel"; }
-        else if (!strcmp(l, "number")) { char *q; d.nr = strtoul(v, &q, 0); if (*q || !d.nr) why = "a number"; }
-        else if (!strcmp(l, "profile")) { uint8_t p[4]; if (hexits(v, p, 4) == 4) { d.puuid = p[0] << 8 | p[1]; d.pver = p[2] << 8 | p[3]; } else why = "two times 4 hex digits"; }
-        else if (!strcmp(l, "attr")) {
-            uint8_t p[82]; int k = d.na < 6 ? hexits(v, p, sizeof p) : -1;
-            if (k > 2 && sdp_one_value(p + 2, k - 2)) { d.at[d.na].id = p[0] << 8 | p[1]; d.at[d.na].n = k - 2; memcpy(d.at[d.na++].v, p + 2, k - 2); } else why = "number and value in hex, six lines at most";
-        } else why = "not understood";
+        why = property(&d, l, v);
     bad:
         if (why) { bt_say(b, "%s: bluetooth.conf line %u: %s", app, line, why); d.on = 0; }
     }
-    if ((e = finish(b, &d))) bt_say(b, "%s: service %s left out: %s", app, d.name, e);
+    if ((e = finish(b, &d, 0, boot))) bt_say(b, "%s: service %s left out: %s", app, d.name, e);
 }

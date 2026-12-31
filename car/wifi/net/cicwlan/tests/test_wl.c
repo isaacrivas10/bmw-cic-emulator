@@ -254,6 +254,13 @@ int main(void)
       OK(wl_init(&W, &OPS, "test net", PMK, BSSID, 52, PORTS, 2) == -1 && wl_init(&W, &OPS, "test net", PMK, BSSID, 100, PORTS, 2) == -1 && wl_init(&W, &OPS, "", PMK, BSSID, 36, PORTS, 2) == -1);
       OK(wl_init(&W, &OPS, "test net", PMK, BC, 36, PORTS, 2) == -1); }
 
+    CASE("the apps' ports: each once, telnet and FTP never, nonsense left out and said, 16 at most; a change counts at once");
+    { static const struct { const char *t; unsigned n, wrong, last; } F[] = { { "port=5288\n", 2, 0, 5288 }, { "# x\n\nport=5288\r\nport=80 \nport=5288\nport=22", 3, 0, 80 }, { "port=23\nport=21\nport=20\nport=81\n", 2, 1, 81 }, { "port=0\n", 1, 1, 22 }, { "port=65535\nport=65536\n", 2, 2, 65535 },
+        { "port=99999999999999999999\n", 1, 1, 22 }, { "port=80x\nport=-1\nport=\nport\nhello\nport=82\n", 2, 1, 82 }, { "", 1, 0, 22 }, { "Port=80\n", 1, 1, 22 } }; uint16_t p[WL_NPORT]; unsigned k, m; char many[400] = "";
+      for (k = 0; k < sizeof F / sizeof *F; k++) { m = 1; p[0] = 22; OK(wl_ports_read(F[k].t, p, &m) == F[k].wrong && m == F[k].n && p[m - 1] == F[k].last); }
+      for (k = 0; k < 20; k++) snprintf(many + strlen(many), sizeof many - strlen(many), "port=%u\n", 100 + k);
+      m = 1; OK(wl_ports_read(many, p, &m) == 16 && m == WL_NPORT && p[15] == 114); }
+
     CASE("beacon and probe");
     nbcn = 0; fresh();
     OK(nbcn == 1 && bcnlen > 60 && bcn[0] == 0x80 && !memcmp(bcn + 4, BC, 6) && !memcmp(bcn + 10, BSSID, 6) && bcn[34] == 0x11 && bcn[36] == 0 && bcn[37] == 8 && !memcmp(bcn + 38, "test net", 8));

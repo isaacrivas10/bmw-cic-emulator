@@ -4,6 +4,7 @@
  *   cnsock udpsink PORT SECONDS          count what arrives
  *   cnsock tcpsend IP PORT BYTES         connect out, send, close
  *   cnsock tcpsink PORT                  take one connection, count until it closes
+ *   cnsock wifi "open PORT"               a program at the Wi-Fi driver's entrance: the port is open until it ends
  *   cnsock http PORT [WINDOW]            speed test for a phone: GET = 5 MB down, PUT (curl -T file) = up, answers with the speed
  */
 #include <errno.h>
@@ -16,6 +17,7 @@
 #include <time.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 
@@ -60,6 +62,13 @@ int main(int argc, char **argv)
     double t0;
 
     if (argc < 3) return 2;
+    if (!strcmp(argv[1], "wifi")) {                     /* at the Wi-Fi driver's entrance; stays until it is closed */
+        struct sockaddr_un u; memset(&u, 0, sizeof u); u.sun_family = AF_LOCAL; strcpy(u.sun_path, "/dev/shmem/wifi"); u.sun_len = SUN_LEN(&u);
+        if ((s = socket(AF_LOCAL, SOCK_STREAM, 0)) < 0 || connect(s, (struct sockaddr *)&u, sizeof u)) { perror("/dev/shmem/wifi"); return 1; }
+        n = snprintf(buf, sizeof buf, "%s\n", argv[2]); send(s, buf, n, 0);
+        while ((n = recv(s, buf, sizeof buf, 0)) > 0) write(1, buf, n);
+        return 0;
+    }
     memset(&a, 0, sizeof a); a.sin_family = AF_INET;
     memset(buf, 'x', sizeof buf);
     if (!strncmp(argv[1], "udp", 3)) {

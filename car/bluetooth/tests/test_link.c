@@ -93,7 +93,7 @@ static void sf(unsigned h, unsigned cid, unsigned addr, unsigned kind, int cr, c
 static const uint8_t *rfr(unsigned addr, unsigned kind) { unsigned i; for (i = 0; i < nair; i++) if (airl[i] >= 12 && air[i][8] == addr && (air[i][9] & (kind == 0xef ? 0xef : 0xff)) == kind) return air[i] + 8; return NULL; }
 static char CONF[4000];                                /* the real file of the Android Auto app, and one with a channel for packets */
 static const char MUSIC[] = "# test\nservice=sink\nuuid=110b\ntype=channel\nnumber=25\nprofile=110d 0103\nattr=0311 09000f\n";
-static void offers(void) { bt_services_begin(&B); bt_services_add(&B, "aa", CONF); bt_services_add(&B, "music", MUSIC); }
+static void offers(void) { bt_services_begin(&B); bt_services_add(&B, "aa", CONF, 0); bt_services_add(&B, "music", MUSIC, 0); }
 static unsigned prog(const char *line) { unsigned nr = client_new(&B), n = strlen(line); OK(nr != 0); if (!nr) return 0; gotn[nr] = ended[nr] = 0; got[nr][0] = 0; while (n) { unsigned k = client_wants(&B, nr) < n ? client_wants(&B, nr) : n; OK(k > 0); if (client_from(&B, nr, (const uint8_t *)line, k) < 0) break; line += k; n -= k; } pump(); return nr; }
 static int told(unsigned nr, const char *t) { int ok = !strcmp(got[nr], t); if (!ok) printf("  told \"%s\"\n", got[nr]); gotn[nr] = 0; got[nr][0] = 0; return ok; }
 static void bye(unsigned nr) { client_left(&B, nr); ended[nr] = 0; pump(); }
@@ -247,9 +247,9 @@ int main(int argc, char **argv)
         { "service=a\nuuid=1101\ntype=serial\nnumber=31\n", 0, "number=" }, { "service=a\nuuid=1101\ntype=channel\nnumber=4096\n", 0, "number=" }, { "service=a\nuuid=1101\ntype=channel\n", 0, "number=" },
         { "service=a\nuuid=1101\ntype=serial\nnumber=5\nservice=b\nuuid=1101\ntype=serial\nnumber=5\n", 1, "taken" }, { "service=a\nuuid=1101\ntype=serial\nservice=a\nuuid=1101\ntype=serial\n", 1, "taken" },
         { "service=a\nuuid=1101\ntype=serial\nattr=0302 28\n", 0, "line 4" }, { "service=a\nuuid=1101\ntype=serial\nattr=0302 2800\nattr=0301 2800\n", 0, "rising" }, { "hello\nservice=a\r\nuuid=1101\r\ntype=serial\r\n", 1, "line 1" }, { "\n\n=\n", 0, "line 3" } };
-      for (i = 0; i < sizeof F / sizeof *F; i++) { ready(); logs[0] = 0; bt_services_begin(&B); bt_services_add(&B, "x", F[i].t); if (B.svc_n != F[i].n || (*F[i].why ? !strstr(logs, F[i].why) : *logs)) printf("  file %u: %u services, %s\n", i, B.svc_n, logs); OK(B.svc_n == F[i].n && (*F[i].why ? strstr(logs, F[i].why) != NULL : !*logs)); }
-      ready(); bt_services_begin(&B); bt_services_add(&B, "x", F[0].t); OK(B.svc[0].nr == 10 && B.svc[1].nr == 11);
-      for (i = 0; i < 20; i++) { char t[100]; snprintf(t, sizeof t, "service=n%u\nuuid=1101\ntype=serial\n", i); bt_services_add(&B, "x", t); } OK(B.svc_n == BT_SERVICES && strstr(logs, "too many")); }
+      for (i = 0; i < sizeof F / sizeof *F; i++) { ready(); logs[0] = 0; bt_services_begin(&B); bt_services_add(&B, "x", F[i].t, 0); if (B.svc_n != F[i].n || (*F[i].why ? !strstr(logs, F[i].why) : *logs)) printf("  file %u: %u services, %s\n", i, B.svc_n, logs); OK(B.svc_n == F[i].n && (*F[i].why ? strstr(logs, F[i].why) != NULL : !*logs)); }
+      ready(); bt_services_begin(&B); bt_services_add(&B, "x", F[0].t, 0); OK(B.svc[0].nr == 10 && B.svc[1].nr == 11);
+      for (i = 0; i < 20; i++) { char t[100]; snprintf(t, sizeof t, "service=n%u\nuuid=1101\ntype=serial\n", i); bt_services_add(&B, "x", t, 0); } OK(B.svc_n == BT_SERVICES && strstr(logs, "too many")); }
 
     CASE("a serial connection is the program's: bytes both ways, in any frame size; one that does not read stops the phone; closed from either side");
     { static const unsigned cr[] = { 7, 1, 7, 1 }, mt[] = { 127, 127, 23, 23 }; static uint8_t big[60000]; unsigned g, at, k;
@@ -298,7 +298,17 @@ int main(int argc, char **argv)
       p = prog("call 1 serial 7\n"); run(200); connected(1, 0x0b); encrypted(0x0b); sent(0x0b, 200); nair = 0; run(100); OK(sigrsp(2) != NULL && !ended[p]); p2 = prog("call 1 serial 6\n"); run(200); OK(!gotn[p2] && !ended[p2]);        /* the second waits for the first */
       bye(p); bye(p2);
       OK(told(prog("call 2 serial 1112\n"), "failed not known\n")); OK(told(prog("call 9 serial 1112\n"), "failed not known\n")); OK(told(prog("call 1 serial 11\n"), "")); OK(told(prog("call 1 channel 1112\n"), "failed not understood\n")); OK(told(prog("call 1 serial xyz\n"), "failed not understood\n"));
-      OK(told(prog("serve nothing\n"), "failed no app has this service in its bluetooth.conf\n")); OK(told(prog("hello\n"), "failed not understood\n")); OK(told(prog("\n"), "failed not understood\n")); }
+      OK(told(prog("serve nothing\n"), "failed not known: say what it is (uuid= and type=), here or in a bluetooth.conf\n")); OK(told(prog("hello\n"), "failed not understood\n")); OK(told(prog("\n"), "failed not understood\n")); }
+
+    CASE("no file needed: a running program says what it offers; in the list while it is there, for as many connections as it opens");
+    { unsigned p, p2, k; uint8_t q[40], o[1100]; logs[0] = 0; ready(); calls(1); connected(1, 0x0b); encrypted(0x0b); sent(0x0b, 200); OK(B.svc_n == 0);
+      p = prog("serve my-app uuid=4de17a00-52cb-11e6-bdf4-0800200c9a77 uuid=1101 type=serial profile=1101-0100 title=My own app\n"); OK(told(p, "ok\n") && B.svc_n == 1 && B.svc[0].nr == 10);
+      p2 = prog("serve my-app uuid=4de17a00-52cb-11e6-bdf4-0800200c9a77 type=serial\n"); OK(told(p2, "ok\n") && B.svc_n == 1);
+      cid = open_chan(0x0b, 1, 0x50, 672, 1000); memcpy(q, "\x06\x00\x01\x00\x0f\x35\x03\x19\x11\x01\xff\xff\x35\x05\x0a\x00\x00\xff\xff\x00", 20); k = ask(0x0b, cid, q, 20, o, 1000); OK(k > 60); o[k] = 0; { unsigned hit = 0; for (i = 0; i + 10 < k; i++) hit += !memcmp(o + i, "My own app", 10); OK(hit == 1); }
+      offers(); OK(B.svc_n == 4); OK(told(prog("serve aa-wireless uuid=1101 type=serial\n"), "failed an app's bluetooth.conf has a service of this name\n")); offers(); OK(B.svc_n == 4);
+      bye(p); OK(B.svc_n == 4); bye(p2); OK(B.svc_n == 3);                /* gone with the last program that serves it */
+      OK(!strncmp(got[prog("serve x type=serial\n")], "failed no uuid=", 15)); OK(!strncmp(got[prog("serve x uuid=1101\n")], "failed no type=", 15)); OK(!strncmp(got[prog("serve x uuid=1101 type=serial number=8\n")], "failed this number is taken", 27)); OK(!strncmp(got[prog("serve x uuid=1101 type=serial colour=red\n")], "failed not understood", 21)); OK(!strncmp(got[prog("serve x uuid=1101 type=serial nonsense\n")], "failed not understood", 21)); OK(!strncmp(got[prog("serve \n")], "failed not known", 16)); OK(B.svc_n == 3);
+      p = prog("serve snd uuid=110b type=channel number=27\n"); OK(told(p, "ok\n")); cid = open_chan(0x0b, 27, 0x66, 672, 1000); OK(cid && !strncmp(got[p], "connected 1 ", 12) && B.svc_n == 4); left(0x0b); OK(ended[p] && B.svc_n == 3); ended[p] = 0; }
 
     CASE("a channel with packets: whole ones both ways, from the phone and called by us; nobody serves it: refused");
     { unsigned p, k; uint8_t w[700]; const uint8_t *q; for (i = 0; i < sizeof w; i++) w[i] = i * 3;
@@ -343,9 +353,9 @@ int main(int argc, char **argv)
 #define R() (z = z * 1664525u + 1013904223u, z >> 24)
         if (i % 3000 == 0) { T += 1000000; ready(); if (i % 6000) { calls(1); connected(1, 0x0b); encrypted(0x0b); } else { bt_make_visible(&B, 180); pump(); calls(5); connected(5, 0x0b); } offers(); open_chan(0x0b, 1, 0x50, 48 + R(), 1000); nair = 0; }
         if (i % 11 == 0) {                              /* programs come, go, talk, and do not read */
-            static const char *const says[] = { "serve aa-wireless\n", "serve sink\n", "call 1 serial 1112\n", "events\n", "call 1 channel 25\n", "serve aa-headset\n", "call 1 serial 3\n" }; unsigned nr = 1 + R() % BT_CLIENTS, w;
+            static const char *const says[] = { "serve aa-wireless\n", "serve sink\n", "call 1 serial 1112\n", "events\n", "call 1 channel 25\n", "serve aa-headset\n", "call 1 serial 3\n", "serve live uuid=1101 type=serial title=x\n", "serve live2 uuid=110a type=channel number=29\n" }; unsigned nr = 1 + R() % BT_CLIENTS, w;
             takes = R() & 3 ? 1u << 30 : 50;
-            if (!B.client[nr - 1].state) { if (R() & 1) prog(says[R() % 7]); } else if (R() % 4 == 0) bye(nr); else { client_room(&B, nr); w = client_wants(&B, nr); if (w && B.client[nr - 1].state == CL_OPEN) { if (w > sizeof p) w = sizeof p; for (k = 0; k < w; k++) p[k] = R() & 7; client_from(&B, nr, p, w); } }
+            if (!B.client[nr - 1].state) { if (R() & 1) prog(says[R() % 9]); } else if (R() % 4 == 0) bye(nr); else { client_room(&B, nr); w = client_wants(&B, nr); if (w && B.client[nr - 1].state == CL_OPEN) { if (w > sizeof p) w = sizeof p; for (k = 0; k < w; k++) p[k] = R() & 7; client_from(&B, nr, p, w); } }
             for (nr = 1; nr <= BT_CLIENTS; nr++) if (ended[nr]) { OK(!B.client[nr - 1].state); ended[nr] = 0; }
         }
         l = R() % (i & 1 ? 40 : 250); for (k = 0; k < l; k++) p[k] = R();

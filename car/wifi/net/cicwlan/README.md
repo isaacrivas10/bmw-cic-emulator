@@ -23,8 +23,8 @@ the first two faults below fixed). One real Android phone joined through the sti
   with the right password. A place is given to a fifth device only when its holder has been asked and not heard for 90 s.
 - **WPA2 with CCMP, one password** of 12 to 63 characters. The handshake is ours (`wpa.c`); every cryptographic
   operation is Mbed TLS's. A key goes into use at exactly one place in the code, and packet numbers are never set back.
-- **Default deny** (`gate.c`): a device reaches only `192.168.50.1`, only ping and the ports of `wifi.conf` (ssh, 22,
-  is always one), and the answers to connections the CIC opened. Never telnet or FTP, also not when listed. Not the
+- **Default deny** (`gate.c`): a device reaches only `192.168.50.1`, only ping and the ports the apps name (below; ssh,
+  22, is always one), and the answers to connections the CIC opened. Never telnet or FTP, also not when listed. Not the
   cable address, not another device, nothing the CIC forwards. ARP and DHCP are answered by cicwlan and never reach the CIC.
 - **5 GHz without radar channels only**: 36, 40, 44, 48, 149, 153, 157, 161. 20 MHz, 802.11a rates (6 to 54 Mbit/s).
   Transmit power comes from the stick's own calibration and is capped by the lowest limit rtw88's table has for the
@@ -34,7 +34,8 @@ the first two faults below fixed). One real Android phone joined through the sti
 
 ## Files on the unit
 
-    DIR/wifi.conf               name=, password=, channel=36, port=20080 (one line per port)   mode 600
+    DIR/wifi.conf               name=, password=, channel=36   mode 600
+    DIR/../APP/network.conf     the ports each app opens: see "For apps"
     DIR/seed                    32 random bytes; replaced at every start; no seed = no start    mode 600
     DIR/rtw8821c_fw.bin         Realtek's firmware (fw/LICENCE.rtlwifi_firmware.txt)
 
@@ -107,6 +108,20 @@ An app without a page: `cic car install wifi`, then Off / Starts at boot in the 
 module, gives `en1` its address and starts cicwlan under the supervisor, which starts it again when it dies or gives no sign of life for
 20 s.  `trying` in the app's directory counts the starts that did not reach one good minute; after two in a row Wi-Fi switches itself
 Off.  The name and the password are made by `build.sh` (`car/apps/wifi/build/wifi.conf`) and kept across updates.
+
+## For apps
+
+The Wi-Fi is an ordinary network interface of the CIC: any program uses it with ordinary sockets, at 192.168.50.1. An app that does not use it, or
+only connects to a device itself, does nothing special and needs no file.
+
+A port of the CIC that **devices** may reach is opened in one of two ways, whichever suits the app:
+
+- **While it runs:** open the socket `/dev/shmem/wifi` (local, `SOCK_STREAM`), write `open 5288`, read `ok` (or `failed` and why). The port is open
+  until the socket is closed or the program ends.
+- **Without a line of code:** `network.conf` in the app's directory, with `port=5288`, one line each. Open while the app is not switched Off in the
+  Status app, from at most 5 s after a change on.
+
+TCP and UDP, at most 15 ports for all together. Telnet (23) and FTP (20, 21) are refused. The log says what is open and for whom.
 
 ssh to 192.168.50.1 is passed on to the cable address, where the CIC's sshd listens (`gate.c`).  Telnet and FTP never are.
 

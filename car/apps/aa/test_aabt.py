@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""test_aabt.py -- aabt.c on this computer, with the sanitizers, against a pretend Bluetooth driver (the socket /dev/cicbt); about 15 s."""
+"""test_aabt.py -- aabt.c on this computer, with the sanitizers, against a pretend Bluetooth driver (the socket /dev/shmem/bluetooth); about 15 s."""
 import os, re, socket, struct, subprocess, sys, tempfile, time
 HERE = os.path.dirname(os.path.abspath(__file__)); D = tempfile.mkdtemp(dir='/tmp'); R = D + '/r'; bad = n = 0
 def ok(what, c):
@@ -8,7 +8,7 @@ def put(p, t):
     p = R + p; os.makedirs(os.path.dirname(p), exist_ok=True); open(p, 'w').write(t)
 subprocess.check_call(['cc', '-g', '-std=gnu99', '-Wall', '-Wextra', '-fsanitize=address,undefined', '-DFIRST_MS=300', '-DAGAIN_MS=700', '-DSTANDS_MS=500', '-o', D + '/aabt', HERE + '/aabt.c'])
 put('/dev/cicnet', 'en1 mac=024349430001 driver=1 link=0 queued=0\n'); put('/mnt/hbuser/cicapps/apps/wifi/wifi.conf', '# x\nname=CIC-test\npassword=secret words\nchannel=36\n'); put('/dev/shmem/x', '')
-L = socket.socket(socket.AF_UNIX); L.bind(R + '/dev/cicbt'); L.listen(8); L.settimeout(3)
+L = socket.socket(socket.AF_UNIX); L.bind(R + '/dev/shmem/bluetooth'); L.listen(8); L.settimeout(3)
 log = open(D + '/log', 'w'); P = subprocess.Popen([D + '/aabt'], env=dict(os.environ, AABT_ROOT=R), stdout=log, stderr=subprocess.STDOUT)
 def come(t=3):                  # the next program at the door: its socket and its line
     L.settimeout(t)

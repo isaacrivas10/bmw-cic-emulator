@@ -110,7 +110,7 @@ So `gate.c` in `cicwlan` checks every frame **before** it is written to the node
 
 | direction | passes |
 |---|---|
-| device → CIC | ARP for `192.168.50.1` only; DHCP (answered by `cicwlan` itself, never reaches the CIC); ping to `192.168.50.1`; TCP and UDP **to `192.168.50.1`** on the ports listed in `wifi.conf`, from the device's own assigned address; packets that belong to a connection the CIC opened |
+| device → CIC | ARP for `192.168.50.1` only; DHCP (answered by `cicwlan` itself, never reaches the CIC); ping to `192.168.50.1`; TCP and UDP **to `192.168.50.1`** on ssh's port and the ports that programs or apps have opened (cicwlan/README.md, "For apps"), from the device's own assigned address; packets that belong to a connection the CIC opened |
 | CIC → device | only frames from `192.168.50.1` to a joined device's address (nothing forwarded from the cable or the car's networks goes on the air) |
 
 Because the destination must be `192.168.50.1`, neither the cable address nor forwarding can be reached. No driver
@@ -158,7 +158,7 @@ Proposed text for CLAUDE.md, section 1a (for the user to decide; nothing of it i
 >   gives its interface the address 192.168.50.1. This is the one exception from G2b condition 6 ("never touches a system process").
 > - **Conditions:** (1) Off after every install; switched on only on the CIC, in the Status app. (2) After two starts in a row without one
 >   good minute it switches itself off. (3) The module is never taken out of `io-net` on the car; `io-net` is never ended or restarted.
->   (4) Over Wi-Fi only ssh and the ports named in `wifi.conf` answer; telnet, FTP and the cable's other addresses never do. (5) It writes
+>   (4) Over Wi-Fi only ssh and the ports that a running program or a switched-on app has opened answer; telnet, FTP and the cable's other addresses never do. (5) It writes
 >   only its own directory and RAM; the stick's fixed memory (efuse) is only read.
 > - **First time on the car:** by hand over ssh, the user present, not at boot, with a written test plan.
 > - **Risk:** if the module ever ends `io-net`, cable, telnet, ssh and FTP are gone until the CIC restarts; the HMI goes on (emulator).

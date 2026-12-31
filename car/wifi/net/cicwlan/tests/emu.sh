@@ -7,7 +7,7 @@
 # Needs: sh ../build.sh and sh build.sh done (CIC_AA_SOURCES for Mbed TLS), python3 with the `cryptography` package.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); . "$HERE/../../../../../emulator/paths.sh"
-SP=$1; RP=$2; B=$HERE/../build; NB=$HERE/../../build; D=/mnt/hbuser/cicwlan-test; KEY=${CIC_EMU_KEY:-$VAR/emu-keys/client_ed25519}
+SP=$1; RP=$2; B=$HERE/../build; NB=$HERE/../../build; DD=/mnt/hbuser/cicwlan-test; D=$DD/wifi; KEY=${CIC_EMU_KEY:-$VAR/emu-keys/client_ed25519}
 T=$(mktemp -d "${TMPDIR:-/tmp}/cicwlan-emu.XXXXXX"); trap 'rm -rf "$T"' EXIT
 O="-i $KEY -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
 PRE="export LD_LIBRARY_PATH=/lib:/usr/lib:/proc/boot; export PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:/mnt/EFS_RO/bin:/mnt/EFS_RO/opt/bin; cd $D 2>/dev/null
@@ -23,9 +23,9 @@ has() { printf '%s' "$OUT" | grep -q -- "$1"; }
 
 python3 -c "
 import os, secrets, string
-open('$T/wifi.conf','w').write('name=cicwlan-emu-%s\npassword=%s\nchannel=36\nport=20080\n' % (secrets.token_hex(2), ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(16))))
+open('$T/wifi.conf','w').write('name=cicwlan-emu-%s\npassword=%s\nchannel=36\n' % (secrets.token_hex(2), ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(16))))
 open('$T/seed','wb').write(os.urandom(32))"
-ssh -p "$SP" $O root@127.0.0.1 "mkdir $D" 2>/dev/null
+ssh -p "$SP" $O root@127.0.0.1 "mkdir $DD; mkdir $D; mkdir $DD/anapp; echo port=20080 > $DD/anapp/network.conf" 2>/dev/null
 put "$NB/devn-cicnet.so" "$NB/cnsock" "$B/cicwlan-test" "$T/wifi.conf" "$T/seed" || { echo "no ssh to the unit on port $SP"; exit 1; }
 scp -q -P "$SP" $O "$B/rtw8821c_fw.bin" root@127.0.0.1:$D/ || exit 1
 BEFORE=$(u "stop_wl; alive"); echo "$BEFORE"
@@ -37,7 +37,7 @@ u "ifconfig $IF 192.168.50.1 netmask 255.255.255.0 up" >/dev/null
 echo "== settings and files it refuses to start with"
 OUT=$(u "mv seed seed.away; ./cicwlan-test $D; echo rc=\$?; mv seed.away seed" 2>&1); t "no seed file: does not start" 'has "rc=1" && has "not starting"'
 OUT=$(u "echo short > seed.s; mv seed seed.away; mv seed.s seed; ./cicwlan-test $D; echo rc=\$?; mv seed.away seed" 2>&1); t "a seed shorter than 32 bytes: does not start" 'has "rc=1"'
-for bad in "port=23" "port=21" "channel=52" "channel=100" "channel=6" "width=40" "nonsense=1"; do
+for bad in "port=20080" "channel=52" "channel=100" "channel=6" "width=40" "nonsense=1"; do
     OUT=$(u "cp wifi.conf wifi.keep; echo $bad >> wifi.conf; ./cicwlan-test $D; echo rc=\$?; mv wifi.keep wifi.conf" 2>&1); t "wifi.conf with $bad: does not start" 'has "rc=1"'
 done
 OUT=$(u "cp wifi.conf wifi.keep; echo name=x > wifi.conf; echo password=elevenchars >> wifi.conf; ./cicwlan-test $D; echo rc=\$?; mv wifi.keep wifi.conf" 2>&1); t "a password of 11 characters: does not start" 'has "rc=1" && has "12 characters"'
@@ -46,6 +46,13 @@ echo "== joined together: phones, handshake, encryption, the gate, the CIC's sta
 u "start_wl; (./cnsock tcpsink 20080 > /dev/shmem/cicwlan-sink.log 2>&1 &); cat /dev/shmem/cicwlan-test.log"
 scp -q -P "$SP" $O root@127.0.0.1:$D/seed "$T/seed.1"
 t "the seed file was replaced at the start" '! cmp -s "$T/seed" "$T/seed.1" && [ $(wc -c < "$T/seed.1") = 32 ]'
+OUT=$(u "cat /dev/shmem/cicwlan-test.log"); t "an app's port is open, from its own file" 'has "port 22 (ssh), 20080 (anapp)$"'
+OUT=$(u "echo port=23 > $DD/anapp/network.conf; echo port=81 >> $DD/anapp/network.conf; sleep 6; cat /dev/shmem/cicwlan-test.log"); t "changed while it runs; telnet is said and stays closed" 'has "anapp: network.conf line 1" && has "port 22 (ssh), 81 (anapp)$"'
+OUT=$(u "echo port=20080 > $DD/anapp/network.conf; : > $DD/anapp/DISABLE; sleep 6; cat /dev/shmem/cicwlan-test.log" | tail -1); t "an app that is switched off opens nothing" 'has "port 22 (ssh)$"'
+OUT=$(u "rm $DD/anapp/DISABLE; sleep 6; cat /dev/shmem/cicwlan-test.log" | tail -1); t "switched on again: open again" 'has "20080 (anapp)$"'
+OUT=$(u "(./cnsock wifi 'open 8123' > w1 2>&1 &); sleep 1; cat w1; cat /dev/shmem/cicwlan-test.log; ./cnsock wifi 'open 23'; ./cnsock wifi hello; ./cnsock wifi 'open 70000'"); t "a program opens a port without any file; telnet and nonsense are refused" 'has "^ok" && has "8123 (a program)$" && has "never open on Wi-Fi" && has "not understood"'
+u "for p in \$(pidin -p cnsock | grep ' 1 ' | while read a b; do echo \$a; done); do kill \$p; done" > /dev/null; u "(./cnsock tcpsink 20080 > /dev/shmem/cicwlan-sink.log 2>&1 &)"
+OUT=$(u "sleep 1; rm -f w1; cat /dev/shmem/cicwlan-test.log" | tail -1); t "the program ends: closed again" 'has "20080 (anapp)$"'
 # while the phones work: the counters are read 150 times (reading during traffic froze io-net once)
 u "i=0; while [ \$i -lt 150 ]; do cat /dev/cicnet /dev/shmem/cicwlan.status > /dev/null; i=\$((i+1)); done; echo readers-done" > "$T/readers" 2>&1 &
 RD=$!

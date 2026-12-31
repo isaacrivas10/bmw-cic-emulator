@@ -9,7 +9,7 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); . "$HERE/../../../../../emulator/paths.sh"
 [ $# = 3 ] || { sed -n '2,9p' "$0"; exit 2; }
-DO=$1; SP=$2; QMP=$3; B=$HERE/../build; NB=$HERE/../../build; D=/mnt/hbuser/cicwlan-phone; L=$VAR/cicwlan-phone; KEY=${CIC_EMU_KEY:-$VAR/emu-keys/client_ed25519}
+DO=$1; SP=$2; QMP=$3; B=$HERE/../build; NB=$HERE/../../build; DD=/mnt/hbuser/cicwlan-phone; D=$DD/wifi; L=$VAR/cicwlan-phone; KEY=${CIC_EMU_KEY:-$VAR/emu-keys/client_ed25519}
 O="-i $KEY -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
 u() { ssh -p "$SP" $O root@127.0.0.1 "export LD_LIBRARY_PATH=/lib:/usr/lib:/proc/boot; export PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:/mnt/EFS_RO/bin:/mnt/EFS_RO/opt/bin; cd $D 2>/dev/null
 $*"; }
@@ -29,9 +29,9 @@ start)
     mkdir -p "$L"
     [ -f "$L/wifi.conf" ] || python3 -c "
 import secrets, string
-open('$L/wifi.conf','w').write('name=CIC-test-%s\npassword=%s\nchannel=36\nport=20080\n' % (secrets.token_hex(2), ''.join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(14))))"
+open('$L/wifi.conf','w').write('name=CIC-test-%s\npassword=%s\nchannel=36\n' % (secrets.token_hex(2), ''.join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(14))))"
     python3 -c "import os; open('$L/seed','wb').write(os.urandom(32))"
-    ssh -p "$SP" $O root@127.0.0.1 "mkdir $D" 2>/dev/null
+    ssh -p "$SP" $O root@127.0.0.1 "mkdir $DD; mkdir $D; mkdir $DD/speed; echo port=20080 > $DD/speed/network.conf" 2>/dev/null
     scp -q -P "$SP" $O "$NB/devn-cicnet.so" "$B/cicwlan" "$L/wifi.conf" "$L/seed" root@127.0.0.1:$D/ && scp -q -P "$SP" $O "$B/rtw8821c_fw.bin" root@127.0.0.1:$D/ || { echo "no ssh to the unit on port $SP"; exit 1; }
     u "[ -e /dev/cicnet ] || mount -T io-net $D/devn-cicnet.so; set -- \$(cat /dev/cicnet); ifconfig \$1 192.168.50.1 netmask 255.255.255.0 up; ifconfig \$1 | grep inet
        (./cicwlan $D > /dev/shmem/cicwlan.log 2>&1 &); sleep 2; cat /dev/shmem/cicwlan.log"

@@ -1,7 +1,11 @@
 /* main.c -- cicwlan DIR: the CIC's access point on the stick.
  *
  *   DIR/wifi.conf          name=, password= (12 to 63 characters), channel= (36 40 44 48 149 153 157 161),
- *                          width=20, port= (one line per port of the CIC a device may reach; ssh, 22, is always one)
+ *                          width=20
+ *   /dev/shmem/wifi        the entrance for programs: one opens the socket and writes "open PORT"; devices may reach this port of the CIC while
+ *                          the socket is open ("ok", or "failed" and why)
+ *   DIR/../APP/network.conf   the same without a line of code, if an app wants it: port=N lines, open while the app is not switched Off
+ *                          (looked at again every 5 s).  ssh, 22, is always open; telnet and FTP never
  *   DIR/seed               32 random bytes, replaced at every start; without it we do not start
  *   DIR/rtw8821c_fw.bin    Realtek's firmware for the stick
  *   DIR/trying             made by wifi.sh before the module is loaded; removed here once the network has worked for a minute
@@ -29,12 +33,15 @@
 #include <sys/mman.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <net/if.h>
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/sha256.h>
 #include <mbedtls/platform_util.h>
 #include "../cicnet.h"
 #include "wl.h"
+#include "appfiles.h"
+#define DOOR "/dev/shmem/wifi"
 #include "radio.h"
 #include "cicapps.h"
 
@@ -42,7 +49,8 @@ static struct wl W;
 static struct {
     char dir[200], name[33], password[64];
     unsigned channel;
-    uint16_t ports[WL_NPORT]; unsigned nports;
+    uint16_t ports[WL_NPORT]; unsigned nports; int ports_said;
+    int door; struct { int fd; unsigned n, port; char line[40]; } in[WL_NPORT];     /* the entrance; port: 0 = it has not said yet */
     uint8_t pmk[32], mac[6], seed[32];
     uint8_t *fw; unsigned fwlen;
     int node, coid, up, quit;
@@ -121,11 +129,11 @@ static int read_conf(void)
 {
     char path[260], line[200], *v;
     FILE *f;
-    unsigned n, i, width = 20;
+    unsigned n, width = 20;
 
     snprintf(path, sizeof path, "%s/wifi.conf", A.dir);
     if (!(f = fopen(path, "r"))) return die("no %s", path);
-    A.channel = 36; A.ports[A.nports++] = 22;
+    A.channel = 36; A.ports[0] = 22; A.nports = 1;
     while (fgets(line, sizeof line, f)) {
         n = strlen(line);
         while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
@@ -136,12 +144,7 @@ static int read_conf(void)
         else if (!strcmp(line, "password") && strlen(v) <= 63) strcpy(A.password, v);
         else if (!strcmp(line, "channel")) A.channel = atoi(v);
         else if (!strcmp(line, "width")) width = atoi(v);
-        else if (!strcmp(line, "port")) {
-            unsigned p = atoi(v);
-            if (!wl_port_ok(p)) { fclose(f); return die("wifi.conf: port %u is not offered on Wi-Fi (telnet and FTP never are)", p); }
-            for (i = 0; i < A.nports && A.ports[i] != p; i++) ;
-            if (i == A.nports) { if (A.nports >= WL_NPORT) { fclose(f); return die("wifi.conf: more than %d ports", WL_NPORT); } A.ports[A.nports++] = p; }
-        } else { fclose(f); return die("wifi.conf: \"%s\" is not a setting, or its value is too long", line); }
+        else { fclose(f); return die("wifi.conf: \"%s\" is not a setting, or its value is too long", line); }
     }
     fclose(f);
     if (!A.name[0]) return die("wifi.conf: no name=");
@@ -149,6 +152,75 @@ static int read_conf(void)
     if (!wl_channel_ok(A.channel)) return die("wifi.conf: channel %u: only 36, 40, 44, 48, 149, 153, 157, 161", A.channel);
     if (width != 20) return die("wifi.conf: width=%u: only 20 MHz is built", width);
     return 0;
+}
+
+/* the apps' ports have changed */
+static void ports_changed(void) { MsgSendPulse(A.coid, -1, PULSE_PORTS, 0); }           /* the reader's thread */
+static void ports(void)
+{
+    static uint16_t p[WL_NPORT]; unsigned n = 1, i, k, m, wrong; const struct appfile *f; char t[200], w[80] = "";
+
+    p[0] = 22; snprintf(t, sizeof t, "22 (ssh)");
+    f = appfiles_lock(&m);
+    for (i = 0; i < m; i++) {
+        if (f[i].off) continue;
+        k = n;
+        if ((wrong = wl_ports_read(f[i].text, p, &n))) snprintf(w, sizeof w, "%s: network.conf line %u: no port that can be opened", f[i].app, wrong);
+        for (; k < n; k++) snprintf(t + strlen(t), sizeof t - strlen(t), ", %u (%s)", p[k], f[i].app);
+    }
+    appfiles_unlock();
+    for (i = 0; i < WL_NPORT; i++) {
+        if (A.in[i].fd < 0 || !A.in[i].port) continue;
+        for (k = 0; k < n && p[k] != A.in[i].port; k++) ;
+        if (k < n || n == WL_NPORT) continue;
+        p[n++] = A.in[i].port; snprintf(t + strlen(t), sizeof t - strlen(t), ", %u (a program)", A.in[i].port);
+    }
+    if (*w) app_log("%s", w);
+    if (n == A.nports && !memcmp(p, A.ports, n * sizeof *p) && A.ports_said) return;
+    memcpy(A.ports, p, sizeof p); A.nports = n; A.ports_said = 1;
+    if (A.up) wl_ports(&W, A.ports, A.nports);
+    app_log("open to devices on Wi-Fi: port %s", t);
+}
+
+/* ---- the entrance: looked at in every tick; nothing here waits ---- */
+static void answer(int i, const char *t) { char b[80]; int n = snprintf(b, sizeof b, "%s\n", t); if (send(A.in[i].fd, b, n, 0) != n) return; }
+static void leave(int i) { int had = A.in[i].port; close(A.in[i].fd); A.in[i].fd = -1; A.in[i].port = A.in[i].n = 0; if (had) ports(); }
+static void entrance(void)
+{
+    int fd, on = 1, i, k; char *q;
+    if (A.door < 0) return;
+    while ((fd = accept(A.door, NULL, NULL)) >= 0) {
+        for (i = 0; i < WL_NPORT && A.in[i].fd >= 0; i++) ;
+        if (i == WL_NPORT) { send(fd, "failed too many programs\n", 25, 0); close(fd); continue; }
+        ioctl(fd, FIONBIO, &on); fcntl(fd, F_SETFD, FD_CLOEXEC); A.in[i].fd = fd; A.in[i].port = A.in[i].n = 0;
+    }
+    for (i = 0; i < WL_NPORT; i++) {
+        if (A.in[i].fd < 0) continue;
+        k = recv(A.in[i].fd, A.in[i].line + A.in[i].n, sizeof A.in[i].line - 1 - A.in[i].n, 0);
+        if (k < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;
+        if (k <= 0) { leave(i); continue; }             /* the program has closed it, or ended: its port with it */
+        A.in[i].n += k; A.in[i].line[A.in[i].n] = 0;
+        if (A.in[i].port || (!(q = strchr(A.in[i].line, '\n')) && A.in[i].n == sizeof A.in[i].line - 1)) { answer(i, "failed one line, open PORT, then nothing more"); leave(i); continue; }
+        if (!q) continue;
+        *q = 0; if (q > A.in[i].line && q[-1] == '\r') q[-1] = 0;
+        if (strncmp(A.in[i].line, "open ", 5) || strspn(A.in[i].line + 5, "0123456789") != strlen(A.in[i].line + 5) || strlen(A.in[i].line) > 10) { answer(i, "failed not understood: open PORT"); leave(i); continue; }
+        k = atoi(A.in[i].line + 5); A.in[i].n = 0;
+        if (!wl_port_ok(k)) { answer(i, "failed this port is never open on Wi-Fi"); leave(i); continue; }
+        A.in[i].port = k; ports();
+        for (k = 0; k < (int)A.nports && A.ports[k] != A.in[i].port; k++) ;
+        if (k == (int)A.nports) { A.in[i].port = 0; answer(i, "failed too many ports"); leave(i); } else answer(i, "ok");
+    }
+}
+static void door(void)
+{
+    struct sockaddr_un a; int on = 1, i;
+    for (i = 0; i < WL_NPORT; i++) A.in[i].fd = -1;
+    memset(&a, 0, sizeof a); a.sun_family = AF_LOCAL; strcpy(a.sun_path, DOOR); a.sun_len = SUN_LEN(&a);
+    unlink(DOOR);
+    if ((A.door = socket(AF_LOCAL, SOCK_STREAM, 0)) < 0 || bind(A.door, (struct sockaddr *)&a, sizeof a) || listen(A.door, 8) || ioctl(A.door, FIONBIO, &on)) {
+        app_log("%s: %s: no programs can come in, only network.conf counts", DOOR, strerror(errno)); if (A.door >= 0) close(A.door); A.door = -1; return;
+    }
+    chmod(DOOR, 0600); fcntl(A.door, F_SETFD, FD_CLOEXEC);
 }
 
 static int seed_more(void *x, unsigned char *out, size_t len)      /* the seed file, stretched with SHA-256 and a counter */
@@ -329,6 +401,8 @@ int main(int argc, char **argv)
     memset(&it, 0, sizeof it); it.it_value.tv_nsec = it.it_interval.tv_nsec = 100000000;
     timer_settime(timer, 0, &it, NULL);
     SIGEV_PULSE_INIT(&ev, A.coid, SIGEV_PULSE_PRIO_INHERIT, PULSE_NODE, 0);
+    door();
+    { char apps[200], *q; strcpy(apps, A.dir); if ((q = strrchr(apps, '/'))) *q = 0; else strcpy(apps, ".."); if (appfiles_start(apps, "network.conf", ports_changed)) app_log("the apps' ports cannot be read: only ssh is open"); }
     if (radio_setup(A.coid)) return 1;
     MsgSendPulse(A.coid, -1, PULSE_NODE, 0);            /* arms the "frame from the CIC" event */
 
@@ -365,9 +439,11 @@ int main(int argc, char **argv)
             }
             if (node_waits && radio_room()) MsgSendPulse(A.coid, -1, PULSE_NODE, 0);
             app_beat();
+            entrance();
             if (++ticks % 10 == 0) { status(); if (A.up) every_second(); }
             if (ticks == 600) start_went_well();
             break;
+        case PULSE_PORTS: ports(); break;
         case PULSE_DEBUG:                               /* kill -USR1: the radio's state into the log */
             radio_debug();
             break;
@@ -377,6 +453,7 @@ int main(int argc, char **argv)
         }
         radio_flush();
     }
+    if (A.door >= 0) unlink(DOOR);
     app_log("ending: radio off");
     app_radio_down();
     radio_shutdown();

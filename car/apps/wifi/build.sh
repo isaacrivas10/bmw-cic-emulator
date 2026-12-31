@@ -16,8 +16,8 @@ def put(name, data):
     with open(os.open(os.path.join(b, name), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'wb') as f: f.write(data)
 letters = 'abcdefghjkmnpqrstuvwxyz23456789'                 # none that look alike
 if not os.path.exists(os.path.join(b, 'wifi.conf')):
-    put('wifi.conf', ('# the CIC\'s Wi-Fi: 12 to 63 characters of password; channel 36 40 44 48 149 153 157 161; one port= per port of the CIC a device may reach (ssh always; 5288: wireless Android Auto)\n'
-        'name=CIC-%s\npassword=%s\nchannel=36\nport=5288\n' % (secrets.token_hex(2), ''.join(secrets.choice(letters) for _ in range(16)))).encode())
+    put('wifi.conf', ('# the CIC\'s Wi-Fi: 12 to 63 characters of password; channel 36 40 44 48 149 153 157 161; ports: network.conf of each app\n'
+        'name=CIC-%s\npassword=%s\nchannel=36\n' % (secrets.token_hex(2), ''.join(secrets.choice(letters) for _ in range(16)))).encode())
 put('seed', secrets.token_bytes(32))
 P
 python3 -I "$CAR_PLATFORM/audit_helpers.py" "$HERE/build/cicwlan" "$HERE/build/devn-cicnet.so"

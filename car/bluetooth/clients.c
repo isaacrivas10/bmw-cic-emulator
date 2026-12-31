@@ -1,6 +1,7 @@
-/* clients.c -- the entrance for the CIC's programs.  A program opens the socket /dev/cicbt, writes one line, and gets lines back:
+/* clients.c -- the entrance for the CIC's programs.  A program opens the socket /dev/shmem/bluetooth, writes one line, and gets lines back:
  *
- *   serve NAME                      this service of its bluetooth.conf is there now  ->  ok ... connected DEVICE NAME
+ *   serve NAME PROPERTIES           this service is there now (uuid=... type=..., services.c)  ->  ok ... connected DEVICE NAME
+ *   serve NAME                      the same for one that an app's bluetooth.conf describes
  *   call DEVICE serial UUID|NUMBER  connect me with this service of that device      ->  connected DEVICE NAME  |  failed WHY
  *   call DEVICE channel PSM         the same for a channel with packets
  *   events                          who comes and goes  ->  known DEVICE NAME, ready, off, here DEVICE NAME, gone DEVICE
@@ -22,7 +23,7 @@
 static struct bt_client *cl(struct bt *b, unsigned nr) { return nr && nr <= BT_CLIENTS && b->client[nr - 1].state ? &b->client[nr - 1] : NULL; }
 static unsigned nr_of(struct bt *b, struct bt_client *c) { return c - b->client + 1; }
 
-static void end(struct bt *b, struct bt_client *c) { unsigned nr = nr_of(b, c); memset(c, 0, sizeof *c); b->ops.app_end(b, nr); }       /* after what is still in the socket the program reads "end" */
+static void end(struct bt *b, struct bt_client *c) { unsigned nr = nr_of(b, c); memset(c, 0, sizeof *c); bt_services_sweep(b); b->ops.app_end(b, nr); }       /* after what is still in the socket the program reads "end" */
 
 static void let_go(struct bt *b, struct bt_client *c)          /* what it has or is opening is closed; it is not told */
 {
@@ -155,16 +156,23 @@ void client_left(struct bt *b, unsigned nr)             /* it closed its socket,
     if (!c) return;
     let_go(b, c);
     memset(c, 0, sizeof *c);
+    bt_services_sweep(b);
 }
 static void command(struct bt *b, struct bt_client *c, char *t)
 {
-    char *w[4] = { 0 }, *q; unsigned n = 0, i;
+    char *w[4] = { 0 }, *q; unsigned n = 0, i; const char *e;
+    if (!strncmp(t, "serve ", 6)) {
+        char *name = t + 6, *props;
+        if ((q = strchr(name, '\r'))) *q = 0;
+        props = name + strcspn(name, " "); if (*props) *props++ = 0;
+        if (*props && (e = bt_service_live(b, name, props))) { failed(b, c, e); return; }
+        for (i = 0; i < b->svc_n && strcmp(b->svc[i].name, name); i++) ;
+        if (i == b->svc_n) { failed(b, c, "not known: say what it is (uuid= and type=), here or in a bluetooth.conf"); return; }
+        strcpy(c->name, name); c->state = CL_SERVES; b->svc[i].served = 1; line(b, c, "ok");
+        return;
+    }
     for (q = strtok(t, " \r"); q && n < 4; q = strtok(NULL, " \r")) w[n++] = q;
-    if (n == 2 && !strcmp(w[0], "serve")) {
-        for (i = 0; i < b->svc_n && strcmp(b->svc[i].name, w[1]); i++) ;
-        if (i == b->svc_n) { failed(b, c, "no app has this service in its bluetooth.conf"); return; }
-        strcpy(c->name, w[1]); c->state = CL_SERVES; b->served[i] = 1; line(b, c, "ok");
-    } else if (n == 1 && !strcmp(w[0], "events")) {
+    if (n == 1 && !strcmp(w[0], "events")) {
         c->state = CL_EVENTS;
         for (i = 0; i < BT_PHONES; i++) if (b->phone[i].used) line(b, c, "known %u %s", i + 1, b->phone[i].name);
         line(b, c, b->state == BT_READY ? "ready" : "off");
@@ -197,7 +205,7 @@ int client_from(struct bt *b, unsigned nr, const uint8_t *p, unsigned n)        
     if (!c || !n || n > client_wants(b, nr)) return -1;
     if (c->state == CL_LINE) {
         memcpy(c->out + c->out_n, p, n); c->out_n += n;
-        if (!(e = memchr(c->out, '\n', c->out_n))) { if (c->out_n < 120) return 0; failed(b, c, "not understood"); return -1; }
+        if (!(e = memchr(c->out, '\n', c->out_n))) { if (c->out_n < sizeof c->out) return 0; failed(b, c, "not understood"); return -1; }
         if (e + 1 != (char *)c->out + c->out_n) { failed(b, c, "one line, then wait for the answer"); return -1; }
         *e = 0; c->out_n = 0; command(b, c, (char *)c->out);
         return cl(b, nr) ? 0 : -1;

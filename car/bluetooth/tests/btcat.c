@@ -11,9 +11,9 @@
 int main(int argc, char **argv)
 {
     struct sockaddr_un a; char b[2048]; int s, n, in = 1;
-    memset(&a, 0, sizeof a); a.sun_family = AF_LOCAL; strcpy(a.sun_path, "/dev/cicbt"); a.sun_len = SUN_LEN(&a);
+    memset(&a, 0, sizeof a); a.sun_family = AF_LOCAL; strcpy(a.sun_path, "/dev/shmem/bluetooth"); a.sun_len = SUN_LEN(&a);
     if (argc != 2) { fprintf(stderr, "btcat \"serve NAME\" | \"call DEVICE serial UUID\" | \"call DEVICE channel PSM\" | events\n"); return 2; }
-    if ((s = socket(AF_LOCAL, SOCK_STREAM, 0)) < 0 || connect(s, (struct sockaddr *)&a, sizeof a)) { perror("btcat: /dev/cicbt"); return 1; }
+    if ((s = socket(AF_LOCAL, SOCK_STREAM, 0)) < 0 || connect(s, (struct sockaddr *)&a, sizeof a)) { perror("btcat: /dev/shmem/bluetooth"); return 1; }
     snprintf(b, sizeof b, "%s\n", argv[1]); send(s, b, strlen(b), 0);
     for (;;) {
         fd_set f; FD_ZERO(&f); FD_SET(s, &f); if (in) FD_SET(0, &f);

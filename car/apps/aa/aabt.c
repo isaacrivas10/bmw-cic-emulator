@@ -1,6 +1,6 @@
 /* aabt.c -- the start of wireless Android Auto over the CIC's Bluetooth.  naad starts it and keeps it running (setting "Wireless").
  *
- * An ordinary program at the Bluetooth driver's entrance (/dev/cicbt, car/bluetooth/README.md "For apps"); its two services are in
+ * An ordinary program at the Bluetooth driver's entrance (/dev/shmem/bluetooth, car/bluetooth/README.md "For apps"); its two services are in
  * bluetooth.conf.  While Android Auto waits for a phone on Wi-Fi and the CIC's Wi-Fi is on:
  *
  *   aa-wireless   the phone gets the address where Android Auto listens, then the name and password of the Wi-Fi.  Messages: length, number
@@ -64,7 +64,7 @@ static int enter(int i, const char *line)
 {
     struct sockaddr_un a; int on = 1, n = strlen(line);
     if (S[i].fd >= 0) return 0;
-    memset(&a, 0, sizeof a); a.sun_family = AF_LOCAL; snprintf(a.sun_path, sizeof a.sun_path, "%s/dev/cicbt", root); a.sun_len = SUN_LEN(&a);
+    memset(&a, 0, sizeof a); a.sun_family = AF_LOCAL; snprintf(a.sun_path, sizeof a.sun_path, "%s/dev/shmem/bluetooth", root); a.sun_len = SUN_LEN(&a);
     if ((S[i].fd = socket(AF_LOCAL, SOCK_STREAM, 0)) < 0) return -1;
     if (connect(S[i].fd, (struct sockaddr *)&a, sizeof a) || send(S[i].fd, line, n, 0) != n || ioctl(S[i].fd, FIONBIO, &on)) { drop(i); return -1; }
     fcntl(S[i].fd, F_SETFD, FD_CLOEXEC); S[i].t = ms();

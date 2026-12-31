@@ -28,6 +28,26 @@ uint32_t gate_ip(const struct wl *w, const struct wl_sta *s) { return WL_CIC_IP 
 
 int wl_port_ok(unsigned port) { return port >= 1 && port <= 65535 && port != 20 && port != 21 && port != 23; }
 
+/* one app's network.conf: "port=N" lines, each a port of the CIC that a device may reach.  Added to PORTS (each once); returns the number of
+ * the first line that is wrong, 0 = none: such a line is left out, the others count */
+unsigned wl_ports_read(const char *t, uint16_t *ports, unsigned *n)
+{
+    unsigned line = 0, wrong = 0, i, v, k;
+    while (*t) {
+        line++; v = 0;
+        if (!strncmp(t, "port=", 5) && t[5] >= '0' && t[5] <= '9') {
+            for (k = 5; t[k] >= '0' && t[k] <= '9' && v < 100000; k++) v = v * 10 + t[k] - '0';
+            while (t[k] == ' ' || t[k] == '\r') k++;
+            if (t[k] && t[k] != '\n') v = 0;
+            for (i = 0; i < *n && ports[i] != v; i++) ;
+            if (!wl_port_ok(v) || (i == *n && *n == WL_NPORT)) { if (!wrong) wrong = line; } else if (i == *n) ports[(*n)++] = v;
+        } else if (*t != '#' && *t != '\n' && *t != '\r' && !wrong) wrong = line;
+        while (*t && *t++ != '\n') ;
+    }
+    return wrong;
+}
+void wl_ports(struct wl *w, const uint16_t *ports, unsigned n) { if (n > WL_NPORT) n = WL_NPORT; memcpy(w->ports, ports, n * sizeof *ports); w->nports = n; }      /* from the next packet on */
+
 static int port_open(const struct wl *w, unsigned port)
 {
     unsigned i;
