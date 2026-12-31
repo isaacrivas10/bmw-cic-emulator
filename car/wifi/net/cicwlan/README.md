@@ -96,6 +96,7 @@ the unit (frames are kept while it sleeps); Wi-Fi off and on at the phone; `kill
 | to the stick, 1500-byte group frames (`bench_air.c`) | one frame per transfer: 4.4 Mbit/s; bundles: 18.0 Mbit/s, 0.67 ms per frame, about what a frame needs on the air at 24 Mbit/s |
 | from the stick, loopback mode 0x0b (`bench_air.c`) | 2000 of 2000 back, twice, 14.7 and 20.3 Mbit/s with 6 and 9 frames on their way; with 16 on their way 22 Mbit/s with 8 receive transfers, 9 to 12 with 4. Without a limit the chip's 16 KB buffer overflows and frames are lost |
 | 300 frames to a device that is not there | 68 ms each with the chip's own limit of repeats, 23 ms with 12 (`REG_RETRY_LIMIT`); the radio stays on |
+| wireless Android Auto with a real phone, its screen off for more than 3 minutes (2026-12-31) | no drop; frames waited 17 to 22 ms on average for the dozing phone, 140 ms at most, none thrown away; before the waiting frames were announced at once: answers after 96 ms on average, 309 ms at most, 99 frames a minute lost |
 | four hours with the stick, Bluetooth and Android Auto waiting beside it, no phone | the network found by the Mac at -40 or -41 dBm in all 48 checks; no program ended or grew |
 | a phone's ssh to 192.168.50.1 | answered by the CIC's sshd |
 | download by a phone while the stick's Bluetooth is visible | 5.6 Mbit/s |

@@ -10,7 +10,7 @@ The app is `car/apps/bt`: `bt` is the page (make visible, confirm the code, the 
 |---|---|
 | firmware, name, found by phones for 3 minutes after "Make visible" | emulator with the real stick: ready in 1.3 s, next to the running Wi-Fi driver; **a real phone finds "BMW CIC"**; Wi-Fi at 5.6 Mbit/s meanwhile |
 | pairing: 6-digit code on both screens, "Yes" with the knob; up to 8 devices, remembered over restarts, forgotten only by the user; the CIC calls them itself | **a real phone** pairs and comes back by itself after a restart (2026-12-31, emulator) |
-| services of any app, connections to a device's services (serial and packet channels) | tests on this computer, with 1.5 million checks; the serial kind with a real phone (the start of Android Auto, 2026-12-31, before it moved to the entrance below) |
+| services of any app, connections to a device's services (serial and packet channels) | tests on this computer, with 1.5 million checks; the serial kind with a real phone, both ways, by an app at the entrance below (Android Auto, 2026-12-31); a packet channel not yet with a phone; two phones at once only simulated |
 
 The driver knows no app. Not here: music, contacts, calls. They are programs of their own at the entrance; the sound of a call needs one thing
 more from the driver (a sound connection over the stick, not built).
@@ -50,8 +50,8 @@ channel in it. Two ways, both without the user:
   12 later connections with one pairing (2026-12-31).
 
 What a phone does remember from the pairing is the list its own system goes by, for the usual kinds (headset, loudspeaker): it does not come by itself to
-one that was not there then. For these the app calls first; `car/apps/aa/aabt.c` does it for its headset. That a phone paired **before** such a service
-existed then goes on by itself is not tested yet.
+one that was not there then. For these the app calls first; `car/apps/aa/aabt.c` does it for its headset. Tested with a real Android phone
+(2026-12-31, emulator): paired while the CIC offered nothing, Android Auto added afterwards, active about 10 s after it was opened, no new pairing.
 
 **Optional: `bluetooth.conf` in the app's directory**, for an app that wants to be in the list always, also while it does not run: the same properties, one
 per line, each service begun with `service=NAME`; the program then says only `serve NAME`. Changes are noticed within 5 s; what is wrong is said in the
