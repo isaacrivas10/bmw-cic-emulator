@@ -148,6 +148,7 @@ Tested in the emulator (2026-12-30, **proven** there, **untested** in the car):
 | cicwlan killed; frozen | back after 2 s; ended by the supervisor after 20 s and started again; cable and HMI untouched |
 | two starts without a good minute (marker written by hand) | Wi-Fi Off, module not loaded, normal boot |
 | BMW's `npm-pppmgr.so` loaded after our module | 4000 of 4000 packets there and back, cable fine |
+| almost three hours with 4 simulated phones through the module and the CIC's network stack | 3,546,984 pings, all back; `io-net`'s memory the same in all 36 readings; the cable answered in all 35 checks; HMI up |
 | `io-net` ended on purpose | the HMI goes on, the unit does **not** reset; cable, telnet, ssh, FTP are gone until the next restart; Wi-Fi can still be switched off in the Status app |
 
 Proposed text for CLAUDE.md, section 1a (for the user to decide; nothing of it is in force):
@@ -163,4 +164,4 @@ Proposed text for CLAUDE.md, section 1a (for the user to decide; nothing of it i
 > - **Risk:** if the module ever ends `io-net`, cable, telnet, ssh and FTP are gone until the CIC restarts; the HMI goes on (emulator).
 > - **Rollback:** Off in the Status app (works without the network), restart; or `cic car uninstall wifi`.
 
-Still owed: a run of hours; `lsm-ipfilter-v4.so` next to our module (it cannot be loaded into a running `io-net` in the emulator).
+Still owed: `lsm-ipfilter-v4.so` next to our module (it cannot be loaded into a running `io-net` in the emulator).
