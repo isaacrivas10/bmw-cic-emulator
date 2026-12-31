@@ -95,6 +95,7 @@ the unit (frames are kept while it sleeps); Wi-Fi off and on at the phone; `kill
 | to the stick, 1500-byte group frames (`bench_air.c`) | one frame per transfer: 4.4 Mbit/s; bundles: 18.0 Mbit/s, 0.67 ms per frame, about what a frame needs on the air at 24 Mbit/s |
 | from the stick, loopback mode 0x0b (`bench_air.c`) | 2000 of 2000 back, twice, 14.7 and 20.3 Mbit/s with 6 and 9 frames on their way; with 16 on their way 22 Mbit/s with 8 receive transfers, 9 to 12 with 4. Without a limit the chip's 16 KB buffer overflows and frames are lost |
 | 300 frames to a device that is not there | 68 ms each with the chip's own limit of repeats, 23 ms with 12 (`REG_RETRY_LIMIT`); the radio stays on |
+| four hours with the stick, Bluetooth and Android Auto waiting beside it, no phone | the network found by the Mac at -40 or -41 dBm in all 48 checks; no program ended or grew |
 | a phone's ssh to 192.168.50.1 | answered by the CIC's sshd |
 | download by a phone while the stick's Bluetooth is visible | 5.6 Mbit/s |
 | stick pulled out during such traffic, put back | removed, found, radio on again, traffic goes on |
@@ -171,7 +172,7 @@ network's name, 40 MHz, EDCA and beacon timing, more elements in the beacon, the
 - **Quick replugging can leave the stick unseen** (emulator): the car's `io-usb` then takes no new USB device at all until the unit
   restarts. It also happens without any program of ours running, so it is not cicwlan; whether it is the emulator's USB
   controller or `io-usb` itself, and so whether the car does it, is untested.
-- **One phone, one session.** Untested: a second real phone, hours, range, coming back by itself after the radio was off.
+- **One phone, one session.** Untested: a second real phone, hours with a phone, range, coming back by itself after the radio was off.
 - After `kill -9`, and when the stick loses its USB connection but keeps power, the chip may go on sending its beacon
   by itself until cicwlan starts it again; nobody can join meanwhile.
 - 802.11a only: at most 54 Mbit/s on the air, fixed at 24 Mbit/s with the chip's fallback to slower rates. No 40 MHz,
