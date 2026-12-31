@@ -104,6 +104,11 @@ The rear-view camera has priority: when the HMI takes the video capture for it, 
 nothing on the screen and sends no keys to the phone. The picture comes back about a second after the capture is free, if the page is
 still open. Tested in the emulator only (`cic test aa-conf`).
 
+**Which phone gets Android Auto.** The cable goes first, always: a phone that is plugged in takes over from one on Wi-Fi. One that only charges and does not
+answer twice lets Wi-Fi have a turn between its tries. On Wi-Fi the phone that used Android Auto last goes first. When it is not here, or does not begin
+within 20 s, another paired phone has its turn; that only with Autoconnect on. With Autoconnect off, another one gets it only when you choose it: the row
+**Phone** on the settings page (there once a phone is paired; it is not in the file) lets another phone take over at once.
+
 Settings page and file: the same keys, in `/mnt/hbuser/cicapps/apps/aa/naa.conf`, one `key = value` per line, last line wins, invalid values are
 logged and defaulted. Changes apply at the next phone session; made before the first Open, they apply at that Open. The defaults are:
 
@@ -111,6 +116,7 @@ logged and defaulted. Changes apply at the next phone session; made before the f
 |---|---|---|
 | `logging` | on, off | write `logs/cicaa.log` and `logs/naad.log` in the app directory |
 | `autoconnect` | on, off | also start sessions in the background: from boot when the app is set to "Starts at boot" in the status app, else after the first Open |
+| `wireless` | on, off | also take a phone on the CIC's own Wi-Fi (apps Bluetooth and Wi-Fi) |
 | `audio` | bt, usb | usb is not available yet (falls back to bt) |
 | `driver` | left, right | driver seat side told to the phone |
 | `calls` | on, off | "Stay on in calls": BMW's call pages do not open over Android Auto; the wheel's phone button still answers and hangs up |

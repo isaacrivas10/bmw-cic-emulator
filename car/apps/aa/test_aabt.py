@@ -7,7 +7,7 @@ def ok(what, c):
 def put(p, t):
     p = R + p; os.makedirs(os.path.dirname(p), exist_ok=True); open(p, 'w').write(t)
 subprocess.check_call(['cc', '-g', '-std=gnu99', '-Wall', '-Wextra', '-fsanitize=address,undefined', '-DFIRST_MS=300', '-DAGAIN_MS=700', '-DSTANDS_MS=500', '-DTURN_MS=4000', '-o', D + '/aabt', HERE + '/aabt.c'])
-put('/dev/cicnet', 'en1 mac=024349430001 driver=1 link=0 queued=0\n'); put('/mnt/hbuser/cicapps/apps/wifi/wifi.conf', '# x\nname=CIC-test\npassword=secret words\nchannel=36\n'); put('/dev/shmem/x', '')
+put('/dev/cicnet', 'en1 mac=024349430001 driver=1 link=0 queued=0\n'); put('/mnt/hbuser/cicapps/apps/wifi/wifi.conf', '# x\nname=CIC-test\npassword=secret words\nchannel=36\n'); put('/dev/shmem/aabt.auto', '1\n')
 L = socket.socket(socket.AF_UNIX); L.bind(R + '/dev/shmem/bluetooth'); L.listen(8); L.settimeout(3)
 log = open(D + '/log', 'w'); P = subprocess.Popen([D + '/aabt'], env=dict(os.environ, AABT_ROOT=R), stdout=log, stderr=subprocess.STDOUT)
 KEEP = []
@@ -81,7 +81,7 @@ def get(C, want, t=4):          # until this one comes; the others are kept
         if l == want: return s
         C[l] = s
     return None
-ok('the page is told who is there', open(R + '/dev/shmem/aabt.phones').read() == 'now 1\n1 A phone\n3 Other\n')
+ok('the page is told who is there', open(R + '/dev/shmem/aabt.phones').read() == 'now 1\n1 A phone\n3 Other\nend\n')
 ev.send(b'here 3 Other\n'); C = anew(b'last 3 Other\n'); s = get(C, 'call 3 serial 1112'); ok('two phones here: the last one is called first', s is not None and 'call 1 serial 1112' not in C)
 aa = C['serve aa-wireless']; aa.send(b'connected 1 A phone\n'); ok('the other one asks first: let go, it is not its turn', closed(aa, 1)); q = get(C, 'last aa-wireless 3', 1); ok('and the record stays with the last one', q is not None)
 aa = C.get('serve aa-wireless') if closed(aa, .1) and 'x' in C else get(C, 'serve aa-wireless', 2); aa.send(b'connected 3 Other\n'); nr, m = msg(aa); ok('the last one asks: it gets it', nr == 1)
@@ -93,6 +93,11 @@ for i in range(12):              # the driver answers every call
     elif l.startswith('call'): break
     elif s: C[l] = s
 s = s if l == 'call 1 serial 1112' else None; ok('the last one is here but does not ask: the other one after its time (%.1f s)' % (time.time() - t0), s is not None and 2 < time.time() - t0 < 5)
+put('/dev/shmem/aabt.auto', '0\n'); C2 = anew(b'last 3 Other\n'); s = get(C2, 'call 3 serial 1112'); s.send(b'failed not here\n'); s = get(C2, 'call 1 serial 1112', 6); ok('autoconnect off: the last one is not here, and nobody else is called by itself', s is None)
+aa = C2['serve aa-wireless']; aa.send(b'connected 1 A phone\n'); ok('nor let in when it asks', closed(aa, 1))
+put('/dev/shmem/aabt.pick', '1\n'); s = get(C2, 'call 1 serial 1112', 4); ok('but when the user chooses it', s is not None)
+C2 = anew(b'last 0\n'); s = get(C2, 'call 1 serial 1112', 4) or get(C2, 'call 3 serial 1112', .1); ok('autoconnect off and no phone was ever the last one: the first may have it', s is not None)
+put('/dev/shmem/aabt.auto', '1\n'); C = anew(b'last 3 Other\n'); s = get(C, 'call 3 serial 1112'); s.send(b'failed not here\n'); get(C, 'call 1 serial 1112')
 aa = C.get('serve aa-wireless') or get(C, 'serve aa-wireless'); aa.send(b'connected 1 A phone\n'); nr, m = msg(aa); time.sleep(.5); ok('it asks: it gets it, and is the last one now', nr == 1 and open(R + '/dev/shmem/aabt.phones').read().startswith('now 1\n'))
 put('/dev/shmem/aabt.pick', '3\n'); C = {}; s = get(C, 'last aa-wireless 3', 3); ok('the user lets another phone take over: it is the last one from now on', s is not None and closed(aa, 1) and not os.path.exists(R + '/dev/shmem/aabt.pick')); s = get(C, 'call 3 serial 1112', 3); ok('and is called at once', s is not None)
 put('/dev/shmem/aabt.pick', '7\n'); time.sleep(.6); ok('a phone that nobody knows cannot be chosen', open(R + '/dev/shmem/aabt.phones').read().startswith('now 3\n'))

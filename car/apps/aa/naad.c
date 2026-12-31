@@ -441,7 +441,7 @@ static void settings_poll(int busy)
 /* ---------------- libcicaa ---------------- */
 typedef int (*fn_int)(void); typedef int (*fn_want)(int); typedef const char *(*fn_str)(void); typedef int (*fn_in)(int, int, int); typedef void (*fn_void)(void);
 typedef void (*fn_set)(int);
-static struct { fn_int start, busy, proj, call, speech; fn_str status, result; fn_in input; fn_void project; fn_set mic_hold, mic_conn, voice_conn; fn_want wireless; fn_int drop; } AA;
+static struct { fn_int start, busy, proj, call, speech; fn_str status, result; fn_in input; fn_void project; fn_set mic_hold, mic_conn, voice_conn; fn_want wireless, watch; fn_int drop, on_wifi; } AA;
 static int aa_load(void)
 {
     void *h = dlopen(AAP_LIB, RTLD_NOW);
@@ -450,6 +450,7 @@ static int aa_load(void)
     AA.status = (fn_str)dlsym(h, "cicaa_status"); AA.result = (fn_str)dlsym(h, "cicaa_result");
     AA.input = (fn_in)dlsym(h, "cicaa_input"); AA.proj = (fn_int)dlsym(h, "cicaa_projection"); AA.project = (fn_void)dlsym(h, "cicaa_project");
     AA.call = (fn_int)dlsym(h, "cicaa_call"); AA.wireless = (fn_want)dlsym(h, "cicaa_wireless"); AA.drop = (fn_int)dlsym(h, "cicaa_wireless_drop");
+    AA.watch = (fn_want)dlsym(h, "cicaa_watch"); AA.on_wifi = (fn_int)dlsym(h, "cicaa_on_wifi");
     /* speech is never played, the microphone never opened: both need an audio connection of the CIC that naad cannot ask for */
     AA.speech = (fn_int)dlsym(h, "cicaa_speech_want"); AA.mic_hold = (fn_set)dlsym(h, "cicaa_mic_hold");
     AA.mic_conn = (fn_set)dlsym(h, "cicaa_mic_connection"); AA.voice_conn = (fn_set)dlsym(h, "cicaa_voice_connection");
@@ -480,21 +481,36 @@ static void aabt_poll(long now)
 }
 /* the row "Phone", behind the settings: the phones that aabt knows; choosing one lets it take over.  Not in naa.conf: the Bluetooth driver keeps
  * the record of who was the last.  No row while no phone is known (or naad does not run) */
-static struct { int n, cur, dev[8]; char name[8][APPSET_VTXT]; } PH;
+static struct { int n, cur, dev[9]; char name[9][APPSET_VTXT]; } PH;        /* before any phone has used it: "-" as the first */
+static long over;               /* somebody takes over: a session is started until then, also with autoconnect = off and the page left */
+/* a session runs on Wi-Fi and a phone is plugged in: the cable goes first.  Only for one that was not there when the session began (it had its
+ * chance then, and is only charging).  cicaa_watch only reads the list of USB devices; the worker closes it when it opens the cable */
+static void cable_poll(int busy, long now)
+{
+    static int free_seen; int w;
+    if (!busy || !AA.on_wifi || !AA.watch || !AA.on_wifi()) { free_seen = 0; return; }
+    if ((w = AA.watch(1)) == 0) free_seen = 1;
+    else if (w > 0 && free_seen) { LOG("a phone on the cable: it takes over from the one on Wi-Fi"); free_seen = 0; over = now + 40000; AA.drop(); }
+}
+/* aabt lets another phone than the last one have its turn by itself only with autoconnect = on */
+static void auto_file(void) { static int was = -1; if (C.autoconnect != was) { was = C.autoconnect; put_txt("/dev/shmem/aabt.auto", was ? "1\n" : "0\n"); } }
 static void phone_row(void)
 {
-    AppSettings *st = &S->set; AppSet *e = &st->s[NSET]; FILE *f = fopen("/dev/shmem/aabt.phones", "r"); char l[80]; int now = 0, d, at, i; static int shown;
+    AppSettings *st = &S->set; AppSet *e = &st->s[NSET]; FILE *f = fopen("/dev/shmem/aabt.phones", "r"); char l[80]; int now = 0, d, at, i, whole = 0; static int shown;
     typeof(PH) p; memset(&p, 0, sizeof p); p.cur = -1;
-    if (f && aabt > 0) while (fgets(l, sizeof l, f) && p.n < 8) {
+    if (f && aabt > 0) while (fgets(l, sizeof l, f) && p.n < 9) {
         l[strcspn(l, "\r\n")] = 0;
-        if (sscanf(l, "now %d", &now) == 1) continue;
+        if (sscanf(l, "now %d", &now) == 1) { if (!now) { p.cur = p.n; strcpy(p.name[p.n++], "-"); } continue; }
+        if (!strcmp(l, "end")) whole = 1;
         if (sscanf(l, "%d%n", &d, &at) == 1) { if (d == now) p.cur = p.n; p.dev[p.n] = d; snprintf(p.name[p.n++], APPSET_VTXT, "%.15s", l[at] == ' ' && l[at + 1] ? l + at + 1 : "Phone"); }
     }
     if (f) fclose(f);
+    if (f && aabt > 0 && !whole) return;        /* it is being written */
+    if (p.n == 1 && !p.dev[0]) p.n = 0;         /* no phone is paired */
     if (p.cur < 0) p.cur = 0;
     if (shown && e->want_seq != e->ack_seq) {
         unsigned v = e->want;
-        if ((int)v < PH.n) { snprintf(l, sizeof l, "%d\n", PH.dev[v]); put_txt("/dev/shmem/aabt.pick", l); i = AA.drop ? AA.drop() : 0; LOG("SET phone = %d%s", PH.dev[v], i ? ": the session ends, it takes over" : ""); p.cur = v; }
+        if ((int)v < PH.n && PH.dev[v]) { snprintf(l, sizeof l, "%d\n", PH.dev[v]); put_txt("/dev/shmem/aabt.pick", l); i = AA.drop ? AA.drop() : 0; over = ms() + 40000; LOG("SET phone = %d%s", PH.dev[v], i ? ": the session ends, it takes over" : ""); p.cur = v; }
         e->ack_seq = e->want_seq;
     } else if (shown == (p.n > 0) && !memcmp(&p, &PH, sizeof p)) return;
     PH = p;
@@ -908,12 +924,13 @@ int main(int argc, char **argv)
         if (loaded) busy = AA.busy();
         if (loaded && AA.wireless && now >= t_air) {             /* a phone on the CIC's own Wi-Fi does not wait for the pause between two tries */
             t_air = now + 1000;
-            if (AA.wireless(busy || foc || C.autoconnect) && !busy) t_restart = now;
-            aabt_poll(now); phone_row();
+            if (over && (g_sess == SESS_VIDEO ? !AA.on_wifi || now > over - 35000 : now > over)) over = 0;
+            if (AA.wireless(busy || foc || C.autoconnect || over) && !busy) t_restart = now;
+            auto_file(); aabt_poll(now); phone_row(); cable_poll(busy, now);
         }
         settings_poll(busy);                                    /* choices from the page (shim) -> naa.conf + what applies now */
         if (loaded) {
-            if (!busy && (foc || C.autoconnect) && now >= t_restart) {   /* (re)start a session while the user is on the AA page
+            if (!busy && (foc || C.autoconnect || over) && now >= t_restart) {   /* (re)start a session while the user is on the AA page
                                                                             (autoconnect=on: also in the background, from boot on when the user set "Starts at boot") */
                 if (!fresh && (conf_changed() || g_dirty)) conf_load();  /* naa.conf edited: takes effect at this session */
                 fresh = 0; g_sess_logging = C.logging;

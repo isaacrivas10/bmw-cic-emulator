@@ -1,6 +1,7 @@
 /* aa_net.c -- Android Auto over the CIC's own Wi-Fi (car/apps/wifi): one TCP connection in place of the USB cable.  Compiled into
- * libcicaa beside aa_usb_qnx.c (wireless.patch), which asks here while it waits for a phone on the cable.  Whoever comes first, cable or
- * Wi-Fi, has the session; a phone that knocks during a session is turned away at once.
+ * libcicaa beside aa_usb_qnx.c (wireless.patch), which asks here while it waits for a phone on the cable.  The cable goes first, always: with a
+ * phone on it nobody is let in here (aa_net_hold), and one that is plugged in during a session on Wi-Fi takes it over (naad).  A phone that
+ * knocks during a session is turned away at once.
  *
  * Listens on 192.168.50.1 only (the Wi-Fi app's address: not on the cable network) and only with wireless = on in naa.conf.
  * While it listens and no session runs, /dev/shmem/aa-wireless says "PORT PID": cicbt (car/bluetooth) then tells phones about it. */
@@ -31,7 +32,7 @@
 #define SEND_S   10
 
 static pthread_mutex_t mx = PTHREAD_MUTEX_INITIALIZER;      /* guards ls, waiting, session */
-static int ls = -1, waiting, session, noted;
+static int ls = -1, waiting, session, noted, held;
 static int fd = -1;                                         /* the session's connection: worker thread only */
 static aa_log_fn LG;
 static long heard;
@@ -111,7 +112,9 @@ static int n_recv(void *ctx, unsigned char *b, int n, int timeout_ms)
 }
 
 /* the worker waits for a phone from now on (1), or no longer (0) */
-void aa_net_wait(aa_log_fn lg, int on) { LG = lg; pthread_mutex_lock(&mx); waiting = on; if (on) { session = 0; note(listening()); } pthread_mutex_unlock(&mx); }
+void aa_net_wait(aa_log_fn lg, int on) { LG = lg; pthread_mutex_lock(&mx); waiting = on; if (on) { int l = listening(); session = 0; note(l && !held); } pthread_mutex_unlock(&mx); }
+
+void aa_net_hold(int on) { pthread_mutex_lock(&mx); held = on; if (on) note(0); pthread_mutex_unlock(&mx); }       /* one that knocks meanwhile waits at the door: it is taken, or turned away when the cable has it */
 
 /* worker, while it waits: up to ms for a phone on Wi-Fi.  1: there is one, *t is its connection */
 int aa_net_take(aa_log_fn lg, aa_status_fn st, int ms, aa_transport_t *t)
@@ -134,9 +137,14 @@ int aa_net_take(aa_log_fn lg, aa_status_fn st, int ms, aa_transport_t *t)
     return 1;
 }
 
-void aa_net_session(void) { pthread_mutex_lock(&mx); waiting = 0; session = 1; note(0); pthread_mutex_unlock(&mx); }       /* a phone on the cable was first */
-void aa_net_close(void) { pthread_mutex_lock(&mx); if (fd >= 0) close(fd); fd = -1; waiting = 0; session = 0; pthread_mutex_unlock(&mx); }
-/* naad: the user lets another phone take over.  1: a session on Wi-Fi ran and ends now; one on the cable goes on */
+void aa_net_session(void) { pthread_mutex_lock(&mx); waiting = 0; session = 1; held = 0; note(0); pthread_mutex_unlock(&mx); }       /* a phone on the cable has it */
+void aa_net_close(void) { pthread_mutex_lock(&mx); if (fd >= 0) close(fd); fd = -1; waiting = 0; session = 0; held = 0; pthread_mutex_unlock(&mx); }
+/* sessions on the cable in a row in which the phone did not even begin (stage 0 or 1 of 7) */
+static int bad;
+void aa_net_result(int stage) { if (stage < 0 || (stage > 1 && fd < 0)) bad = 0; else if (fd < 0) bad++; }      /* worker thread only, before aa_usb_close */
+int aa_net_bad_cable(void) { return bad >= 2; }
+int cicaa_on_wifi(void) { int r; pthread_mutex_lock(&mx); r = session && fd >= 0; pthread_mutex_unlock(&mx); return r; }
+/* naad: another phone takes over (the user's choice, or one on the cable).  1: a session on Wi-Fi ran and ends now; one on the cable goes on */
 int cicaa_wireless_drop(void) { int r; pthread_mutex_lock(&mx); if ((r = session && fd >= 0)) shutdown(fd, SHUT_RDWR); pthread_mutex_unlock(&mx); return r; }
 
 /* naad, once a second.  1: a phone waits on Wi-Fi and no session runs: start one now.  want = 0: a session would not be started now */
