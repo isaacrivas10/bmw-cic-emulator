@@ -528,3 +528,10 @@ Run from RAM, owner present; 1280x480, each figure includes the flip (15 to 16 m
 - **Gate G3 (user, 2026-12-27):** coding may be written on the car with `cic car coding`; the code no longer treats the car differently, except that the user confirms at a terminal and the change is noted in `CIC-CHANGES.md`.
 - 14 more features of the six files, known to `codingtool` and not to HmiMain (`firmware/tools/cafd/params-codingtool.json`), are read and set too: 642 in all. With them every bit of the car's six files has a name or is marked unused. Whether changing one shows on the screen is UNTESTED.
 - **Other control units (open, later at the car):** their coding is not in the CIC. First step: a read-only scan through the gateway that lists the units and backs up their coding. Names of their options: none yet, the CAFD files of PSdZ are encrypted.
+
+## Wi-Fi and Bluetooth on a USB stick, own drivers (2026-12-30 and 31; branch `wifi`)
+
+- **PROVEN-HW (2026-12-31, gate G4, by hand, user present):** our module `devn-cicnet.so` loads into the car's running `io-net` next to BMW's drivers and `lsm-ipfilter-v4.so`; `io-net`, `io-usb` and HmiMain stay the same processes; after a restart nothing of it is left.
+- **PROVEN-HW:** `cicwlan` drives the RTL8821CU stick at the glovebox USB port (the CIC's own port): radio ready after 3.8 s, a phone joined, 3.7 to 5.8 Mbit/s down, 4.9 and 5.1 up, back by itself after unplugging. The processor is the limit; cicwlan takes up to 48 % of it at full speed.
+- **PROVEN-EMU with a real phone:** pairing, reconnecting after a restart, wireless Android Auto, a new app with an old pairing (`car/bluetooth/README.md`).
+- **UNTESTED in the car:** Bluetooth on the stick, wireless Android Auto, calls through the Combox while our stick is known to the phone as a headset, the stick and a cable phone together (needs a hub).

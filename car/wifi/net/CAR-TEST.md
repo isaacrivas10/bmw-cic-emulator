@@ -62,6 +62,9 @@ while the script watches (both work with the same driver in other runs).
 - Data waited 22 to 46 ms on average for the dozing phone, 56 ms at most.
 - Stick pulled out, put back 20 s later: noticed, found, radio ready after 3.5 s; the menu went on.
 - Once the chip did not take a new beacon; tried again, nobody lost the connection (the fault that used to restart the radio, so it happens in the car too).
+- Reboot of the CIC by the user (instead of `stop`), stick out: a normal start, our module not loaded. `clean`: GO, the test folder is gone.
+
+**Part A is finished.** Before part B: the encryption in the stick instead of in the processor.
 
 ## Part B: as apps (only after part A was good, on your separate go)
 
