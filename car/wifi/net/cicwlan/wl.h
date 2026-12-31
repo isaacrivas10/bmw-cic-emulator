@@ -40,6 +40,7 @@ struct wl_sta {
     uint64_t replay;                                       /* counter of our last handshake message */
     uint64_t tx_pn;                                        /* packet number of our last encrypted frame; never goes back */
     uint64_t rx_pn[17];                                    /* highest packet number accepted, per traffic class (16 = none) */
+    uint8_t  hw;                                           /* the chip has its key */
     uint8_t  has_ip;                                       /* it asked for its address (DHCP) */
     uint16_t psq_len[WL_PSQ];
     uint8_t  psq[WL_PSQ][WL_ETH_MAX];
@@ -49,10 +50,13 @@ struct wl_flow { uint8_t used, sta, proto; uint16_t cic_port, sta_port; uint32_t
 
 struct wl;
 struct wl_ops {
-    void (*air)(struct wl *w, const uint8_t *frame, unsigned len);     /* one 802.11 frame to send (no checksum at the end) */
+    void (*air)(struct wl *w, const uint8_t *frame, unsigned len, int seal);        /* one 802.11 frame to send (no checksum at the end); seal: the
+                                                                        * chip is to encrypt it: the 8 bytes with the packet number are there, the check value is not */
     void (*up)(struct wl *w, const uint8_t *eth, unsigned len);        /* one Ethernet frame for the CIC */
     void (*beacon)(struct wl *w, const uint8_t *frame, unsigned len);  /* the beacon changed (first time, and the sleepers' map) */
     void (*rng)(struct wl *w, uint8_t *out, unsigned len);             /* random bytes */
+    int  (*key)(struct wl *w, unsigned nr, const uint8_t *mac, const uint8_t *tk);    /* the chip encrypts and opens this device's frames from now on: 0;
+                                                                        * else we do it (as without this function).  NR: its place in the table */
 };
 
 struct wl_stats {
@@ -66,6 +70,7 @@ struct wl_stats {
 
 struct wl {
     struct wl_ops ops;
+    int      opened;                                       /* the frame in hand comes from wl_rx_opened */
     uint32_t now;                                          /* of the last call from outside */
     void    *user;
     char     ssid[33]; uint8_t ssid_len;
@@ -87,6 +92,8 @@ struct wl {
 int  wl_init(struct wl *w, const struct wl_ops *ops, const char *ssid, const uint8_t pmk[32], const uint8_t bssid[6],
              unsigned channel, const uint16_t *ports, unsigned nports);       /* 0, or -1 for a setting we refuse */
 void wl_rx(struct wl *w, const uint8_t *frame, unsigned len, uint32_t now);   /* a frame from the air */
+void wl_rx_opened(struct wl *w, const uint8_t *frame, unsigned len, uint32_t now);        /* one that the chip has decrypted and found genuine; packet number and
+                                                                              * check value are still in it */
 void wl_down(struct wl *w, const uint8_t *eth, unsigned len, uint32_t now);   /* a frame from the CIC */
 unsigned wl_ports_read(const char *text, uint16_t *ports, unsigned *n);       /* gate.c */
 void wl_ports(struct wl *w, const uint16_t *ports, unsigned n);

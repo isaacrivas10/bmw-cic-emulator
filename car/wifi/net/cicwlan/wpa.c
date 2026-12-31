@@ -184,7 +184,9 @@ rsn_ok:
     hmac_sha1(s->kck, 16, copy, total, mic);
     if (!same(mic, e + 81, 16)) { w->st.mic_wrong++; return; }
     memcpy(s->tk, s->ntk, 16);                          /* the one place where a key goes into use */
-    s->tx_pn = 0;
+    /* s->tx_pn goes on counting, also with a new key (a device's own count begins anew, so any higher number is good): frames numbered under the
+     * old key may still wait in the chip and go out with the new one, and no number may be used twice with a key */
+    s->hw = w->ops.key && !w->ops.key(w, s - w->sta, s->mac, s->tk);
     memset(s->rx_pn, 0, sizeof s->rx_pn);
     s->wpa = WPA_DONE;
     wpa_forget(s);

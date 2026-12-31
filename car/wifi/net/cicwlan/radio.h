@@ -19,7 +19,7 @@
 /* main.c gives: */
 void app_radio_up(void);                               /* the radio sends and receives: start the access point */
 void app_radio_down(void);                             /* it is gone or failed */
-void app_rx(const uint8_t *frame, unsigned len);       /* one 802.11 frame from the air */
+void app_rx(const uint8_t *frame, unsigned len, int opened);       /* one 802.11 frame from the air; opened: decrypted and checked by the chip */
 void app_log(const char *fmt, ...);
 void app_beat(void);                                   /* main thread: still working (starting the stick takes long) */
 unsigned app_channel(void);
@@ -30,7 +30,8 @@ const uint8_t *app_firmware(unsigned *len);
 int  radio_setup(int coid);                            /* start looking for it; 0 or -1 */
 void radio_pulse(int value);                           /* main thread, for each PULSE_RADIO */
 void radio_tick(void);                                 /* main thread, ten times a second */
-int  radio_tx(const uint8_t *frame, unsigned len);     /* data frames are collected: radio_flush() sends them */
+int  radio_tx(const uint8_t *frame, unsigned len, int seal);     /* data frames are collected: radio_flush() sends them; seal: the chip encrypts it */
+int  radio_key(unsigned nr, const uint8_t mac[6], const uint8_t tk[16]);           /* 0: the chip has it */
 void radio_flush(void);                                /* after each round of the main loop */
 int  radio_room(void);                                 /* 0: busy, no more frames from the CIC now; PULSE_RADIO comes when there is room */
 int  radio_beacon(const uint8_t *frame, unsigned len);

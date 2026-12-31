@@ -68,7 +68,7 @@ void radio_pulse(int value)
         if (g && T.up) { T.up = 0; app_radio_down(); }
         if (c && !T.up) { T.up = 1; app_radio_up(); }
         if (!c && !g && !len) return;
-        if (len && T.up) app_rx(f, len);
+        if (len && T.up) app_rx(f, len, 0);
     }
 }
 
@@ -82,7 +82,8 @@ static int out(int kind, const uint8_t *frame, unsigned len)
     b[0] = (len + 1) >> 8; b[1] = len + 1; b[2] = kind; memcpy(b + 3, frame, len);
     return write(s, b, 3 + len) == (int)(3 + len) ? 0 : -1;
 }
-int  radio_tx(const uint8_t *frame, unsigned len) { return T.up ? out(0, frame, len) : -1; }
+int  radio_key(unsigned nr, const uint8_t mac[6], const uint8_t tk[16]) { return -1; }
+int  radio_tx(const uint8_t *frame, unsigned len, int seal) { return T.up ? out(0, frame, len) : -1; }
 void radio_flush(void) { }
 void radio_report(char *out, unsigned size) { if (size) *out = 0; }
 int  radio_room(void) { return 1; }

@@ -79,13 +79,17 @@ static void send_reason(struct wl *w, unsigned subtype, const uint8_t *to, unsig
     uint8_t b[26];
     unsigned n = hdr(w, b, subtype, to);
     b[n++] = reason; b[n++] = 0;
-    w->ops.air(w, b, n);
+    w->ops.air(w, b, n, 0);
 }
 
 void sta_free(struct wl *w, struct wl_sta *s, int tell, unsigned reason)
 {
     if (s->state == WL_FREE) return;
     if (tell) send_reason(w, 0xc0, s->mac, reason);
+    if (s->hw) {                                        /* frames for it may still wait in the chip: they go out with a key nobody has, never without one */
+        uint8_t k[16];
+        w->ops.rng(w, k, 16); w->ops.key(w, s - w->sta, s->mac, k);
+    }
     memset(s, 0, sizeof *s);                            /* keys included */
 }
 
@@ -143,7 +147,7 @@ static void assoc_resp(struct wl *w, int re, const uint8_t *to, unsigned status,
     b[n++] = status; b[n++] = 0;
     b[n++] = aid; b[n++] = 0xc0;
     memcpy(b + n, RATES, sizeof RATES); n += sizeof RATES;
-    w->ops.air(w, b, n);
+    w->ops.air(w, b, n, 0);
 }
 
 void mlme_rx(struct wl *w, const uint8_t *f, unsigned len, uint32_t now)
@@ -169,7 +173,7 @@ void mlme_rx(struct wl *w, const uint8_t *f, unsigned len, uint32_t now)
         if (!ssid_ok || answers >= ANSWERS_PER_TICK) return;
         answers++;
         w->st.probes_answered++;
-        w->ops.air(w, b, mlme_beacon(w, b, 1, sa));
+        w->ops.air(w, b, mlme_beacon(w, b, 1, sa), 0);
         return;
     }
     if (memcmp(f + 4, w->bssid, 6) || memcmp(f + 16, w->bssid, 6)) { w->st.rx_notours++; return; }
@@ -188,7 +192,7 @@ void mlme_rx(struct wl *w, const uint8_t *f, unsigned len, uint32_t now)
          * frame with its address.  Only a finished new handshake (wpa.c) replaces its keys. */
         i = hdr(w, b, 0xb0, sa);
         b[i++] = 0; b[i++] = 0; b[i++] = 2; b[i++] = 0; b[i++] = status; b[i++] = 0;
-        w->ops.air(w, b, i);
+        w->ops.air(w, b, i, 0);
         return;
     case 0x00: case 0x20: {                             /* association, or again */
         unsigned fixed = sub == 0x20 ? 10 : 4;

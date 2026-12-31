@@ -21,14 +21,43 @@ static void op_air(struct wl *w, const uint8_t *f, unsigned len) { (void)w; OK(l
 static void op_up(struct wl *w, const uint8_t *f, unsigned len) { (void)w; OK(len >= 14 && len <= WL_ETH_MAX); if (nup < 256 && len <= WL_ETH_MAX) { memcpy(up[nup], f, len); uplen[nup++] = len; } }
 static void op_bcn(struct wl *w, const uint8_t *f, unsigned len) { (void)w; OK(len <= sizeof bcn); memcpy(bcn, f, len); bcnlen = len; nbcn++; }
 static void op_rng(struct wl *w, uint8_t *o, unsigned len) { (void)w; while (len--) { rngstate = rngstate * 1664525u + 1013904223u; *o++ = rngstate >> 24; } }
-static const struct wl_ops OPS = { op_air, op_up, op_bcn, op_rng };
+/* everything runs twice: we encrypt; and a pretend chip does it (HW), as the real one: it finds the key by the other side's address, adds the check
+ * value, drops what is forged, and hands over what it has opened with packet number and check value still in it */
+static int HW, keys; static struct { uint8_t mac[6], tk[16]; int on; } CAM[WL_NSTA];
+static int op_key(struct wl *w, unsigned nr, const uint8_t *mac, const uint8_t *tk) { (void)w; if (!HW) return -1; OK(nr < WL_NSTA && tk); memcpy(CAM[nr].mac, mac, 6); memcpy(CAM[nr].tk, tk, 16); CAM[nr].on = 1; keys++; return 0; }
+static int cam(const uint8_t *mac) { int i; for (i = 0; i < WL_NSTA; i++) if (CAM[i].on && !memcmp(CAM[i].mac, mac, 6)) return i; return -1; }
+static void op_air2(struct wl *w, const uint8_t *f, unsigned len, int seal)
+{
+    uint8_t b[WL_AIR_MAX]; const uint8_t *q = f + 24; int k, r;
+    if (!seal) { op_air(w, f, len); return; }
+    OK(HW && f[0] == 0x08 && (f[1] & 0x40) && len > 32 && q[2] == 0 && q[3] == 0x20 && (k = cam(f + 4)) >= 0); if ((k = cam(f + 4)) < 0) return;
+    memcpy(b, f, 24); memcpy(b + 24, f + 32, len - 32);
+    r = ccmp_encrypt(CAM[k].tk, q[0] | (uint64_t)q[1] << 8 | (uint64_t)q[4] << 16 | (uint64_t)q[5] << 24 | (uint64_t)q[6] << 32 | (uint64_t)q[7] << 40, b, 24, len - 8, sizeof b);
+    OK(r == (int)len + 8 && !memcmp(b, f, 32)); op_air(w, b, r);
+}
+static const struct wl_ops OPS = { op_air2, op_up, op_bcn, op_rng, op_key };
+static void sim_rx(struct wl *w, const uint8_t *f, unsigned len, uint32_t now)
+{
+    uint8_t b[WL_AIR_MAX]; unsigned hdr = 24; int k, r; uint64_t pn;
+    if (len <= WL_AIR_MAX && len >= 24 && (f[0] & 0x0c) == 0x08 && !(f[0] & 0x43) && (f[1] & 0x40) && !(f[1] & 0x04) && (k = cam(f + 10)) >= 0) {
+        if (f[0] & 0x80) hdr += f[1] & 0x80 ? 6 : 2;
+        if (len >= hdr + 16) {
+            memcpy(b, f, len);
+            if ((r = ccmp_decrypt(CAM[k].tk, b, hdr, len, &pn)) < 0) { struct wl_sta *s = sta_find(w, f + 10); if (s) s->t_heard = now; w->st.rx_mic_bad++; return; }
+            memmove(b + hdr + 8, b + hdr, r - hdr); memcpy(b, f, hdr + 8); memset(b + len - 8, 0xee, 8);
+            wl_rx_opened(w, b, len, now); return;
+        }
+    }
+    wl_rx(w, f, len, now);
+}
+#define wl_rx sim_rx
 static void clr(void) { nair = nup = 0; }
 static void tick_to(uint32_t t) { while (T < t) { T += 100; wl_tick(&W, T); } }
 
 static const uint8_t BSSID[6] = { 0x02, 0x43, 0x49, 0x43, 0x00, 0x01 }, BC[6] = { 255, 255, 255, 255, 255, 255 };
 static uint8_t PMK[32], PMK_WRONG[32];
 static const uint16_t PORTS[] = { 22, 20080 };
-static void fresh(void) { OK(wl_init(&W, &OPS, "test net", PMK, BSSID, 36, PORTS, 2) == 0); clr(); T = 1000; }
+static void fresh(void) { memset(CAM, 0, sizeof CAM); OK(wl_init(&W, &OPS, "test net", PMK, BSSID, 36, PORTS, 2) == 0); clr(); T = 1000; }
 
 static void hex(uint8_t *o, const char *s) { unsigned v; while (*s && sscanf(s, "%2x", &v) == 1) { *o++ = v; s += 2; } }
 
@@ -219,7 +248,7 @@ static unsigned mk_dhcp(struct phone *p, uint8_t *e, unsigned type, uint32_t wan
     return mk_ip(e, BC, p->mac, 0, 0xffffffffu, 17, u, sizeof u);
 }
 
-int main(void)
+static void all(void)
 {
     struct phone ph[6], *a = &ph[0], *b = &ph[1];
     uint8_t f[WL_AIR_MAX + 64], e[WL_ETH_MAX + 64], t[1600], x[64], x2[WL_ETH_MAX + 64];
@@ -498,7 +527,7 @@ int main(void)
       tick_to(T + 5000); ph_eth(a, e, n); OK(nup == 3);
       /* the phone itself lost its keys and joins again: new keys, counters from the start */
       { struct phone again; ph_init(&again, 1); memset(again.snonce, 0x99, 32);
-        OK(ph_join(&again) && W.st.rekeyed == 1 && W.st.joined == 1 && memcmp(tk, W.sta[0].tk, 16) && W.sta[0].tx_pn == 0);
+        OK(ph_join(&again) && W.st.rekeyed == 1 && W.st.joined == 1 && memcmp(tk, W.sta[0].tk, 16));
         k = nup; ph_eth(a, e, n); OK(nup == k);                                        /* the old key is dead */
         again.idx = 0; ph_eth(&again, e, n); OK(nup == k + 1); } }
     { struct phone s5; ph_init(&s5, 9); n = mk_ip(e, BSSID, s5.mac, IP(a), WL_CIC_IP, 1, t, 16); clr(); ph_eth(&s5, e, n);
@@ -593,6 +622,25 @@ int main(void)
     tick_to(T + 10100); OK(!ph_last(a, 0x48, &n) && nbcn == 1 && bcn[bcnlen - 23] == 0x02 && W.sta[0].probe_pending);
     clr();
     { uint32_t heard = W.sta[0].t_heard; wl_rx(&W, x, 16, T); OK(nair == 1 && air[0][0] == 0x48 && W.sta[0].t_heard != heard); for (i = 0; i < 52; i++) wl_tick(&W, T += 100); OK(nbcn == 2 && bcn[bcnlen - 23] == 0); }
+
+}
+
+int main(void)
+{
+    all(); HW = 1; printf("\nthe same with a chip that encrypts:\n"); all(); OK(keys > 10);
+#undef wl_rx
+    CASE("the chip's word counts only for a device whose key it has; a device that leaves: its key is overwritten, not left out; a new key: the numbers go on");
+    { struct phone p, *a = &p; uint8_t f[200], e[200], t[60] = { 0 }; unsigned n, bad; uint64_t pn; int k = keys;
+      fresh(); ph_init(a, 1); OK(ph_join(a) && W.sta[0].hw && keys == k + 1 && !memcmp(CAM[0].tk, W.sta[0].tk, 16));
+      memset(f, 0, sizeof f); f[0] = 0x08; f[1] = 0x41; memcpy(f + 4, BSSID, 6); memcpy(f + 10, a->mac, 6); memcpy(f + 16, BSSID, 6); f[24] = 200; f[27] = 0x20; memcpy(f + 32, "\xaa\xaa\x03\0\0\0\x08\x06", 8);
+      bad = W.st.rx_mic_bad; pn = W.sta[0].rx_pn[16]; wl_rx_opened(&W, f, 100, T); OK(W.st.rx_mic_bad == bad && W.sta[0].rx_pn[16] == 200 && pn < 200); wl_rx_opened(&W, f, 100, T); OK(W.st.rx_replay > 0 && W.sta[0].rx_pn[16] == 200);
+      for (n = 0; n < 60; n++) wl_rx_opened(&W, f, n, T);
+      f[24] = 201; W.sta[0].hw = 0; bad = W.st.rx_mic_bad; wl_rx_opened(&W, f, 100, T); OK(W.st.rx_mic_bad == bad + 1 && W.sta[0].rx_pn[16] == 200); W.sta[0].hw = 1;
+      wl_rx(&W, f, 100, T); OK(W.st.rx_mic_bad == bad + 2);              /* not opened by the chip: checked by us, and it is not genuine */
+      n = mk_ip(e, a->mac, BSSID, WL_CIC_IP, IP(a), 1, t, 8); wl_down(&W, e, n, T); wl_down(&W, e, n, T); pn = W.sta[0].tx_pn; OK(pn >= 2);
+      { struct phone again; uint8_t was[16]; memcpy(was, CAM[0].tk, 16); ph_init(&again, 1); memset(again.snonce, 0x99, 32); OK(ph_join(&again) && W.st.rekeyed == 1 && memcmp(was, CAM[0].tk, 16) && !memcmp(CAM[0].tk, W.sta[0].tk, 16) && W.sta[0].tx_pn >= pn); clr(); wl_down(&W, e, n, T); OK(nair == 1 && W.sta[0].tx_pn > pn); }
+      { uint8_t was[16]; memcpy(was, CAM[0].tk, 16); k = keys; sta_free(&W, &W.sta[0], 0, 0); OK(keys == k + 1 && CAM[0].on && memcmp(CAM[0].tk, was, 16)); }
+    }
 
     printf(fails ? "FAILED: %d of %d checks\n" : "access point logic: all %d checks ok\n", fails ? fails : checks, checks);
     return fails != 0;

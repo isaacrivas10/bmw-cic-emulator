@@ -348,12 +348,13 @@ void radio_pulse(int value)
             clock_gettime(CLOCK_MONOTONIC, &t0);
             if (e.len <= RX_SIZE && R.up)
                 for (off = 0, guard = 0; guard < 64 && (at = off, r = chip_rx_next(R.buf_in[e.n], e.len, &off, &f, &flen)) >= 0; guard++) {
-                    if (r == 1) {
+                    if (r == 4) { R.chip.bad_seal++; continue; }
+                    if (r == 1 || r == 3) {
                         if (flen > 1000) {
                             unsigned rate = R.buf_in[e.n][at + 12] & 0x7f;
                             R.rx_big++; R.rx_again += (f[1] & 0x08) != 0; R.rx_rate[rate >= 4 && rate < 12 ? rate - 4 : 8]++;
                         }
-                        R.rx_frames++; app_rx(f, flen);
+                        R.rx_frames++; app_rx(f, flen, r == 3);
                     } else { R.rx_other++; if (r == 2) chip_message(&R.chip, f, flen); }
                 }
             clock_gettime(CLOCK_MONOTONIC, &t1);
@@ -378,7 +379,14 @@ void radio_tick(void)
     if (R.retry_in && --R.retry_in == 0) start();
 }
 
-int radio_tx(const uint8_t *frame, unsigned len)
+int radio_key(unsigned nr, const uint8_t mac[6], const uint8_t tk[16])
+{
+    if (!R.up || R.broken) return -1;
+    if (chip_key(&R.chip, nr, mac, tk)) { R.broken = 1; return -1; }
+    return 0;
+}
+
+int radio_tx(const uint8_t *frame, unsigned len, int seal)
 {
     if (!R.up || R.broken) return -1;
     if (!chip_is_data(frame)) {
@@ -394,7 +402,7 @@ int radio_tx(const uint8_t *frame, unsigned len)
             if (i == TX_N) { R.tx_full++; return -1; }  /* like any network that is full: this frame is lost */
             R.cur = i;
         }
-        if (!chip_bundle_add(&R.tx[R.cur].b, frame, len)) break;
+        if (!chip_bundle_add(&R.tx[R.cur].b, frame, len, seal)) break;
         if (!R.tx[R.cur].b.n) return -1;    /* a length we never send */
         if (tx_submit()) { R.broken = 1; return -1; }
     }

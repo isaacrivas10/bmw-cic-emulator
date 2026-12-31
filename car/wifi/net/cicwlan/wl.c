@@ -69,5 +69,6 @@ void wl_rx(struct wl *w, const uint8_t *f, unsigned len, uint32_t now)
     }
 }
 
+void wl_rx_opened(struct wl *w, const uint8_t *f, unsigned len, uint32_t now) { w->opened = 1; wl_rx(w, f, len, now); w->opened = 0; }
 void wl_down(struct wl *w, const uint8_t *eth, unsigned len, uint32_t now) { w->now = now; gate_down(w, eth, len, now); }
 void wl_tick(struct wl *w, uint32_t now) { w->now = now; mlme_tick(w, now); }

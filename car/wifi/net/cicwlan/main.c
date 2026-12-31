@@ -84,14 +84,15 @@ const uint8_t *app_mac(void) { return A.mac; }
 const uint8_t *app_firmware(unsigned *len) { *len = A.fwlen; return A.fw; }
 
 /* ---- what wl.c sends out ---- */
-static void op_air(struct wl *w, const uint8_t *f, unsigned len) { w->st.air_tx++; radio_tx(f, len); }
+static void op_air(struct wl *w, const uint8_t *f, unsigned len, int seal) { w->st.air_tx++; radio_tx(f, len, seal); }
+static int  op_key(struct wl *w, unsigned nr, const uint8_t *mac, const uint8_t *tk) { return radio_key(nr, mac, tk); }
 static void op_up(struct wl *w, const uint8_t *e, unsigned len) { if (write(A.node, e, len) < 0) A.up_fail++; }
 static void op_beacon(struct wl *w, const uint8_t *f, unsigned len) { radio_beacon(f, len); }
 static void op_rng(struct wl *w, uint8_t *o, unsigned len)
 {
     if (mbedtls_ctr_drbg_random(&A.drbg, o, len)) { app_log("no random numbers: stopping"); _exit(3); }    /* never a key from zeros */
 }
-static const struct wl_ops OPS = { op_air, op_up, op_beacon, op_rng };
+static const struct wl_ops OPS = { op_air, op_up, op_beacon, op_rng, op_key };
 
 static void link_set(int up) { devctl(A.node, CICNET_SET_LINK, &up, sizeof up, NULL); }
 
@@ -113,7 +114,7 @@ void app_radio_down(void)
     app_log("radio off: the devices have to join again when it is back");
 }
 
-void app_rx(const uint8_t *frame, unsigned len) { if (A.up) wl_rx(&W, frame, len, now_ms()); }
+void app_rx(const uint8_t *frame, unsigned len, int opened) { if (A.up) (opened ? wl_rx_opened : wl_rx)(&W, frame, len, now_ms()); }
 
 /* ---- start ---- */
 static int die(const char *fmt, ...)

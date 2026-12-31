@@ -17,7 +17,7 @@ static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
 void app_radio_up(void) { up = 1; }
 void app_radio_down(void) { up = 0; printf("radio down\n"); }
 static unsigned back, wrong, next, gaps; static double t_back;
-void app_rx(const uint8_t *f, unsigned len) { if (!memcmp(f + 4, mac, 6)) { unsigned s = f[22] >> 4 | f[23] << 4; back++; if (len != 1564 || f[1000] != 0x5a) wrong++; if (s != next) { if (gaps++ < 12) printf("  after %u came %u\n", next - 1, s); } next = s + 1; t_back = now(); } }
+void app_rx(const uint8_t *f, unsigned len, int opened) { if (!memcmp(f + 4, mac, 6)) { unsigned s = f[22] >> 4 | f[23] << 4; back++; if (len != 1564 || f[1000] != 0x5a) wrong++; if (s != next) { if (gaps++ < 12) printf("  after %u came %u\n", next - 1, s); } next = s + 1; t_back = now(); } }
 void app_log(const char *fmt, ...) { va_list a; va_start(a, fmt); vprintf(fmt, a); va_end(a); printf("\n"); fflush(stdout); }
 void app_beat(void) { }
 unsigned app_channel(void) { return 36; }
@@ -40,7 +40,7 @@ static int loop(int ch, uint8_t *f, unsigned want, int nm, char **m)
         if (p.code == PULSE_TICK) radio_tick();
         if (!up) continue;
         if (!set) { v = strtoul(m[k], NULL, 16); io_ctl(NULL, 0, 0x0103, &v, 1); set = 1; n = back = wrong = next = gaps = 0; t0 = now(); }
-        while (n < want && radio_room() && n - next < window) { f[22] = n << 4; f[23] = n >> 4; radio_tx(f, 1564); n++; }
+        while (n < want && radio_room() && n - next < window) { f[22] = n << 4; f[23] = n >> 4; radio_tx(f, 1564, 0); n++; }
         radio_flush();
         if ((back >= want || now() - t0 > (getenv("SECS") ? atoi(getenv("SECS")) : 4) * 1e3)) {
             printf("mode %s: sent %u, back %u (damaged %u) in %.0f ms = %.1f Mbit/s\n", m[k], n, back, wrong, t_back - t0, back ? back * 1500 * 8 / (t_back - t0) / 1e3 : 0);
@@ -85,7 +85,7 @@ int main(int argc, char **argv)
 #else
         while (n < want && radio_room()) {
 #endif
-            f[22] = n << 4; f[23] = n >> 4; if (radio_tx(f, sizeof f)) { printf("radio_tx failed at %u\n", n); break; } n++; }
+            f[22] = n << 4; f[23] = n >> 4; if (radio_tx(f, sizeof f, 0)) { printf("radio_tx failed at %u\n", n); break; } n++; }
 #ifndef OLD
         radio_flush();
 #endif

@@ -21,6 +21,14 @@ static unsigned ccmp_aad(const uint8_t *f, unsigned hdr, uint64_t pn, uint8_t *a
     return n;
 }
 
+static void pn_put(uint8_t *p, uint64_t pn) { p[0] = (uint8_t)pn; p[1] = (uint8_t)(pn >> 8); p[2] = 0; p[3] = 0x20; p[4] = (uint8_t)(pn >> 16); p[5] = (uint8_t)(pn >> 24); p[6] = (uint8_t)(pn >> 32); p[7] = (uint8_t)(pn >> 40); }
+static int pn_get(const uint8_t *p, uint64_t *pn)       /* -1: not our pairwise key, number 0, with the long packet number */
+{
+    if ((p[3] & 0xe0) != 0x20 || p[2] != 0) return -1;
+    *pn = p[0] | (uint64_t)p[1] << 8 | (uint64_t)p[4] << 16 | (uint64_t)p[5] << 24 | (uint64_t)p[6] << 32 | (uint64_t)p[7] << 40;
+    return 0;
+}
+
 int ccmp_encrypt(const uint8_t tk[16], uint64_t pn, uint8_t *f, unsigned hdr, unsigned len, unsigned cap)
 {
     mbedtls_ccm_context c;
@@ -32,8 +40,7 @@ int ccmp_encrypt(const uint8_t tk[16], uint64_t pn, uint8_t *f, unsigned hdr, un
     plen = len - hdr;
     f[1] |= 0x40;
     memmove(f + hdr + 8, f + hdr, plen);
-    f[hdr] = (uint8_t)pn; f[hdr + 1] = (uint8_t)(pn >> 8); f[hdr + 2] = 0; f[hdr + 3] = 0x20;
-    f[hdr + 4] = (uint8_t)(pn >> 16); f[hdr + 5] = (uint8_t)(pn >> 24); f[hdr + 6] = (uint8_t)(pn >> 32); f[hdr + 7] = (uint8_t)(pn >> 40);
+    pn_put(f + hdr, pn);
     an = ccmp_aad(f, hdr, pn, aad, nonce);
     mbedtls_ccm_init(&c);
     r = mbedtls_ccm_setkey(&c, MBEDTLS_CIPHER_ID_AES, tk, 128);
@@ -51,8 +58,7 @@ int ccmp_decrypt(const uint8_t tk[16], uint8_t *f, unsigned hdr, unsigned len, u
     int r;
 
     if (hdr < 24 || len < hdr + 16) return -1;
-    if ((f[hdr + 3] & 0xe0) != 0x20 || f[hdr + 2] != 0) return -1;     /* our pairwise key is number 0, with the long packet number */
-    pn = f[hdr] | (uint64_t)f[hdr + 1] << 8 | (uint64_t)f[hdr + 4] << 16 | (uint64_t)f[hdr + 5] << 24 | (uint64_t)f[hdr + 6] << 32 | (uint64_t)f[hdr + 7] << 40;
+    if (pn_get(f + hdr, &pn)) return -1;
     plen = len - hdr - 16;
     an = ccmp_aad(f, hdr, pn, aad, nonce);
     mbedtls_ccm_init(&c);
@@ -76,7 +82,7 @@ static unsigned dhdr(struct wl *w, uint8_t *o, unsigned fc0, unsigned fc1, const
 void data_null(struct wl *w, struct wl_sta *s)
 {
     uint8_t b[24];
-    w->ops.air(w, b, dhdr(w, b, 0x48, 0, s->mac, w->bssid));
+    w->ops.air(w, b, dhdr(w, b, 0x48, 0, s->mac, w->bssid), 0);
 }
 
 void data_tx(struct wl *w, struct wl_sta *s, const uint8_t *eth, unsigned len, int plain)
@@ -89,14 +95,15 @@ void data_tx(struct wl *w, struct wl_sta *s, const uint8_t *eth, unsigned len, i
     if (len < 14 || len > WL_ETH_MAX) return;
     if (!plain && s->state != WL_KEYED) return;         /* nothing but the handshake goes out without a key */
     n = dhdr(w, f, 0x08, s->psq_n ? 0x20 : 0, s->mac, eth + 6);
+    if (!plain && s->tx_pn >= 0xffffffffffffull) return;                    /* 2^48 frames with one key: never, and never again from 0 */
+    if (!plain && s->hw) { f[1] |= 0x40; pn_put(f + n, ++s->tx_pn); n += 8; }       /* the chip does the rest */
     memcpy(f + n, llc, 6); n += 6;
     memcpy(f + n, eth + 12, len - 12); n += len - 12;
-    if (!plain) {
-        if (s->tx_pn >= 0xffffffffffffull) return;      /* 2^48 frames with one key: never, and never again from 0 */
+    if (!plain && !s->hw) {
         if ((r = ccmp_encrypt(s->tk, ++s->tx_pn, f, 24, n, sizeof f)) < 0) return;
         n = r;
     }
-    w->ops.air(w, f, n);
+    w->ops.air(w, f, n, !plain && s->hw);
 }
 
 void data_send(struct wl *w, struct wl_sta *s, const uint8_t *eth, unsigned len)
@@ -145,6 +152,7 @@ void data_ctl(struct wl *w, const uint8_t *f, unsigned len, uint32_t now)
 void data_rx(struct wl *w, const uint8_t *f, unsigned len, uint32_t now)
 {
     uint8_t buf[WL_AIR_MAX], eth[WL_ETH_MAX];
+    const uint8_t *b;
     struct wl_sta *s;
     unsigned hdr = 24, plen, type, tid = 16;
     int qos = (f[0] & 0x80) != 0, prot = (f[1] & 0x40) != 0, r;
@@ -164,28 +172,34 @@ void data_rx(struct wl *w, const uint8_t *f, unsigned len, uint32_t now)
     if (qos) { hdr += 2; if (len < hdr) { w->st.rx_short++; return; } tid = f[24] & 0x0f; if (f[1] & 0x80) hdr += 4; }
     if (len < hdr + 8) { w->st.rx_short++; return; }
     if ((f[1] & 0x04) || (f[22] & 0x0f) || (qos && (f[24] & 0x80))) { w->st.rx_frag++; return; }   /* pieces and bundles: not taken */
-    memcpy(buf, f, len);
+    b = f;
     if (prot) {
         if (s->state != WL_KEYED) { w->st.rx_mic_bad++; return; }
-        if ((r = ccmp_decrypt(s->tk, buf, hdr, len, &pn)) < 0) { w->st.rx_mic_bad++; return; }
+        if (w->opened) {                                /* the chip has checked it, with the key we gave it for this device */
+            if (!s->hw || len < hdr + 16 || pn_get(f + hdr, &pn)) { w->st.rx_mic_bad++; return; }
+            hdr += 8; r = len - 8;
+        } else {
+            memcpy(buf, f, len); b = buf;
+            if ((r = ccmp_decrypt(s->tk, buf, hdr, len, &pn)) < 0) { w->st.rx_mic_bad++; return; }
+        }
         if (pn <= s->rx_pn[tid]) { w->st.rx_replay++; return; }        /* checked only now that the frame is proven the device's */
         s->rx_pn[tid] = pn;
         len = r;
     }
     plen = len - hdr;
-    if (plen < 8 || memcmp(buf + hdr, "\xaa\xaa\x03\x00\x00\x00", 6)) { w->st.rx_llc_bad++; return; }
-    type = buf[hdr + 6] << 8 | buf[hdr + 7];
+    if (plen < 8 || memcmp(b + hdr, "\xaa\xaa\x03\x00\x00\x00", 6)) { w->st.rx_llc_bad++; return; }
+    type = b[hdr + 6] << 8 | b[hdr + 7];
     if (type == 0x888e) {
         /* the handshake: without encryption while the device has no key or a new handshake is running */
         if (s->state < WL_ASSOC || (!prot && s->state == WL_KEYED && s->wpa == WPA_DONE)) { w->st.rx_plain_dropped++; return; }
         w->st.eapol_rx++;
-        wpa_rx(w, s, buf + hdr + 8, plen - 8, now);
+        wpa_rx(w, s, b + hdr + 8, plen - 8, now);
         return;
     }
     if (!prot || s->state != WL_KEYED) { w->st.rx_plain_dropped++; return; }
     if (plen - 8 > 1500) { w->st.rx_short++; return; }
     memcpy(eth, f + 16, 6);                             /* to: as the device wrote; from: the device whose key opened the frame */
     memcpy(eth + 6, s->mac, 6);
-    memcpy(eth + 12, buf + hdr + 6, plen - 6);
+    memcpy(eth + 12, b + hdr + 6, plen - 6);
     gate_up(w, s, eth, 14 + plen - 8, now);
 }

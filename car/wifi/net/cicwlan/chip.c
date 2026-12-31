@@ -138,6 +138,7 @@ void chip_txdesc(uint8_t d[CHIP_TXDESC], const uint8_t *frame, unsigned len, uns
     memset(w, 0, sizeof w);
     w[0] = (len & 0xffff) | (qsel == QSEL_H2C ? 0 : CHIP_TXDESC << 16);
     w[1] = (qsel & 0x1f) << 8;
+    if (kind & CHIP_SEAL) { w[1] |= 3u << 22; kind &= ~CHIP_SEAL; }            /* AES-CCM with the key we gave it for the receiver: it adds the check value */
     if (kind) {                                         /* a real 802.11 frame (1; 3 with a report), the beacon (2); 0 = firmware, commands */
         if (frame[4] & 1) w[0] |= 1u << 24;             /* to a group */
         if (kind == 3) w[2] |= 1u << 19;                /* the firmware tells how it went: chip_message() */
@@ -178,13 +179,13 @@ void chip_message(struct chip *c, const uint8_t *m, unsigned len)
 
 int chip_is_data(const uint8_t *frame) { return (frame[0] & 0x0c) == 0x08 && !(frame[0] & 0x40); }
 
-int chip_bundle_add(struct chip_bundle *b, const uint8_t *frame, unsigned len)
+int chip_bundle_add(struct chip_bundle *b, const uint8_t *frame, unsigned len, int seal)
 {
     unsigned at = (b->len + 7) & ~7u;                   /* each frame's 48 bytes start at a multiple of 8 */
 
     if (b->n >= CHIP_BUNDLE_MAX || len < 10 || at + CHIP_TXDESC + len > CHIP_BUNDLE_SIZE) return -1;
     memset(b->buf + b->len, 0, at - b->len);
-    chip_txdesc(b->buf + at, frame, len, QSEL_BE, RATE_24M, ++b->total % 8 ? 1 : 3);
+    chip_txdesc(b->buf + at, frame, len, QSEL_BE, RATE_24M, (++b->total % 8 ? 1 : 3) | (seal ? CHIP_SEAL : 0));
     memcpy(b->buf + at + CHIP_TXDESC, frame, len);
     b->len = at + CHIP_TXDESC + len;
     b->n++;
@@ -219,10 +220,11 @@ int chip_rx_next(const uint8_t *buf, unsigned len, unsigned *off, const uint8_t 
     *frame = buf + *off + head;
     *off += (total + 7) & ~7u;
     if (w2 & (1u << 28)) { *flen = plen; return 2; }    /* a message from the firmware */
-    if (w0 & ((1u << 14) | (1u << 15))) return 0;       /* damaged on the air */
+    if (w0 & (1u << 14)) return 0;                      /* damaged on the air */
+    if (w0 & (1u << 15)) return 4;                      /* whole, but its check value is wrong */
     if (plen < 4 + 10) return 0;
     *flen = plen - 4;                                   /* without the checksum at the end */
-    return 1;
+    return (w0 >> 20 & 7) == 4 && !(w0 & (1u << 27)) ? 3 : 1;                  /* AES, and not "to be decrypted by software" */
 }
 
 /* the efuse stores "block number, which of its 4 words, the words": one such entry per call */
@@ -788,6 +790,28 @@ static int channel(struct chip *c, unsigned ch)
     return c->err ? -1 : 0;
 }
 
+/* The chip's table of keys (rtw88 sec.c): entry = 8 words, written from the last to the first, which makes it valid.  Entries 0 to 3 are for
+ * group keys, which we do not use.  A frame finds its key by the other side's address. */
+#define SEC_CMD    0x670
+#define SEC_WRITE  0x674
+#define SEC_CONFIG 0x680
+static void sec_on(struct chip *c)
+{
+    w32(SEC_CMD, 1u << 31 | 1u << 30);                  /* all empty */
+    w16(REG_CR, r16(REG_CR) | 1u << 9);
+    w16(SEC_CONFIG, r16(SEC_CONFIG) | 0x00cf);          /* sending and receiving; for frames without an entry of their own: the group entries (empty) */
+}
+int chip_key(struct chip *c, unsigned nr, const uint8_t mac[6], const uint8_t tk[16])
+{
+    unsigned e = (4 + nr) << 3; int i;
+    if (!c->running || nr > 27) return -1;
+    for (i = 7; i >= 0; i--) {
+        uint32_t v = i > 5 ? 0 : i > 1 ? le32(tk + 4 * (i - 2)) : i ? le32(mac + 2) : 4u << 2 | 1u << 15 | (uint32_t)mac[0] << 16 | (uint32_t)mac[1] << 24;
+        w32(SEC_WRITE, v); w32(SEC_CMD, 1u << 31 | 1u << 16 | (e + i));
+    }
+    return c->err ? -1 : 0;
+}
+
 int chip_start(struct chip *c, const struct chip_io *io, const uint8_t *fw, unsigned fwlen, const uint8_t mac[6], unsigned ch)
 {
     unsigned i;
@@ -834,6 +858,7 @@ int chip_start(struct chip *c, const struct chip_io *io, const uint8_t *fw, unsi
     say(c, "chip: calibration %s (%u), failed parts 0x%02x", i < 300 ? "done" : "did not answer", i, (unsigned)(r32(REG_IQKFAILMSK) & 0xff));
     set32(REG_TCR, BIT_TCR_UPDATE_TIMIE);
     w8(REG_DTIM_COUNTER_ROOT, 0);
+    sec_on(c);
     c->bcn_every = r16(0x0554);                         /* a beacon every so many units of 1.024 ms (the chip's default: 100): chip_beacon */
     if (c->err) return -1;
     c->running = 1;

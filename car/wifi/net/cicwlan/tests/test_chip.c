@@ -14,6 +14,7 @@ static int fails, checks;
 
 /* ---- the pretend chip -------------------------------------------------------------------------------------------- */
 static uint8_t reg[0x10000], efuse_phy[512];
+static uint32_t keytab[256]; static unsigned key_first, key_last, key_n;
 static unsigned no_page, transfers, fail_at, efuse_writes, ldo_on, bulk_n, bulk_bytes, beacon_on, logs, slept, zero_pkts;
 static uint32_t txagc[2];
 static uint8_t last_bulk[5000]; static unsigned last_bulk_len, last_bulk_ep;
@@ -49,6 +50,7 @@ static int m_ctl(void *x, int in, unsigned addr, uint8_t *b, unsigned len)
         if (a == REG_FWHW_TXQ_CTRL + 2) beacon_on = (b[i] & 0x40) != 0;
         reg[a] = b[i];
     }
+    if (addr == 0x670 && len == 4 && (b[2] & 1)) { key_last = b[0]; if (key_n++ == 0) key_first = b[0]; memcpy(&keytab[b[0]], reg + 0x674, 4); }
     if (addr == 0x1d04 && len == 4) memcpy(&txagc[0], b, 4);
     if (addr == 0x1d08 && len == 4) memcpy(&txagc[1], b, 4);
     return 0;
@@ -140,8 +142,8 @@ int main(int argc, char **argv)
         unsigned lens[3] = { 1564, 77, 1500 }, at[3], q, h;
         for (i = 0; i < 2400; i++) fr1[i] = i * 7;
         fr1[0] = 0x08; fr1[1] = 0x02; fr1[4] = 2;
-        for (q = 0; q < 3; q++) { OK(chip_bundle_add(&b, fr1, lens[q]) == 0); at[q] = b.len - lens[q] - CHIP_TXDESC; OK(at[q] % 8 == 0 && b.n == q + 1); }
-        OK(chip_bundle_add(&b, fr1, 100) == -1 && b.n == 3);                     /* a fourth: no */
+        for (q = 0; q < 3; q++) { OK(chip_bundle_add(&b, fr1, lens[q], 0) == 0); at[q] = b.len - lens[q] - CHIP_TXDESC; OK(at[q] % 8 == 0 && b.n == q + 1); }
+        OK(chip_bundle_add(&b, fr1, 100, 0) == -1 && b.n == 3);                     /* a fourth: no */
         OK(chip_bundle_end(&b) == at[2] + CHIP_TXDESC + 1500);
         for (q = 0; q < 3; q++) {
             chip_txdesc(one, fr1, lens[q], 0, 8, 1);
@@ -150,10 +152,11 @@ int main(int argc, char **argv)
             for (i = 0, h = 0; i < 16; i++) h ^= bb[at[q] + 2 * i] | bb[at[q] + 2 * i + 1] << 8;
             OK(h == 0);
         }
-        b.len = b.n = 0; OK(chip_bundle_add(&b, fr1, 100) == 0 && chip_bundle_end(&b) == 148);     /* one alone: as before bundles */
+        b.len = b.n = 0; OK(chip_bundle_add(&b, fr1, 100, 0) == 0 && chip_bundle_end(&b) == 148);     /* one alone: as before bundles */
         chip_txdesc(one, fr1, 100, 0, 8, 1); OK(!memcmp(bb, one, CHIP_TXDESC));
-        b.len = b.n = 0; OK(chip_bundle_add(&b, fr1, 9) == -1 && chip_bundle_add(&b, fr1, 5073) == -1 && b.n == 0);
-        for (q = 0; q < 2; q++) OK(chip_bundle_add(&b, fr1, 2400) == 0); OK(chip_bundle_add(&b, fr1, 2400) == -1 && b.len <= CHIP_BUNDLE_SIZE);
+        b.len = b.n = 0; OK(chip_bundle_add(&b, fr1, 100, 1) == 0 && (b.buf[6] & 0xc0) == 0xc0 && chip_bundle_add(&b, fr1, 100, 0) == 0 && !(b.buf[152 + 6] & 0xc0)); b.total = 0;      /* encrypted by the chip or not, frame by frame */
+        b.len = b.n = 0; OK(chip_bundle_add(&b, fr1, 9, 0) == -1 && chip_bundle_add(&b, fr1, 5073, 0) == -1 && b.n == 0);
+        for (q = 0; q < 2; q++) OK(chip_bundle_add(&b, fr1, 2400, 0) == 0); OK(chip_bundle_add(&b, fr1, 2400, 0) == -1 && b.len <= CHIP_BUNDLE_SIZE);
         fr1[0] = 0x88; OK(chip_is_data(fr1)); fr1[0] = 0x48; OK(!chip_is_data(fr1)); fr1[0] = 0xb0; OK(!chip_is_data(fr1));
     }
 
@@ -169,6 +172,11 @@ int main(int argc, char **argv)
     OK(chip_rx_next(buf, n + 24 + 2 + 30, &off, &fr, &flen) == -1);
     for (i = 0; i < n + 56; i++) { off = 0; r = chip_rx_next(buf, i, &off, &fr, &flen); OK(r == -1 || (r == 1 && i >= 24 + 32 + 60)); }
     buf[1] = 0x40; off = 0; OK(chip_rx_next(buf, 400, &off, &fr, &flen) == 0 && off == n);       /* damaged on the air */
+    buf[1] = 0x80; off = 0; OK(chip_rx_next(buf, 400, &off, &fr, &flen) == 4 && off == n);       /* whole, but forged: the chip's check value did not fit */
+    buf[1] = 0; buf[2] = 0x40; off = 0; OK(chip_rx_next(buf, 400, &off, &fr, &flen) == 3 && flen == 56);      /* AES, opened by the chip */
+    buf[3] = 0x08; off = 0; OK(chip_rx_next(buf, 400, &off, &fr, &flen) == 1);       /* AES, but it had no key */
+    buf[3] = 0; buf[2] = 0x20; off = 0; OK(chip_rx_next(buf, 400, &off, &fr, &flen) == 1);       /* another kind of encryption: not its word */
+    buf[2] = 0;
     buf[1] = 0; buf[11] = 0x10; off = 0; OK(chip_rx_next(buf, 400, &off, &fr, &flen) == 2 && flen == 60);      /* a firmware message */
     buf[11] = 0; buf[0] = 0; off = 0; OK(chip_rx_next(buf, 400, &off, &fr, &flen) == -1);        /* length 0: no endless loop */
     buf[0] = 0xff; buf[1] = 0x3f; off = 0; OK(chip_rx_next(buf, 400, &off, &fr, &flen) == -1);   /* longer than the transfer */
@@ -251,6 +259,11 @@ int main(int argc, char **argv)
     printf("    start: %u register accesses, %u ms of waiting asked for, %u bulk transfers\n", transfers, slept, bulk_n);
     memset(buf, 0, 200); buf[0] = 0x80; memset(buf + 4, 0xff, 6);
     OK(chip_beacon(&c, buf, 108) == 0 && beacon_on && last_bulk_len == 48 + 108 && last_bulk[5] == 16);
+    { static const uint8_t mac[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 }, tk[16] = "0123456789abcde"; unsigned w = 6 * 8;        /* the table of keys, as the chip has it */
+      memset(keytab, 0, sizeof keytab); key_n = 0;
+      OK((reg[0x101] & 2) && (reg[0x680] & 0xcf) == 0xcf); OK(chip_key(&c, 2, mac, tk) == 0);
+      OK(keytab[w] == (4u << 2 | 1u << 15 | 0x02u << 16 | 0x11u << 24) && !memcmp(&keytab[w + 1], mac + 2, 4) && !memcmp(&keytab[w + 2], tk, 16) && !keytab[w + 6] && !keytab[w + 7] && key_first == w + 7 && key_last == w && key_n == 8);
+      OK(chip_key(&c, 28, mac, tk) == -1 && key_n == 8); }
     no_page = 1; n = transfers; OK(chip_beacon(&c, buf, 108) == 1 && c.running && !c.err && beacon_on && transfers - n < 40);     /* not taken: no reason to stop, and no long wait */
     OK(chip_tx(&c, buf, 100) == 0); no_page = 0; OK(chip_beacon(&c, buf, 108) == 0 && beacon_on);
     buf[4] = 2; OK(c.ep_data == 2);     /* bundles go to endpoint 3 */
