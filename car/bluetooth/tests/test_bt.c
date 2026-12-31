@@ -46,7 +46,7 @@ static void c_cmd(struct bt *b, const uint8_t *p, unsigned len)
     default: printf("unknown command %04x\n", op); OK(0);
     }
 }
-static const struct bt_ops OPS = { c_cmd, c_acl, c_log, c_state, NULL };
+static const struct bt_ops OPS = { c_cmd, c_acl, c_log, c_state, NULL, NULL, NULL };
 static void pump(void) { while (pendlen) { uint8_t e[300]; unsigned n = pendlen; memcpy(e, pend, n); pendlen = 0; bt_event(&B, e, n, T); } }
 static void fresh(const char *name) { pendlen = gotlen = pieces = lastseen = scanv = names = loaded = mute = refuse = states = 0; logs[0] = 0; bt_init(&B, &OPS, fw, fwlen, cfg, cfglen, name); }
 

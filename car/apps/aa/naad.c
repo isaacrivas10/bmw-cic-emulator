@@ -469,6 +469,15 @@ static pid_t start(const char *path, char **av)
     memset(&inh, 0, sizeof inh);
     return spawn(path, 3, fds, &inh, av, environ);
 }
+/* the start of wireless Android Auto over Bluetooth (aabt.c): kept running while the setting is on and the Bluetooth app is there */
+static pid_t aabt;
+static void aabt_poll(long now)
+{
+    static long again; char *av[2] = { "aabt", 0 };
+    if (aabt > 0 && waitpid(aabt, 0, WNOHANG) == aabt) { LOG("aabt ended"); aabt = 0; again = now + 10000; }
+    if (aabt > 0 && !C.wireless) kill(aabt, SIGTERM);
+    if (aabt <= 0 && C.wireless && now >= again && !access(AAP_DIR "/../bt/cicbt", F_OK)) { aabt = start(AAP_DIR "/aabt", av); again = now + 10000; LOG("aabt started: pid %d", (int)aabt); }
+}
 static int run_wait(const char *path, const char *a1, const char *a2)     /* one of the app's own programs; its exit code, -1 = not started */
 {
     char *av[4]; int st = 0; pid_t p; long t = ms(); const char *n = strrchr(path, '/') + 1;
@@ -872,6 +881,7 @@ int main(int argc, char **argv)
         if (loaded && AA.wireless && now >= t_air) {             /* a phone on the CIC's own Wi-Fi does not wait for the pause between two tries */
             t_air = now + 1000;
             if (AA.wireless(busy || foc || C.autoconnect) && !busy) t_restart = now;
+            aabt_poll(now);
         }
         settings_poll(busy);                                    /* choices from the page (shim) -> naa.conf + what applies now */
         if (loaded) {

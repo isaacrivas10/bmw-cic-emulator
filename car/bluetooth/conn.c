@@ -41,7 +41,9 @@ static void gone(struct bt *b, struct bt_link *l)       /* its packets and chann
     b->out_n = k;
     b->acl_free += l->on_air; if (b->acl_free > b->acl_n) b->acl_free = b->acl_n;
     if (b->pair.on && !memcmp(b->pair.addr, l->addr, 6)) pair_end(b);
-    l->state = LK_FREE; rf_reset(b, l);                 /* the services above hear of it */
+    l->state = LK_FREE; rf_reset(b, l);                 /* the programs hear of it */
+    for (i = 0; i < BT_CHANS; i++) if (l->ch[i].state && l->ch[i].cl) { unsigned nr1 = l->ch[i].cl; l->ch[i].state = CH_FREE; client_closed(b, nr1); }
+    clients_gone(b, l);
     memset(l, 0, sizeof *l);
 }
 
@@ -53,7 +55,7 @@ void link_hangup(struct bt *b, struct bt_link *l, unsigned reason)
 
 void conn_reset(struct bt *b)
 {
-    b->aa.link = NULL; b->aa.have = b->aa.txlen = b->aa.txat = 0;
+    { unsigned i; for (i = 0; i < BT_LINKS; i++) if (b->link[i].state) { b->out_n = 0; gone(b, &b->link[i]); } }
     memset(b->link, 0, sizeof b->link); memset(&b->pair, 0, sizeof b->pair);
     b->out_n = 0; b->acl_free = b->acl_n; b->page_nr = 0;
     b->page_wait = BT_PAGE_FIRST; b->page_at = b->now + BT_PAGE_FIRST;
@@ -77,6 +79,7 @@ void bt_forget(struct bt *b, unsigned nr)
     struct bt_link *l;
     if (nr >= BT_PHONES || !b->phone[nr].used) return;
     if ((l = by_addr(b, b->phone[nr].addr))) link_hangup(b, l, 0x13);
+    clients_forgotten(b, nr + 1);
     memset(&b->phone[nr], 0, sizeof b->phone[nr]);
     bt_say(b, "phone %u forgotten", nr + 1);
     save(b); changed(b);
@@ -111,7 +114,7 @@ void conn_event(struct bt *b, unsigned code, const uint8_t *e, unsigned len)
         break;
     case 0x03:                                          /* connected, or not: result, handle, address, kind, encrypted */
         if (e[9] != 1 || !(l = by_addr(b, e + 3))) break;
-        if (e[0]) { gone(b, l); break; }
+        if (e[0]) { clients_not_reached(b, l->addr); gone(b, l); break; }
         l->state = LK_UP; l->handle = (e[1] | e[2] << 8) & 0xfff; l->enc = 0; l->sig_id = 0;
         ph = phone_find(b, l->addr);
         bt_say(b, ph ? "phone %u connected" : "a phone connected to pair", ph ? (unsigned)(ph - b->phone) + 1 : 0);
@@ -124,10 +127,9 @@ void conn_event(struct bt *b, unsigned code, const uint8_t *e, unsigned len)
         if (e[0] || !(l = by_handle(b, (e[1] | e[2] << 8) & 0xfff))) break;
         ph = phone_find(b, l->addr);
         bt_say(b, "%s disconnected (%02x)", ph ? "a remembered phone" : "a phone", e[3]);
-        headset_left(b, l, e[3]);
         gone(b, l);
         /* Out of reach for a moment, or gone: called again soon.  But a phone that hung up itself (13) has no use for us now, it does so
-         * after a minute without a service: only after a long pause, or when there is something new (conn_news). */
+         * after a minute without a service: only after a long pause, or when a program wants something from it. */
         b->page_wait = e[3] == 0x13 ? BT_PAGE_MAX : BT_PAGE_FIRST; b->page_at = b->now + b->page_wait; b->page_nr = 0;
         changed(b);
         break;
@@ -145,7 +147,7 @@ void conn_event(struct bt *b, unsigned code, const uint8_t *e, unsigned len)
         if (!(l = by_handle(b, (e[1] | e[2] << 8) & 0xfff))) break;
         l->enc = !e[0] && e[3];
         if (!l->enc) { link_hangup(b, l, 0x05); break; }
-        if ((ph = phone_find(b, l->addr))) { l->paired = 1; headset_here(b, l); if (ph->seen != b->seen || !b->seen) { ph->seen = ++b->seen; save(b); } }
+        if ((ph = phone_find(b, l->addr))) { l->paired = 1; clients_here(b, l); if (ph->seen != b->seen || !b->seen) { ph->seen = ++b->seen; save(b); } }
         changed(b);
         break;
     case 0x07:                                          /* its name */
@@ -154,7 +156,7 @@ void conn_event(struct bt *b, unsigned code, const uint8_t *e, unsigned len)
         }
         for (i = 0, n = 0; 7 + i < len && e[7 + i] && n < sizeof ph->name - 1; i++) ph->name[n++] = e[7 + i] < 32 ? ' ' : e[7 + i];
         if (ph->name[n]) { ph->name[n] = 0; }
-        save(b); changed(b);
+        save(b); changed(b); clients_named(b, ph - b->phone + 1);
         break;
     case 0x13:                                          /* packets the controller has sent: how many handles, then handle and count */
         for (i = 0; i < e[0] && 1 + 4 * (i + 1) <= len; i++) {
@@ -207,7 +209,7 @@ void conn_event(struct bt *b, unsigned code, const uint8_t *e, unsigned len)
 
 static void call_next(struct bt *b)                     /* the remembered phones that are not here, seen last first, one per turn */
 {
-    unsigned order[BT_PHONES], n = 0, i, k; struct bt_link *l; uint8_t p[13];
+    unsigned order[BT_PHONES], n = 0, i, k;
 
     for (i = 0; i < BT_PHONES; i++) if (b->phone[i].used && !by_addr(b, b->phone[i].addr)) {
         for (k = n++; k && b->phone[order[k - 1]].seen < b->phone[i].seen; k--) order[k] = order[k - 1];
@@ -220,25 +222,23 @@ static void call_next(struct bt *b)                     /* the remembered phones
     }
     i = order[b->page_nr++];
     b->page_at = b->now + BT_PAGE_FIRST * 2;            /* a call without an answer ends after 5 s */
-    if (!(l = place(b, b->phone[i].addr))) return;
+    conn_call(b, i);
+}
+int conn_call(struct bt *b, unsigned i)
+{
+    struct bt_link *l; uint8_t p[13]; unsigned k;
+
+    for (k = 0; k < BT_LINKS; k++) if (b->link[k].state == LK_CALLING) return 0;             /* one at a time; that may be the one */
+    if (b->pair.on || !b->phone[i].used || by_addr(b, b->phone[i].addr) || !(l = place(b, b->phone[i].addr))) return 0;
     l->state = LK_CALLING;
     memcpy(p, l->addr, 6); p[6] = 0x18; p[7] = 0xcc; p[8] = 1; p[9] = 0; p[10] = p[11] = 0; p[12] = 1;      /* any packet kind, may change who leads */
     bt_cmd(b, CALL, p, 13);
-}
-
-/* Android Auto waits for a phone again: the ones that are here are told, without letting go of them */
-void conn_news(struct bt *b)
-{
-    unsigned i;
-    memset(b->hs_tries, 0, sizeof b->hs_tries);
-    for (i = 0; i < BT_LINKS; i++) if (b->link[i].state == LK_UP && b->link[i].enc && b->link[i].paired) headset_again(b, &b->link[i]);
-    b->page_nr = 0; b->page_wait = BT_PAGE_FIRST; b->page_at = b->now + 1000;             /* and the ones that are not here are called */
+    return 1;
 }
 
 void conn_tick(struct bt *b)
 {
-    unsigned i;
-    for (i = 0; i < BT_LINKS; i++) headset_tick(b, &b->link[i]);
+    clients_tick(b);
     if (b->pair.ask && b->now - b->pair.t >= BT_ANSWER_MS) { bt_say(b, "nobody confirmed the code"); code_answer(b, 0); }
     if (b->pair.on && !b->pair.ask && b->now - b->pair.t >= 2 * BT_ANSWER_MS) pair_end(b);
     if (!b->hold && !b->pair.on && !b->visible && (int32_t)(b->now - b->page_at) >= 0) call_next(b);

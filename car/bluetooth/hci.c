@@ -34,7 +34,7 @@ void bt_cmd(struct bt *b, unsigned op, const void *par, unsigned len)
     next(b);
 }
 
-static void set_state(struct bt *b, int s) { b->state = s; if (b->ops.state) b->ops.state(b); }
+static void set_state(struct bt *b, int s) { int was = b->state; b->state = s; if ((s == BT_READY) != (was == BT_READY)) clients_state(b, s == BT_READY); if (b->ops.state) b->ops.state(b); }
 
 static void fail(struct bt *b, const char *why)
 {

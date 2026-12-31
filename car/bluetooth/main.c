@@ -5,10 +5,12 @@
  *   /cicbt (RAM)            btshm.h: what the page shows and asks for
  *   DIR/rtl8821c_bt.bin, rtl8821c_bt.cfg   Realtek's firmware and settings file
  *   /dev/shmem/cicbt.status one line about the state
+ *   /dev/cicbt              the entrance for programs (clients.c, README.md "For apps"); /mnt/hbuser/cicapps/apps/NAME/bluetooth.conf: their services
  *   kill -USR1              visible for 3 minutes (for tests)
  *
  * One thread, one loop, as car/wifi/net/cicwlan: libusbdi calls us from its own thread, which only notes what came back
  * and sends a pulse.  The Wi-Fi driver uses the stick's interface 2 at the same time, in its own process. */
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -20,9 +22,14 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/ioctl.h>
 #include <sys/iomsg.h>
 #include <sys/mman.h>
 #include <sys/neutrino.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/un.h>
 #include <sys/usbdi.h>
 #include "bt.h"
 #include "btshm.h"
@@ -30,15 +37,14 @@
 #define P_USB   (_PULSE_CODE_MINAVAIL + 1)
 #define P_TICK  (_PULSE_CODE_MINAVAIL + 2)
 #define P_SIG   (_PULSE_CODE_MINAVAIL + 3)
+#define P_SOCK  (_PULSE_CODE_MINAVAIL + 4)
 #define EVT_SIZE 64                     /* one event arrives in pieces of 16 bytes; a short one ends it */
 #define ACL_SIZE 2048
 #define ACL_N    4
 #define OUT_N    16                     /* packets on their way to the stick; the controller never lets us have more than 12 */
-#define WIFI_CONF   "/mnt/hbuser/cicapps/apps/wifi/wifi.conf"
-#define WIFI_STATUS "/dev/shmem/cicwlan.status"
-#define AA_NOTE     "/dev/shmem/aa-wireless"            /* "PORT PID" while Android Auto waits for a phone on Wi-Fi (car/apps/aa/aa_net.c) */
 #define APPS        "/mnt/hbuser/cicapps/apps/"
-#define HOLD_MS     90000                                  /* at boot: this long at most until Wi-Fi and Android Auto are there too */
+#define HOLD_MS     90000                                  /* at boot: this long at most until the apps with services are there too */
+#define DOOR        "/dev/cicbt"
 #define CTL_MS   1000
 
 enum { EV_IN = 1, EV_OUT, EV_EVT, EV_ACL, EV_SENT };
@@ -51,7 +57,7 @@ static struct {
     int coid, quit;
     struct timespec t0;
     BtShm *h; unsigned cmd_seq, page_beat, page_t; int page_seen;
-    char wifi[120];                                                     /* wireless Android Auto: what was offered last */
+    int door, door_armed; char owner[BT_SERVICES][41];                  /* the entrance; which app a service belongs to */
     struct usbd_connection *conn; int no_usb; unsigned look;
     pthread_mutex_t mu;                 /* guards q, qn, inst_new only */
     struct ev q[48]; unsigned qn;
@@ -216,29 +222,84 @@ static void load(struct bt *b)
     say("%u phones remembered", n);
 }
 
-/* the start of wireless Android Auto is offered while the CIC's Wi-Fi is on and Android Auto waits for a phone there */
-static void wireless(void)
+/* ---- the services of the installed apps: APPS/NAME/bluetooth.conf, looked at again every 5 s ---- */
+static void services(void)
 {
-    char l[256], name[40] = "", pw[70] = "", mac[20] = "", now[120]; FILE *f; int on = 0, port = 0, pid = 0; char *q;
+    static uint32_t before; static char text[4096]; char p[200]; DIR *d; struct dirent *e; struct stat st; uint32_t sum = 1; int pass, wait = 0, fd, n; unsigned i, first;
 
-    if ((f = fopen(AA_NOTE, "r"))) { if (fscanf(f, "%d %d", &port, &pid) != 2 || port < 1 || port > 65535 || pid < 2 || (kill(pid, 0) && errno == ESRCH)) port = 0; fclose(f); }
-    if (port && (f = fopen(WIFI_STATUS, "r"))) { if (fgets(l, sizeof l, f)) on = !strncmp(l, "radio=1", 7); fclose(f); }
-    if (on && (f = fopen(WIFI_CONF, "r"))) {
-        while (fgets(l, sizeof l, f)) { l[strcspn(l, "\r\n")] = 0; if (!strncmp(l, "name=", 5)) snprintf(name, sizeof name, "%s", l + 5); if (!strncmp(l, "password=", 9)) snprintf(pw, sizeof pw, "%s", l + 9); }
-        fclose(f);
+    for (pass = 0; pass < 2; pass++) {
+        if (pass) { if (sum == before) break; before = sum; bt_services_begin(&B); }
+        if (!(d = opendir(APPS))) return;
+        while ((e = readdir(d))) {
+            if (e->d_name[0] == '.' || strlen(e->d_name) > 40) continue;
+            snprintf(p, sizeof p, APPS "%s/bluetooth.conf", e->d_name);
+            if (stat(p, &st)) continue;
+            if (!pass) { sum = sum * 31 + (uint32_t)st.st_mtime * 7 + (uint32_t)st.st_size + (uint32_t)st.st_ino; continue; }
+            if ((fd = open(p, O_RDONLY)) < 0) continue;
+            n = read(fd, text, sizeof text - 1); close(fd);
+            text[n > 0 ? n : 0] = 0; first = B.svc_n;
+            bt_services_add(&B, e->d_name, text);
+            for (i = first; i < B.svc_n; i++) { snprintf(A.owner[i], sizeof A.owner[i], "%s", e->d_name); B.served[i] = 0; }
+        }
+        closedir(d);
+        if (pass) say("%u services of the installed apps", B.svc_n);
     }
-    if (on && (f = fopen("/dev/cicnet", "r"))) {        /* link=1: cicwlan runs and its radio is on; a cicwlan that died leaves its last status behind */
-        if (fgets(l, sizeof l, f) && strstr(l, " link=1") && (q = strstr(l, "mac="))) snprintf(mac, sizeof mac, "%.2s:%.2s:%.2s:%.2s:%.2s:%.2s", q + 4, q + 6, q + 8, q + 10, q + 12, q + 14);
-        fclose(f);
+    /* At boot a phone that is called asks at once for what it knows: called when the apps that start at boot are there, or after a while without them */
+    for (i = 0; i < B.svc_n && now_ms() < HOLD_MS && !wait; i++) {
+        if (B.served[i]) continue;
+        snprintf(p, sizeof p, APPS "%s/BOOT", A.owner[i]); if (access(p, F_OK)) continue;
+        snprintf(p, sizeof p, APPS "%s/DISABLE", A.owner[i]); wait = access(p, F_OK) != 0;
     }
-    on = on && *name && *pw && strlen(mac) == 17;
-    /* a phone being called at boot asks at once what we can do: both apps start at boot and are not there yet -> it is called later */
-    B.hold = !on && now_ms() < HOLD_MS && !access(APPS "wifi/BOOT", F_OK) && !access(APPS "aa/BOOT", F_OK) && access(APPS "wifi/DISABLE", F_OK) && access(APPS "aa/DISABLE", F_OK);
-    snprintf(now, sizeof now, "%d %s %s %d", on, name, mac, port);
-    if (strcmp(now, A.wifi)) { strcpy(A.wifi, now); say(on ? "wireless Android Auto is offered" : "wireless Android Auto is not offered now (it needs Wi-Fi on and Android Auto waiting for a phone)"); }
-    bt_wireless(&B, on ? name : NULL, pw, mac, "192.168.50.1", port);
-    memset(pw, 0, sizeof pw);
+    B.hold = wait;
 }
+
+/* ---- the entrance for programs: a socket each (clients.c) ---- */
+static struct { int fd, input, output; } S[BT_CLIENTS + 1];                     /* by number; input, output: we are told when there is something to read, room to write */
+static int notify(int fd, int out, int nr)      /* tells us once; 1: it is so already */
+{
+    struct sigevent ev;
+    SIGEV_PULSE_INIT(&ev, A.coid, SIGEV_PULSE_PRIO_INHERIT, P_SOCK, nr);
+    return ionotify(fd, _NOTIFY_ACTION_POLLARM, out ? _NOTIFY_COND_OUTPUT : _NOTIFY_COND_INPUT, &ev) > 0;
+}
+static int op_app_send(struct bt *b, unsigned nr, const uint8_t *p, unsigned len) { int n = S[nr].fd >= 0 ? send(S[nr].fd, p, len, 0) : -1; return n < 0 ? 0 : n; }
+static void op_app_end(struct bt *b, unsigned nr) { if (S[nr].fd >= 0) close(S[nr].fd); S[nr].fd = -1; S[nr].input = S[nr].output = 0; }
+static void serve(unsigned nr)                  /* everything that can go now, both ways */
+{
+    static uint8_t buf[2048]; unsigned want, turns = 0; int n;
+    if (S[nr].fd < 0) return;
+    if (client_waiting(&B, nr)) { client_room(&B, nr); if (S[nr].fd >= 0 && client_waiting(&B, nr) && !S[nr].output) S[nr].output = !notify(S[nr].fd, 1, nr); }
+    while (S[nr].fd >= 0 && (want = client_wants(&B, nr)) && turns++ < 8) {
+        n = recv(S[nr].fd, buf, want < sizeof buf ? want : sizeof buf, 0);
+        if (n > 0) { if (client_from(&B, nr, buf, n) < 0 && S[nr].fd >= 0) { client_left(&B, nr); op_app_end(&B, nr); } continue; }
+        if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) { client_left(&B, nr); op_app_end(&B, nr); return; }
+        if (!S[nr].input) { if (notify(S[nr].fd, 0, nr)) continue; S[nr].input = 1; }
+        return;
+    }
+}
+static void entrance(void)                      /* somebody new? */
+{
+    int fd, on = 1; unsigned nr;
+    if (A.door < 0) return;
+    while ((fd = accept(A.door, NULL, NULL)) >= 0) {
+        if (!(nr = client_new(&B))) { static const char no[] = "failed too many programs\n"; send(fd, no, sizeof no - 1, 0); close(fd); continue; }
+        ioctl(fd, FIONBIO, &on); fcntl(fd, F_SETFD, FD_CLOEXEC); S[nr].fd = fd; S[nr].input = S[nr].output = 0;
+        serve(nr);
+    }
+    if (!A.door_armed) A.door_armed = !notify(A.door, 0, 0);
+}
+static void door(void)                          /* the network process may come after us at boot: tried until it works */
+{
+    struct sockaddr_un a; int on = 1;
+    if (A.door >= 0) return;
+    memset(&a, 0, sizeof a); a.sun_family = AF_LOCAL; strcpy(a.sun_path, DOOR); a.sun_len = SUN_LEN(&a);
+    if ((A.door = socket(AF_LOCAL, SOCK_STREAM, 0)) < 0) return;
+    unlink(DOOR);
+    if (bind(A.door, (struct sockaddr *)&a, sizeof a) || listen(A.door, 8) || ioctl(A.door, FIONBIO, &on)) { close(A.door); A.door = -1; return; }
+    chmod(DOOR, 0600); fcntl(A.door, F_SETFD, FD_CLOEXEC);
+    say("programs can come in at " DOOR);
+}
+static void sock_pulse(int nr) { if (!nr) { A.door_armed = 0; entrance(); } else if (nr <= BT_CLIENTS) { S[nr].input = S[nr].output = 0; serve(nr); } }
+static void clients_all(void) { unsigned nr; entrance(); for (nr = 1; nr <= BT_CLIENTS; nr++) serve(nr); }
 
 /* the page: what it asks for, and whether it is still there */
 static void page_tick(void)
@@ -260,7 +321,7 @@ static void page_tick(void)
     if (A.h->page_beat != A.page_beat) { A.page_beat = A.h->page_beat; A.page_t = now_ms(); A.page_seen = 1; }
     else if (A.page_seen && now_ms() - A.page_t > 60000) { say("the page's program is gone: ending"); A.quit = 1; }
 }
-static const struct bt_ops OPS = { op_cmd, op_acl, op_log, op_state, op_save };
+static const struct bt_ops OPS = { op_cmd, op_acl, op_log, op_state, op_save, op_app_send, op_app_end };
 
 static void start(void)
 {
@@ -350,7 +411,8 @@ static void tick(void)
 {
     static unsigned t;
     page_tick();
-    if (t++ % 50 == 0) wireless();
+    if (t++ % 50 == 0) { services(); door(); }
+    clients_all();
     if (!A.conn) { if (!A.no_usb && ++A.look % 20 == 0) connect_usb(); return; }
     usb_pulse();                                /* what has arrived first: after a long wait for the processor an answer may lie here */
     if (A.attached) {
@@ -393,6 +455,7 @@ int main(int argc, char **argv)
     }
     bt_init(&B, &OPS, A.fw, A.fwlen, A.cfg, A.cfglen, A.name);
     load(&B); op_state(&B);
+    A.door = -1; for (ch = 0; ch <= BT_CLIENTS; ch++) S[ch].fd = -1;
     if ((ch = ChannelCreate(0)) < 0 || (A.coid = ConnectAttach(0, 0, ch, _NTO_SIDE_CHANNEL, 0)) < 0) return 1;
     signal(SIGTERM, on_signal); signal(SIGINT, on_signal); signal(SIGUSR1, on_signal); signal(SIGHUP, SIG_IGN); signal(SIGPIPE, SIG_IGN);
     SIGEV_PULSE_INIT(&ev, A.coid, SIGEV_PULSE_PRIO_INHERIT, P_TICK, 0);
@@ -401,11 +464,13 @@ int main(int argc, char **argv)
     connect_usb();
     while (!A.quit) {
         if (MsgReceivePulse(ch, &p, sizeof p, NULL) < 0) { if (errno == EINTR) continue; break; }
-        if (p.code == P_USB) usb_pulse();
+        if (p.code == P_USB) { usb_pulse(); clients_all(); }
+        else if (p.code == P_SOCK) sock_pulse(p.value.sival_int);
         else if (p.code == P_TICK) tick();
         else if (p.code == P_SIG) { if (p.value.sival_int == SIGUSR1) bt_make_visible(&B, BT_VISIBLE_S); else A.quit = 1; }
     }
     say("ending");
+    unlink(DOOR);
     detach();
     if (A.conn) usbd_disconnect(A.conn);
     if (A.h) { A.h->pid = 0; A.h->state = 0; A.h->gen++; }

@@ -127,13 +127,13 @@ static void signal_in(struct bt *b, struct bt_link *l, const uint8_t *p, unsigne
             if (n < 4) break;
             psm = u16(d); peer = u16(d + 2); c = NULL;
             for (i = 0; i < BT_CHANS; i++) if (l->ch[i].state && l->ch[i].peer == peer) result = 4;
-            if (!chan_wanted(b, psm)) { result = 2; bt_say(b, "the phone asks for channel type %u: not here", psm); }
+            if (!chan_wanted(b, psm)) { result = 2; bt_say(b, "a device asks for channel %u: nobody serves it now", psm); }
             else if (psm != 1 && !(l->enc && l->paired)) result = 3;    /* everything but the question what we can do: paired phones only */
             else if (peer < 0x40) result = 4;
             else if (!result && !(c = new_chan(l, psm))) result = 4;
             p16(r, c ? c->cid : 0); p16(r + 2, peer); p16(r + 4, result); p16(r + 6, 0);
             sig(b, l, 0x03, id, r, 8);
-            if (c) { c->peer = peer; c->state = CH_CONFIG; ask_config(b, l, c); }
+            if (c) { c->peer = peer; c->state = CH_CONFIG; chan_taken(b, l, c); ask_config(b, l, c); }
             break; }
         case 0x03:                                      /* the answer to ours: their number, ours, result */
             if (n < 8 || !(c = by_cid(l, u16(d + 2))) || c->state != CH_ASKED) break;

@@ -9,6 +9,8 @@
 app.conf          644   app.conf                    app.conf                 app.conf
 naa.conf          644   naa.conf                    naa.conf                 naa.conf
 naad              755   build/naad                  build/naad               build/naad
+aabt              755   build/aabt                  build/aabt               build/aabt
+bluetooth.conf    644   bluetooth.conf              bluetooth.conf           bluetooth.conf
 cicaalive         755   build/cicaalive             build/cicaalive          build/cicaalive
 dspload           755   build/dspload               build/dspload            build/dspload
 naaroute          755   build/naaroute              build/naaroute           build/naaroute

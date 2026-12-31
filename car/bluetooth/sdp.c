@@ -1,5 +1,5 @@
-/* sdp.c -- "what can you do?" (Bluetooth: SDP): the list of our services, and the answers a phone gets.
- * The list is fixed at build time: rows of { number of the property, its value as the standard writes it }. */
+/* sdp.c -- "what can you do?" (Bluetooth: SDP): the list of services (the device's own record, and what the apps bring: services.c), and
+ * the answers a phone gets. */
 #include <stdio.h>
 #include <string.h>
 #include "bt.h"
@@ -11,15 +11,11 @@ static const char BASE[] = "\x00\x00\x10\x00\x80\x00\x00\x80\x5f\x9b\x34\xfb";  
 static const struct attr DEVICE[] = {                   /* which device this is: the stick's own USB numbers */
     A(0x0000, "\x0a\x00\x01\x00\x01"), A(0x0001, "\x35\x03\x19\x12\x00"), A(0x0005, "\x35\x03\x19\x10\x02"), A(0x0200, "\x09\x01\x03"), A(0x0201, "\x09\x0b\xda"),
     A(0x0202, "\x09\xc8\x20"), A(0x0203, "\x09\x01\x00"), A(0x0204, "\x28\x01"), A(0x0205, "\x09\x00\x02") };
-static const struct attr AAWIRELESS[] = {               /* the start of wireless Android Auto: serial channel 8 (wireless.c) */
-    A(0x0000, "\x0a\x00\x01\x00\x02"), A(0x0001, "\x35\x14\x1c\x4d\xe1\x7a\x00\x52\xcb\x11\xe6\xbd\xf4\x08\x00\x20\x0c\x9a\x66\x19\x11\x01"),
-    A(0x0004, "\x35\x0c\x35\x03\x19\x01\x00\x35\x05\x19\x00\x03\x08\x08"), A(0x0005, "\x35\x03\x19\x10\x02"), A(0x0100, "\x25\x15" "Android Auto Wireless") };
-static const struct attr HEADSET[] = {                  /* in name only (chan.c): serial channel 9 */
-    A(0x0000, "\x0a\x00\x01\x00\x03"), A(0x0001, "\x35\x09\x19\x11\x08\x19\x11\x31\x19\x12\x03"), A(0x0004, "\x35\x0c\x35\x03\x19\x01\x00\x35\x05\x19\x00\x03\x08\x09"),
-    A(0x0005, "\x35\x03\x19\x10\x02"), A(0x0009, "\x35\x08\x35\x06\x19\x11\x08\x09\x01\x02"), A(0x0100, "\x25\x07" "Headset"), A(0x0302, "\x28\x00") };
 #define N(a) (sizeof(a) / sizeof(a[0]))
-/* Always the whole list: a phone asks when it is paired and remembers the answer.  What is off just now is refused when it is called (chan.c). */
-static const struct { const struct attr *a; unsigned n; } RECORDS[] = { { DEVICE, N(DEVICE) }, { AAWIRELESS, N(AAWIRELESS) }, { HEADSET, N(HEADSET) } };
+/* The records: 0 is the device itself, the others are the apps' services (services.c).  Always all of them, also of an app that is not running:
+ * a phone asks when it is paired and remembers the answer.  What nobody serves is refused when it is called (clients.c). */
+static unsigned records(struct bt *b) { return 1 + b->svc_n; }
+static unsigned property(struct bt *b, unsigned r, unsigned at, unsigned *id, const uint8_t **v, unsigned *len);      /* the one at AT; returns where the next is, 0 = no more */
 
 /* one value: its kind (upper 5 bits), where its content is; returns its whole length, 0 = does not fit */
 static unsigned value(const uint8_t *p, unsigned len, unsigned *kind, const uint8_t **d, unsigned *n)
@@ -56,13 +52,37 @@ static int holds(const uint8_t *p, unsigned len, const uint8_t want[16], int dep
     }
     return 0;
 }
-static int match(unsigned r, const uint8_t *list, unsigned len)     /* every UUID asked for is in the record */
+int sdp_one_value(const uint8_t *p, unsigned len) { unsigned k, n; const uint8_t *d; return len && value(p, len, &k, &d, &n) == len; }
+unsigned sdp_uuid_text(const char *t, uint8_t *o)
 {
-    unsigned k, n, l, i, any = 0; const uint8_t *d; uint8_t u[16];
+    unsigned n = 0, v = 0;
+    for (; *t; t++) {
+        unsigned c = *t >= '0' && *t <= '9' ? *t - '0' : (*t | 32) >= 'a' && (*t | 32) <= 'f' ? (*t | 32) - 'a' + 10 : 16;
+        if (*t == '-') continue;
+        if (c > 15 || n == 32) return 0;
+        v = v << 4 | c; if (++n % 2 == 0) o[n / 2 - 1] = v;
+    }
+    return n == 4 || n == 32 ? n / 2 : 0;
+}
+
+static unsigned property(struct bt *b, unsigned r, unsigned at, unsigned *id, const uint8_t **v, unsigned *len)
+{
+    static uint8_t handle[5]; const struct bt_service *s; unsigned k, n; const uint8_t *d;
+    if (!r) { if (at == N(DEVICE)) return 0; *id = DEVICE[at].id; *v = (const uint8_t *)DEVICE[at].v; *len = DEVICE[at].len; return at + 1; }
+    if (!at) { handle[0] = 0x0a; handle[1] = 0; handle[2] = 1; handle[3] = 0; handle[4] = 1 + r; *id = 0; *v = handle; *len = 5; return 1; }        /* its number */
+    s = &b->svc[r - 1]; at--;
+    if (at + 3 >= s->rec_len) return 0;
+    *id = s->rec[at + 1] << 8 | s->rec[at + 2]; *v = s->rec + at + 3;
+    if (!(*len = value(*v, s->rec_len - at - 3, &k, &d, &n))) return 0;
+    return 1 + at + 3 + *len;
+}
+static int match(struct bt *b, unsigned r, const uint8_t *list, unsigned len)     /* every UUID asked for is in the record */
+{
+    unsigned k, n, l, i, any = 0, id, vn; const uint8_t *d, *v; uint8_t u[16];
     while ((l = value(list, len, &k, &d, &n))) {
         int found = 0;
         if (k != 3 || uuid(d, n, u)) return 0;
-        for (i = 0; i < RECORDS[r].n && !found; i++) found = holds((const uint8_t *)RECORDS[r].a[i].v, RECORDS[r].a[i].len, u, 0);
+        for (i = 0; !found && (i = property(b, r, i, &id, &v, &vn)); ) found = holds(v, vn, u, 0);
         if (!found) return 0;
         any = 1; list += l; len -= l;
     }
@@ -94,13 +114,12 @@ unsigned sdp_serial_channel(const uint8_t *p, unsigned len)      /* a list whose
     return 0;
 }
 
-static unsigned properties(unsigned r, const uint8_t *ids, unsigned idn, uint8_t *o)       /* one record as a list of (number, value) */
+static unsigned properties(struct bt *b, unsigned r, const uint8_t *ids, unsigned idn, uint8_t *o)       /* one record as a list of (number, value) */
 {
-    unsigned i, k = 3;
-    for (i = 0; i < RECORDS[r].n; i++) {
-        const struct attr *a = &RECORDS[r].a[i];
-        if (!asked(ids, idn, a->id)) continue;
-        o[k++] = 0x09; o[k++] = a->id >> 8; o[k++] = a->id; memcpy(o + k, a->v, a->len); k += a->len;
+    unsigned i = 0, k = 3, id, n; const uint8_t *v;
+    while ((i = property(b, r, i, &id, &v, &n))) {
+        if (!asked(ids, idn, id)) continue;
+        o[k++] = 0x09; o[k++] = id >> 8; o[k++] = id; memcpy(o + k, v, n); k += n;
     }
     o[0] = 0x36; o[1] = (k - 3) >> 8; o[2] = k - 3;
     return k;
@@ -110,7 +129,7 @@ static unsigned properties(unsigned r, const uint8_t *ids, unsigned idn, uint8_t
 static void say_asked(struct bt *b, const uint8_t *list, unsigned len)
 {
     unsigned k, n, l, i, at, hits = 0; const uint8_t *d; char t[80] = "";
-    for (i = 0; i < N(RECORDS); i++) hits += match(i, list, len);
+    for (i = 0; i < records(b); i++) hits += match(b, i, list, len);
     while ((l = value(list, len, &k, &d, &n)) && (at = strlen(t)) < 60) {
         if (k == 3) snprintf(t + at, sizeof t - at, n == 2 ? " %02x%02x" : " %02x%02x%02x%02x", d[0], d[1], n > 2 ? d[2] : 0, n > 2 ? d[3] : 0);
         list += l; len -= l;
@@ -126,7 +145,7 @@ static void refuse(struct bt *b, struct bt_link *l, struct bt_chan *c, const uin
 
 void sdp_receive(struct bt *b, struct bt_link *l, struct bt_chan *c, const uint8_t *q, unsigned len)
 {
-    uint8_t all[1024], r[1024 + 16]; const uint8_t *p, *end, *what, *ids = NULL; unsigned kind, whatn = 0, idn = 0, total = 0, max = 0xffff, from = 0, n, k, h, i, rec = 0, room;
+    static uint8_t all[3 + (1 + BT_SERVICES) * (sizeof b->svc[0].rec + 16)]; uint8_t r[1024 + 16]; const uint8_t *p, *end, *what, *ids = NULL; unsigned kind, whatn = 0, idn = 0, total = 0, max = 0xffff, from = 0, n, k, h, i, rec = 0, room;
 
     if (len < 5 || 5u + (q[3] << 8 | q[4]) != len) return;
     if (q[0] != 2 && q[0] != 4 && q[0] != 6) { if (q[0] != 1 && !(q[0] & 1)) refuse(b, l, c, q, 3); return; }
@@ -150,13 +169,13 @@ void sdp_receive(struct bt *b, struct bt_link *l, struct bt_chan *c, const uint8
 
     /* the whole answer */
     if (q[0] == 4) {
-        for (i = 0; i < N(RECORDS); i++) if (0x10001 + i == rec) { total = properties(i, ids, idn, all); break; }
-        if (i == N(RECORDS)) { refuse(b, l, c, q, 2); return; }
+        for (i = 0; i < records(b); i++) if (0x10001 + i == rec) { total = properties(b, i, ids, idn, all); break; }
+        if (i == records(b)) { refuse(b, l, c, q, 2); return; }
     } else if (q[0] == 6) {
-        for (total = 3, i = 0; i < N(RECORDS); i++) if (match(i, what, whatn)) total += properties(i, ids, idn, all + total);
+        for (total = 3, i = 0; i < records(b); i++) if (match(b, i, what, whatn)) total += properties(b, i, ids, idn, all + total);
         all[0] = 0x36; all[1] = (total - 3) >> 8; all[2] = total - 3;
     } else {
-        for (n = 0, i = 0; i < N(RECORDS) && n < max; i++) if (match(i, what, whatn)) { all[4 * n] = 0; all[4 * n + 1] = 1; all[4 * n + 2] = 0; all[4 * n + 3] = 1 + i; n++; }
+        for (n = 0, i = 0; i < records(b) && n < max; i++) if (match(b, i, what, whatn)) { all[4 * n] = 0; all[4 * n + 1] = 1; all[4 * n + 2] = 0; all[4 * n + 3] = 1 + i; n++; }
         r[0] = 3; r[1] = q[1]; r[2] = q[2]; r[5] = 0; r[6] = n; r[7] = 0; r[8] = n; memcpy(r + 9, all, 4 * n); r[9 + 4 * n] = 0;
         r[3] = 0; r[4] = 5 + 4 * n;
         l2_send(b, l, c->peer, r, 10 + 4 * n);

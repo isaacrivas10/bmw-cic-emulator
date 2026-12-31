@@ -4,7 +4,7 @@
 #include "bt.h"
 
 enum { SABM = 0x3f, UA = 0x73, DM = 0x1f, DISC = 0x53, UIH = 0xef, UIH_CREDITS = 0xff };
-#define GIVE 16                         /* frames the phone may send before we give it more */
+#define GIVE 7                          /* frames the phone may send before we give it more: BT_IN has room for that many */
 
 static uint8_t fcs(const uint8_t *p, unsigned n)        /* the check value: CRC-8 of the standard, low bit first */
 {
@@ -14,6 +14,7 @@ static uint8_t fcs(const uint8_t *p, unsigned n)        /* the check value: CRC-
 }
 
 static struct rf_dlc *dlc_find(struct bt_link *l, unsigned nr) { unsigned i; for (i = 0; i < RF_N; i++) if (l->rf[i].state && l->rf[i].nr == nr) return &l->rf[i]; return NULL; }
+static struct rf_dlc *dlc_of(struct bt_link *l, unsigned client) { unsigned i; for (i = 0; i < RF_N; i++) if (l->rf[i].state && l->rf[i].cl == client) return &l->rf[i]; return NULL; }
 
 static int frame(struct bt *b, struct bt_link *l, unsigned addr, unsigned kind, int credits, const uint8_t *d, unsigned n)
 {
@@ -36,42 +37,41 @@ static void control(struct bt *b, struct bt_link *l, unsigned type, int cmd, con
     frame(b, l, addr_of(l, 0, 1), UIH, 0, m, 2 + n);
 }
 
-int rf_send(struct bt *b, struct bt_link *l, unsigned channel, const uint8_t *p, unsigned len)
+int rf_send(struct bt *b, struct bt_link *l, unsigned client, const uint8_t *p, unsigned len)
 {
-    struct rf_dlc *d = dlc_find(l, channel << 1 | l->rf_ours);
+    struct rf_dlc *d = dlc_of(l, client);
     if (!d || d->state != RF_OPEN || !d->may_send || len > d->mtu) return -1;
     if (frame(b, l, addr_of(l, d->nr, 1), UIH, 0, p, len)) return -1;
     d->may_send--;
     return 0;
 }
-
-unsigned rf_room(struct bt_link *l, unsigned channel)   /* bytes the phone takes in one go now, 0 = none */
+unsigned rf_room(struct bt_link *l, unsigned client)    /* bytes the phone takes in one go now, 0 = none */
 {
-    struct rf_dlc *d = dlc_find(l, channel << 1 | l->rf_ours);
+    struct rf_dlc *d = dlc_of(l, client);
     return d && d->state == RF_OPEN && d->may_send ? d->mtu : 0;
 }
-
-void rf_close(struct bt *b, struct bt_link *l, unsigned nr)
+static void give(struct bt *b, struct bt_link *l, struct rf_dlc *d)     /* the phone may send more, unless the program does not read */
 {
-    struct rf_dlc *d = dlc_find(l, nr);
-    if (!d || d->state != RF_OPEN) return;
-    d->state = RF_CLOSING;
+    if (d->state == RF_OPEN && d->credits && d->given < GIVE / 2 && !client_waiting(b, d->cl) && !frame(b, l, addr_of(l, d->nr, 1), UIH_CREDITS, GIVE - d->given, NULL, 0)) d->given = GIVE;
+}
+void rf_took(struct bt *b, struct bt_link *l, unsigned client) { struct rf_dlc *d = dlc_of(l, client); if (d) give(b, l, d); }
+void rf_close(struct bt *b, struct bt_link *l, unsigned client)
+{
+    struct rf_dlc *d = dlc_of(l, client);
+    if (l->rf_want && l->rf_want_cl == client) l->rf_want = 0;          /* not called yet */
+    if (!d) return;
+    if (d->state == RF_SIZE) { memset(d, 0, sizeof *d); return; }
+    d->state = RF_CLOSING; d->cl = 0;
     frame(b, l, addr_of(l, d->nr, 1), DISC, 0, NULL, 0);
 }
 
-static void end(struct bt *b, struct bt_link *l, struct rf_dlc *d)
-{
-    unsigned ch = d->nr >> 1, was = d->state, out = d->out;
-    memset(d, 0, sizeof *d);
-    if (was == RF_OPEN && !out) serial_closed(b, l, ch);
-    if (was == RF_SIZE || was == RF_CALLS) headset_failed(b, l);
-}
+static void end(struct bt *b, struct bt_link *l, struct rf_dlc *d) { unsigned client = d->cl; memset(d, 0, sizeof *d); if (client) client_closed(b, client); }
 void rf_reset(struct bt *b, struct bt_link *l)
 {
-    unsigned i, want = l->rf_want;
+    unsigned i, want = l->rf_want, client = l->rf_want_cl;
     l->rf_cid = 0; l->rf_ours = l->rf_up = l->rf_want = 0;
     for (i = 0; i < RF_N; i++) if (l->rf[i].state) end(b, l, &l->rf[i]);
-    if (want) headset_failed(b, l);
+    if (want) client_closed(b, client);
 }
 
 /* ---- we call a service of the phone ---- */
@@ -83,35 +83,35 @@ static struct rf_dlc *dlc_place(struct bt_link *l, unsigned nr)
 }
 static void call(struct bt *b, struct bt_link *l)       /* the session stands: how large, how many */
 {
-    unsigned nr = l->rf_want << 1 | !l->rf_ours, m = l->rf_mtu > 6 + BT_MTU ? BT_MTU - 6 : l->rf_mtu - 6; struct rf_dlc *d = dlc_find(l, nr) ? NULL : dlc_place(l, nr);
+    unsigned client = l->rf_want_cl, nr = l->rf_want << 1 | !l->rf_ours, m = l->rf_mtu > 6 + BT_MTU ? BT_MTU - 6 : l->rf_mtu - 6; struct rf_dlc *d = dlc_find(l, nr) ? NULL : dlc_place(l, nr);
     uint8_t v[8] = { nr, 0xf0, 7, 0, m, m >> 8, 0, 7 };
     l->rf_want = 0;
-    if (!d) { headset_failed(b, l); return; }
-    d->state = RF_SIZE; d->out = 1; d->mtu = m; d->given = 7;
+    if (!d) { client_closed(b, client); return; }
+    d->state = RF_SIZE; d->cl = client; d->mtu = m; d->given = 7;
     control(b, l, 0x20, 1, v, 8);
 }
-int rf_open(struct bt *b, struct bt_link *l, unsigned channel)
+int rf_open(struct bt *b, struct bt_link *l, unsigned channel, unsigned client)
 {
-    if (l->rf_want) return -1;
-    l->rf_want = channel;
+    if (l->rf_want) return 1;
+    l->rf_want = channel; l->rf_want_cl = client;
     if (l->rf_cid) { if (l->rf_up) call(b, l); return 0; }              /* the phone has opened a session: in that one */
     if (l2_open(b, l, 3)) return 0;
     l->rf_want = 0; return -1;
 }
 void rf_started(struct bt *b, struct bt_link *l, struct bt_chan *c)
 {
-    unsigned want = l->rf_want;
+    unsigned want = l->rf_want, client = l->rf_want_cl;
     if (c->ours && l->rf_cid) { l2_close(b, l, c); return; }            /* the phone's came meanwhile */
     l->rf_want = 0; rf_reset(b, l);
-    l->rf_cid = c->peer; l->rf_mtu = c->mtu; l->rf_ours = c->ours; l->rf_want = want;
+    l->rf_cid = c->peer; l->rf_mtu = c->mtu; l->rf_ours = c->ours; l->rf_want = want; l->rf_want_cl = client;
     if (c->ours) frame(b, l, addr_of(l, 0, 1), SABM, 0, NULL, 0);
 }
 
 static struct rf_dlc *dlc_new(struct bt *b, struct bt_link *l, unsigned nr)
 {
-    struct rf_dlc *d;
-    if ((nr & 1) != l->rf_ours || !serial_wanted(b, nr >> 1)) { bt_say(b, "the phone asks for serial channel %u: not here", nr >> 1); return NULL; }
-    if ((d = dlc_place(l, nr))) d->state = RF_ASKED;
+    struct rf_dlc *d; unsigned client = (nr & 1) == l->rf_ours ? client_for(b, BT_SERIAL, nr >> 1) : 0;
+    if (!client) { bt_say(b, "a device asks for serial channel %u: nobody serves it now", nr >> 1); return NULL; }
+    if ((d = dlc_place(l, nr))) { d->state = RF_ASKED; d->cl = client; client_taken(b, client, l, BT_SERIAL, nr >> 1); }
     return d;
 }
 
@@ -131,7 +131,7 @@ static void messages(struct bt *b, struct bt_link *l, const uint8_t *p, unsigned
             memcpy(r, v, 8);
             if (!(d = dlc_find(l, v[0] & 0x3f)) && !(d = dlc_new(b, l, v[0] & 0x3f))) { frame(b, l, addr_of(l, v[0] & 0x3f, 0), DM, 0, NULL, 0); break; }
             { unsigned m = v[4] | v[5] << 8, most = l->rf_mtu > 6 + BT_MTU ? BT_MTU - 6 : l->rf_mtu - 6; if (m > most) m = most; if (m < 23) m = 23; if (d->state == RF_ASKED) d->mtu = m; r[4] = d->mtu; r[5] = d->mtu >> 8; }
-            if ((v[1] & 0xf0) == 0xf0) { d->credits = 1; if (d->state == RF_ASKED) { d->may_send = v[7] & 7; d->given = 7; } r[1] = 0xe0; r[7] = 7; } else { r[1] = 0; r[7] = 0; }
+            if ((v[1] & 0xf0) == 0xf0) { d->credits = 1; if (d->state == RF_ASKED) { d->may_send = v[7] & 7; d->given = GIVE; } r[1] = 0xe0; r[7] = GIVE; } else { r[1] = 0; r[7] = 0; }
             control(b, l, 0x20, 0, r, 8);
             break;
         case 0x38: if (cmd && n >= 2 && n <= 3) control(b, l, 0x38, 0, v, n); break;                    /* signals: noted */
@@ -166,7 +166,8 @@ void rf_receive(struct bt *b, struct bt_link *l, struct bt_chan *c, const uint8_
             uint8_t s[2] = { nr << 2 | 3, 0x8d };
             d->state = RF_OPEN; if (!d->credits) { d->may_send = 0xffff; }
             control(b, l, 0x38, 1, s, 2);
-            serial_opened(b, l, nr >> 1);
+            if (!d->given) d->given = GIVE;
+            client_opened(b, d->cl, nr >> 1);
         }
         break;
     case DISC:
@@ -186,18 +187,19 @@ void rf_receive(struct bt *b, struct bt_link *l, struct bt_chan *c, const uint8_
             uint8_t s[2] = { nr << 2 | 3, 0x8d };
             d->state = RF_OPEN; if (!d->credits) d->may_send = 0xffff;
             control(b, l, 0x38, 1, s, 2);
-            headset_opened(b, l, nr);
+            client_opened(b, d->cl, nr >> 1);
         }
         break;
     case UIH: case UIH_CREDITS:
         if (!nr) { messages(b, l, v, n); break; }
         if ((d = dlc_find(l, nr)) && d->state == RF_CLOSING) break;     /* crossed our goodbye */
         if (!d || d->state != RF_OPEN) { frame(b, l, p[0], DM, 0, NULL, 0); break; }
-        if (kind == UIH_CREDITS && d->credits) { d->may_send += p[h - 1]; if (d->may_send > 0xffff) d->may_send = 0xffff; if (!d->out) serial_room(b, l, nr >> 1); }
-        if (n && !d->out) {
+        if (kind == UIH_CREDITS && d->credits) { d->may_send += p[h - 1]; if (d->may_send > 0xffff) d->may_send = 0xffff; }
+        if (n) {
+            unsigned client = d->cl;
             if (d->credits && d->given) d->given--;
-            serial_data(b, l, nr >> 1, v, n);
-            if (l->state == LK_UP && (d = dlc_find(l, nr)) && d->credits && d->given < GIVE / 2 && !frame(b, l, addr_of(l, nr, 1), UIH_CREDITS, GIVE - d->given, NULL, 0)) d->given = GIVE;
+            if (client_data(b, client, v, n)) { bt_say(b, "a device sends more than it may: closed"); rf_close(b, l, client); client_closed(b, client); break; }
+            if (l->state == LK_UP && (d = dlc_of(l, client))) give(b, l, d);
         }
         break;
     }

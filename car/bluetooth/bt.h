@@ -18,6 +18,9 @@
 #define BT_MTU         1017         /* the largest packet we take on a channel */
 #define BT_ACL_MAX     1021
 #define BT_OUT         32           /* packets waiting for the controller */
+#define BT_SERVICES    16           /* what the apps offer, all together */
+#define BT_CLIENTS     16           /* programs at the entrance at once, one per connection */
+#define BT_IN          8192         /* bytes kept for a program that does not read just now */
 #define BT_ANSWER_MS   30000        /* the user has this long to confirm the code */
 #define BT_PAGE_FIRST  5000         /* a remembered phone is called this long after the start, then after growing pauses */
 #define BT_PAGE_MAX    120000
@@ -30,12 +33,11 @@ enum { CH_FREE = 0, CH_ASKED, CH_CONFIG, CH_OPEN };
 struct bt_chan {
     uint8_t  state, mine, theirs, conf_sent, ours;                      /* mine/theirs: that side's settings are agreed; ours: we asked for it */
     uint16_t psm, cid, peer, mtu;                                       /* cid ours, peer theirs, mtu what they take */
+    uint8_t  cl;                                                        /* the program it belongs to (its number at the entrance), 0 = ours */
 };
 #define RF_N 4                      /* serial connections per phone */
 enum { RF_FREE = 0, RF_ASKED, RF_OPEN, RF_CLOSING, RF_SIZE, RF_CALLS };        /* RF_SIZE, RF_CALLS: we open it (size agreed first, then the call) */
-struct rf_dlc { uint8_t state, nr, credits, out; uint16_t mtu; unsigned may_send, given; };     /* may_send: frames the phone takes now; given: what it may send us; out: we called */
-#define BT_CH_WIRELESS 8            /* our serial channel for the start of wireless Android Auto (also in sdp.c) */
-#define BT_CH_HEADSET  9            /* a headset in name only: a phone looks for wireless Android Auto only where it finds one (also in sdp.c) */
+struct rf_dlc { uint8_t state, nr, credits, cl; uint16_t mtu; unsigned may_send, given; };     /* may_send: frames the phone takes now; given: what it may send us; cl: the program it belongs to */
 enum { LK_FREE = 0, LK_CALLING, LK_UP };
 struct bt_link {
     uint8_t  state, addr[6], enc, paired;                               /* paired: its key is one the user confirmed */
@@ -44,8 +46,18 @@ struct bt_link {
     uint8_t  rx[4 + BT_MTU]; unsigned have;                             /* a packet that arrives in pieces */
     struct bt_chan ch[BT_CHANS];
     uint16_t rf_cid, rf_mtu; struct rf_dlc rf[RF_N];                    /* the serial session: the phone's channel number, 0 = none */
-    uint8_t  rf_ours, rf_up, rf_want;                                   /* we opened the session; it stands; the phone's service to call when it does */
-    struct { uint8_t step, nr; uint32_t t; } hs;                        /* headset.c */
+    uint8_t  rf_ours, rf_up, rf_want, rf_want_cl;                       /* we opened the session; it stands; the phone's service to call when it does, for whom */
+    uint8_t  told;                                                      /* the programs know that it is here */
+};
+
+enum { BT_SERIAL = 1, BT_CHANNEL };
+struct bt_service { char name[24]; uint8_t kind; uint16_t nr; uint8_t rec[320]; unsigned rec_len; };       /* rec: its properties, as a phone gets them (services.c) */
+enum { CL_FREE = 0, CL_LINE, CL_SERVES, CL_EVENTS, CL_CALLS, CL_ASKS, CL_FOUND, CL_OPENS, CL_TAKEN, CL_OPEN };
+struct bt_client {                                                      /* a program at the entrance (clients.c) */
+    uint8_t  state, kind, dev, rang, ulen, uuid[16]; char name[24];
+    uint16_t id; uint32_t t; struct bt_link *link;                      /* id: the service's number at the phone */
+    uint8_t  out[2 + BT_MTU]; unsigned out_n;                           /* from the program: its line, or a packet that is not whole yet */
+    uint8_t  in[BT_IN]; unsigned at, n;                                 /* for the program: what it has not taken yet */
 };
 
 struct bt;
@@ -55,6 +67,8 @@ struct bt_ops {
     void (*log)(struct bt *b, const char *text);
     void (*state)(struct bt *b);                                        /* state, visible, the code to confirm or a connection changed */
     void (*save)(struct bt *b);                                         /* the remembered phones changed */
+    int  (*app_send)(struct bt *b, unsigned client, const uint8_t *p, unsigned len);        /* how much its socket took */
+    void (*app_end)(struct bt *b, unsigned client);                     /* close it */
 };
 
 struct bt {
@@ -83,9 +97,9 @@ struct bt {
     uint32_t page_at, page_wait; unsigned page_nr;
     int      hold;                                                      /* 1: do not call phones yet */
     unsigned dropped;
-    struct { struct bt_link *link; char name[33], password[64], bssid[18], ip[16]; unsigned port; uint8_t rx[600], tx[300]; unsigned have, txlen, txat; } aa;
-    uint8_t  hs_tries[BT_PHONES];                                       /* headset.c: calls to each phone since Android Auto was offered */
-    int      wireless;                                                  /* the start of wireless Android Auto is offered */
+    /* the programs */
+    struct bt_service svc[BT_SERVICES]; unsigned svc_n; uint8_t served[BT_SERVICES];         /* served: a program has been there for it */
+    struct bt_client client[BT_CLIENTS];
 };
 
 void bt_init(struct bt *b, const struct bt_ops *ops, const uint8_t *fw, unsigned fwlen, const uint8_t *cfg, unsigned cfglen, const char *name);
@@ -97,7 +111,8 @@ void bt_make_visible(struct bt *b, unsigned seconds);                   /* 0 = a
 
 void bt_acl(struct bt *b, const uint8_t *p, unsigned len, uint32_t now);        /* one ACL packet from the controller */
 void bt_answer(struct bt *b, int yes);                                  /* the user's answer to the code */
-void bt_wireless(struct bt *b, const char *name, const char *password, const char *bssid, const char *ip, unsigned port);        /* offer the start of wireless Android Auto; name NULL: no */
+void bt_services_begin(struct bt *b);                                   /* the list of what the apps offer: made anew, one file after the other (services.c) */
+void bt_services_add(struct bt *b, const char *app, const char *text);
 void bt_forget(struct bt *b, unsigned nr);                              /* a remembered phone removed by the user */
 
 /* between the files */
@@ -107,7 +122,7 @@ void bt_cmd(struct bt *b, unsigned op, const void *par, unsigned len);
 void conn_event(struct bt *b, unsigned code, const uint8_t *e, unsigned len);   /* conn.c: connections and pairing */
 void conn_reset(struct bt *b);
 void conn_tick(struct bt *b);
-void conn_news(struct bt *b);
+int  conn_call(struct bt *b, unsigned phone);                           /* call this one now; 0: another call is on its way */
 struct bt_phone *phone_find(struct bt *b, const uint8_t *addr);
 void link_hangup(struct bt *b, struct bt_link *l, unsigned reason);
 void l2_receive(struct bt *b, struct bt_link *l, unsigned start, const uint8_t *p, unsigned len);        /* l2cap.c */
@@ -115,38 +130,47 @@ int  l2_send(struct bt *b, struct bt_link *l, unsigned cid, const uint8_t *p, un
 void out_pump(struct bt *b);
 struct bt_chan *l2_open(struct bt *b, struct bt_link *l, unsigned psm);         /* NULL: no place; else chan_open or chan_closed follows */
 void l2_close(struct bt *b, struct bt_link *l, struct bt_chan *c);
-int  chan_wanted(struct bt *b, unsigned psm);                           /* chan.c: which service a channel belongs to */
+int  chan_wanted(struct bt *b, unsigned psm);                           /* chan.c: is there somebody for this one now? */
+void chan_taken(struct bt *b, struct bt_link *l, struct bt_chan *c);
+int  chan_call(struct bt *b, struct bt_link *l, unsigned psm, unsigned client);          /* 0: no place */
+unsigned chan_mtu(struct bt_link *l, unsigned client);
+int  chan_send(struct bt *b, struct bt_link *l, unsigned client, const uint8_t *p, unsigned len);
+void chan_close(struct bt *b, struct bt_link *l, unsigned client);
 void chan_open(struct bt *b, struct bt_link *l, struct bt_chan *c);
 void chan_closed(struct bt *b, struct bt_link *l, const struct bt_chan *c);
 void chan_receive(struct bt *b, struct bt_link *l, struct bt_chan *c, const uint8_t *p, unsigned len);
 void rf_receive(struct bt *b, struct bt_link *l, struct bt_chan *c, const uint8_t *p, unsigned len);     /* rfcomm.c */
 void rf_reset(struct bt *b, struct bt_link *l);
-int  rf_send(struct bt *b, struct bt_link *l, unsigned channel, const uint8_t *p, unsigned len);         /* -1: not open, or the phone takes nothing now */
-unsigned rf_room(struct bt_link *l, unsigned channel);
-void rf_close(struct bt *b, struct bt_link *l, unsigned nr);                                             /* serial_closed does not follow */
-int  rf_open(struct bt *b, struct bt_link *l, unsigned channel);                                         /* call a service of the phone: headset_opened or headset_failed follows; -1: cannot */
+int  rf_send(struct bt *b, struct bt_link *l, unsigned client, const uint8_t *p, unsigned len);          /* -1: not open, or the phone takes nothing now */
+unsigned rf_room(struct bt_link *l, unsigned client);
+void rf_took(struct bt *b, struct bt_link *l, unsigned client);                                          /* the program has read: the phone may send more */
+void rf_close(struct bt *b, struct bt_link *l, unsigned client);
+int  rf_open(struct bt *b, struct bt_link *l, unsigned channel, unsigned client);                        /* call a service of the phone; 1: another call is on its way; -1: cannot */
 void rf_started(struct bt *b, struct bt_link *l, struct bt_chan *c);                                     /* a channel for the serial session is open */
-int  serial_wanted(struct bt *b, unsigned channel);                                                     /* chan.c */
-void serial_opened(struct bt *b, struct bt_link *l, unsigned channel);
-void serial_closed(struct bt *b, struct bt_link *l, unsigned channel);
-void serial_data(struct bt *b, struct bt_link *l, unsigned channel, const uint8_t *p, unsigned len);
-void serial_room(struct bt *b, struct bt_link *l, unsigned channel);
-void wireless_opened(struct bt *b, struct bt_link *l);                                                  /* wireless.c */
-void wireless_closed(struct bt *b, struct bt_link *l);
-void wireless_data(struct bt *b, struct bt_link *l, const uint8_t *p, unsigned len);
-void wireless_room(struct bt *b, struct bt_link *l);
 void sdp_receive(struct bt *b, struct bt_link *l, struct bt_chan *c, const uint8_t *p, unsigned len);    /* sdp.c */
 unsigned sdp_serial_channel(const uint8_t *p, unsigned len);                                             /* the first serial channel in a phone's answer, 0 = none */
-void headset_here(struct bt *b, struct bt_link *l);                                                     /* headset.c */
-void headset_done(struct bt *b, struct bt_link *l);
-void headset_again(struct bt *b, struct bt_link *l);
-void headset_left(struct bt *b, struct bt_link *l, unsigned why);
-void headset_came(struct bt *b, struct bt_link *l);
-void headset_opened(struct bt *b, struct bt_link *l, unsigned nr);
-void headset_failed(struct bt *b, struct bt_link *l);
-void headset_channel_open(struct bt *b, struct bt_link *l, struct bt_chan *c);
-void headset_answer(struct bt *b, struct bt_link *l, struct bt_chan *c, const uint8_t *p, unsigned len);
-void headset_tick(struct bt *b, struct bt_link *l);
+int  sdp_one_value(const uint8_t *p, unsigned len);                                                      /* exactly one value as the standard writes it? */
+unsigned sdp_uuid_text(const char *t, uint8_t *o);                                                       /* 4 or 32 hex digits: 2 or 16 bytes, else 0 */
+unsigned client_new(struct bt *b);                                                                       /* clients.c; numbers from 1, 0 = no place */
+void client_left(struct bt *b, unsigned client);
+unsigned client_wants(struct bt *b, unsigned client);
+int  client_from(struct bt *b, unsigned client, const uint8_t *p, unsigned n);
+void client_room(struct bt *b, unsigned client);
+unsigned client_waiting(struct bt *b, unsigned client);
+unsigned client_for(struct bt *b, unsigned kind, unsigned nr);
+void client_taken(struct bt *b, unsigned client, struct bt_link *l, unsigned kind, unsigned id);
+void client_opened(struct bt *b, unsigned client, unsigned id);
+void client_closed(struct bt *b, unsigned client);
+int  client_data(struct bt *b, unsigned client, const uint8_t *p, unsigned n);
+void client_asks_opened(struct bt *b, unsigned client, struct bt_link *l, struct bt_chan *c);
+void client_answer(struct bt *b, unsigned client, struct bt_link *l, struct bt_chan *c, const uint8_t *p, unsigned len);
+void clients_state(struct bt *b, int ready);
+void clients_named(struct bt *b, unsigned device);
+void clients_here(struct bt *b, struct bt_link *l);
+void clients_gone(struct bt *b, struct bt_link *l);
+void clients_not_reached(struct bt *b, const uint8_t *addr);
+void clients_forgotten(struct bt *b, unsigned device);
+void clients_tick(struct bt *b);
 
 /* rtlfw.c: the part of Realtek's file that fits this chip's ROM version; 0, or -1: not a file we understand */
 int  rtlfw_find(const uint8_t *fw, unsigned len, unsigned rom, const uint8_t **patch, unsigned *patchlen, uint8_t version[4]);

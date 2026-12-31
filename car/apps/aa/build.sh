@@ -128,11 +128,12 @@ for b in naaroute; do          # audit inputs (car/apps/aa/audit_route.py), from
   $X-strings -a $b > $b.strings
   $X-readelf -r $b > $b.relplt
 done
-$X-strip naad cicaalive dspload naaroute cicaalive_hd cpldspload dspload_hd
+$X-gcc -m4 -O2 -Wall -std=gnu99 -D_QNX_SOURCE -o aabt ../aabt.c -lgcc $L -lsocket
+$X-strip naad aabt cicaalive dspload naaroute cicaalive_hd cpldspload dspload_hd
 $X-readelf -d naad | grep NEEDED
-ls -l naad cicaalive dspload naaroute libcicaa.so
+ls -l naad aabt cicaalive dspload naaroute libcicaa.so
 '
-python3 -I "$CAR_PLATFORM/audit_helpers.py" "$B"/naad "$B"/cicaalive "$B"/dspload "$B"/naaroute "$B"/libcicaa.so "$B"/cicaalive_hd "$B"/cpldspload "$B"/dspload_hd > "$B/audit_helpers.txt" || { cat "$B/audit_helpers.txt"; exit 1; }
+python3 -I "$CAR_PLATFORM/audit_helpers.py" "$B"/naad "$B"/aabt "$B"/cicaalive "$B"/dspload "$B"/naaroute "$B"/libcicaa.so "$B"/cicaalive_hd "$B"/cpldspload "$B"/dspload_hd > "$B/audit_helpers.txt" || { cat "$B/audit_helpers.txt"; exit 1; }
 python3 -I "$HERE/audit_route.py" > "$B/audit_route.txt" || { grep -E "^FAIL|^AUDIT" "$B/audit_route.txt"; exit 1; }
 echo "aa build ok (audits PASS)"
 : > "$HERE/build/.ok"

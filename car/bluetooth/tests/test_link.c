@@ -30,10 +30,14 @@ static void c_acl(struct bt *b, const uint8_t *p, unsigned n) { OK(n >= 4 && n =
 static void c_log(struct bt *b, const char *t) { (void)b; if (strlen(logs) + strlen(t) + 2 < sizeof logs) { strcat(logs, t); strcat(logs, "\n"); } }
 static void c_state(struct bt *b) { (void)b; states++; }
 static void c_save(struct bt *b) { (void)b; saves++; }
-static const struct bt_ops OPS = { c_cmd, c_acl, c_log, c_state, c_save };
+/* programs at the entrance: what each was told; TAKES: how much their sockets hold now */
+static char got[BT_CLIENTS + 1][70000]; static unsigned gotn[BT_CLIENTS + 1], ended[BT_CLIENTS + 1], takes = 1u << 30;
+static int c_send(struct bt *b, unsigned nr, const uint8_t *p, unsigned n) { (void)b; OK(nr >= 1 && nr <= BT_CLIENTS && !ended[nr] && n > 0); if (n > takes) n = takes; if (gotn[nr] + n >= sizeof got[0]) gotn[nr] = 0; memcpy(got[nr] + gotn[nr], p, n); gotn[nr] += n; got[nr][gotn[nr]] = 0; if (takes < 1u << 29) takes -= n; return n; }
+static void c_end(struct bt *b, unsigned nr) { (void)b; OK(!ended[nr]); ended[nr] = 1; }
+static const struct bt_ops OPS = { c_cmd, c_acl, c_log, c_state, c_save, c_send, c_end };
 static void pump(void) { while (evn) { uint8_t *e = malloc(evl[0]); unsigned n = evl[0]; memcpy(e, evq[0], n); evn--; memmove(evq, evq + 1, evn * sizeof evq[0]); memmove(evl, evl + 1, evn * sizeof evl[0]); bt_event(&B, e, n, T); free(e); } }
 static void run(unsigned ms) { unsigned i; for (i = 0; i < ms; i += 100) { T += 100; bt_tick(&B, T); pump(); } }
-static void ready(void) { struct bt_phone keep[BT_PHONES]; memcpy(keep, B.phone, sizeof keep); bt_init(&B, &OPS, NULL, 0, NULL, 0, "BMW CIC"); memcpy(B.phone, keep, sizeof keep); evn = nair = 0; memset(count, 0, sizeof count); logs[0] = 0; saves = 0; bt_start(&B, T); pump(); }
+static void ready(void) { struct bt_phone keep[BT_PHONES]; memcpy(keep, B.phone, sizeof keep); bt_init(&B, &OPS, NULL, 0, NULL, 0, "BMW CIC"); memcpy(B.phone, keep, sizeof keep); evn = nair = 0; takes = 1u << 30; memset(gotn, 0, sizeof gotn); memset(ended, 0, sizeof ended); memset(count, 0, sizeof count); logs[0] = 0; saves = 0; bt_start(&B, T); pump(); }
 
 /* a phone */
 static uint8_t adr[16][6]; static void who(unsigned i) { memset(adr[i], i, 6); adr[i][5] = 0xa0; }
@@ -87,17 +91,23 @@ static void sf(unsigned h, unsigned cid, unsigned addr, unsigned kind, int cr, c
     if (n) memcpy(f + k, d, n); f[k + n] = chk(f, (kind | 0x10) == 0xff ? 2 : k); tx(h, cid, f, k + n + 1, 1000); sent(h, 200);
 }
 static const uint8_t *rfr(unsigned addr, unsigned kind) { unsigned i; for (i = 0; i < nair; i++) if (airl[i] >= 12 && air[i][8] == addr && (air[i][9] & (kind == 0xef ? 0xef : 0xff)) == kind) return air[i] + 8; return NULL; }
+static char CONF[4000];                                /* the real file of the Android Auto app, and one with a channel for packets */
+static const char MUSIC[] = "# test\nservice=sink\nuuid=110b\ntype=channel\nnumber=25\nprofile=110d 0103\nattr=0311 09000f\n";
+static void offers(void) { bt_services_begin(&B); bt_services_add(&B, "aa", CONF); bt_services_add(&B, "music", MUSIC); }
+static unsigned prog(const char *line) { unsigned nr = client_new(&B), n = strlen(line); OK(nr != 0); if (!nr) return 0; gotn[nr] = ended[nr] = 0; got[nr][0] = 0; while (n) { unsigned k = client_wants(&B, nr) < n ? client_wants(&B, nr) : n; OK(k > 0); if (client_from(&B, nr, (const uint8_t *)line, k) < 0) break; line += k; n -= k; } pump(); return nr; }
+static int told(unsigned nr, const char *t) { int ok = !strcmp(got[nr], t); if (!ok) printf("  told \"%s\"\n", got[nr]); gotn[nr] = 0; got[nr][0] = 0; return ok; }
+static void bye(unsigned nr) { client_left(&B, nr); ended[nr] = 0; pump(); }
 /* what the phone gets on serial channel 8, put together, while it gives CREDITS frames at a time */
-static uint8_t in8[2000]; static unsigned in8n, in8f;
+static uint8_t in8[70000]; static unsigned in8n, in8f, P8;
 static void take8(void) { unsigned i; for (i = 0; i < nair; i++) if (airl[i] > 12 && air[i][8] == 0x41 && (air[i][9] & 0xef) == 0xef) { const uint8_t *q = air[i] + 8; unsigned n = q[2] >> 1, k = 3; if (!(q[2] & 1)) n |= q[3] << 7, k = 4; if (q[1] == 0xff) k++; OK(12 + k - 4 + n + 1 == airl[i] && chk(q, 2) == q[k + n]); memcpy(in8 + in8n, q + k, n); in8n += n; in8f += n != 0; } nair = 0; }
-static unsigned serial_up(unsigned credits, unsigned mtu)      /* returns the L2CAP channel; serial channel 8 open */
+static unsigned serial_up(unsigned credits, unsigned mtu)      /* returns the L2CAP channel; serial channel 8 open with the program P8 */
 {
     unsigned cid; uint8_t pn[10] = { 0x83, 0x11, 16, 0xf0, 7, 0, mtu, mtu >> 8, 0, credits }, ms[4] = { 0xe3, 0x05, 0x43, 0x8d }; const uint8_t *q;
-    ready(); bt_wireless(&B, "CIC-test", "secret words", "02:43:49:43:00:01", "192.168.50.1", 5288); calls(1); connected(1, 0x0b); encrypted(0x0b); sent(0x0b, 200);
+    ready(); offers(); P8 = prog("serve aa-wireless\n"); OK(told(P8, "ok\n")); calls(1); connected(1, 0x0b); encrypted(0x0b); sent(0x0b, 200);
     cid = open_chan(0x0b, 3, 0x70, 672, 1000); OK(cid != 0); nair = 0; in8n = in8f = 0;
     sf(0x0b, cid, 0x03, 0x3f, 0, NULL, 0); q = rfr(0x03, 0x73); OK(q && !memcmp(q, "\x03\x73\x01\xd7", 4));                    /* the standard's bytes for "yes" */
-    nair = 0; sf(0x0b, cid, 0x03, 0xef, 0, pn, 10); q = rfr(0x01, 0xef); OK(q && q[3] == 0x81 && q[5] == 16 && q[6] == 0xe0 && (q[9] | q[10] << 8) <= (int)mtu && q[12] == 7);
-    nair = 0; sf(0x0b, cid, 0x43, 0x3f, 0, NULL, 0); OK(rfr(0x43, 0x73) != NULL && rfr(0x01, 0xef) != NULL); take8();
+    nair = 0; sf(0x0b, cid, 0x03, 0xef, 0, pn, 10); q = rfr(0x01, 0xef); OK(q && q[3] == 0x81 && q[5] == 16 && q[6] == 0xe0 && (q[9] | q[10] << 8) <= (int)mtu && q[12] == 7); OK(gotn[P8] == 0);
+    nair = 0; sf(0x0b, cid, 0x43, 0x3f, 0, NULL, 0); OK(rfr(0x43, 0x73) != NULL && rfr(0x01, 0xef) != NULL); OK(!strncmp(got[P8], "connected 1 ", 12) && got[P8][gotn[P8] - 1] == '\n'); gotn[P8] = 0; take8();
     sf(0x0b, cid, 0x03, 0xef, 0, ms, 4); take8();
     return cid;
 }
@@ -123,8 +133,9 @@ static void say_where(unsigned ch)
     OK(sigrsp(6) != NULL);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    { FILE *cf = argc > 1 ? fopen(argv[1], "r") : NULL; if (!cf) { printf("test_link FILE: the Android Auto app's bluetooth.conf\n"); return 2; } CONF[fread(CONF, 1, sizeof CONF - 1, cf)] = 0; fclose(cf); }
     unsigned i, j, n, cid; uint8_t o[1100], q[80]; uint32_t z = 7;
 
     CASE("a phone nobody knows while the CIC is hidden: refused; visible: may connect");
@@ -193,12 +204,12 @@ int main(void)
     { uint8_t s[7] = { 8, 9, 3, 0, 'a', 'b', 'c' }; nair = 0; sent(0x2a, 200); tx(0x2a, 1, s, 7, 1000); OK(sigrsp(9) && !memcmp(sigrsp(9), "abc", 3)); }
     left(0x2a);
 
-    CASE("what we can do: the device record, wireless Android Auto and the headset; long answers in parts, equal to the whole");
+    CASE("what we can do: the device record and what the apps bring; long answers in parts, equal to the whole");
     for (j = 0; j < 2; j++) {
         static const unsigned mtus[] = { 1017, 672, 48, 60, 129 }; uint8_t whole[1100]; unsigned wn = 0, m;
         for (m = 0; m < 5; m++) for (i = 1; i < 1100; i = i * 3 + 1) {
             uint8_t ans[1100], cont[3] = { 0 }; unsigned an = 0, turns = 0, cn = 1;
-            ready(); B.wireless = j; bt_make_visible(&B, 180); pump(); calls(11); connected(11, 0x2a); cid = open_chan(0x2a, 1, 0x50, mtus[m], i < 5 ? 5 : i); OK(cid == 0x40);
+            ready(); logs[0] = 0; offers(); OK(B.svc_n == 3 && !logs[0]); bt_make_visible(&B, 180); pump(); calls(11); connected(11, 0x2a); cid = open_chan(0x2a, 1, 0x50, mtus[m], i < 5 ? 5 : i); OK(cid == 0x40);
             do {
                 memcpy(q, "\x06\x00\x01\x00\x00\x35\x03\x19\x01\x00\xff\xff\x35\x05\x0a\x00\x00\xff\xff", 19); q[4] = 14 + cn; memcpy(q + 19, cont, cn);       /* everything on L2CAP */
                 if (!j) q[8] = 0x12, q[9] = 0;
@@ -207,12 +218,12 @@ int main(void)
             } while (cn > 1 && ++turns < 100);
             OK(turns < 100); if (!wn) { wn = an; memcpy(whole, ans, an); } OK(an == wn && !memcmp(ans, whole, an));
         }
-        printf("    %s: %u bytes\n", j ? "wireless Android Auto" : "the device", wn); OK(wn > 40);
+        printf("    %s: %u bytes\n", j ? "the apps" : "the device", wn); OK(wn > 40);
         if (j) { for (i = 0, n = 0; i + 16 <= wn; i++) n += !memcmp(whole + i, "\x4d\xe1\x7a\x00\x52\xcb\x11\xe6\xbd\xf4\x08\x00\x20\x0c\x9a\x66", 16); OK(n == 1); }
     }
     memcpy(q, "\x02\x00\x07\x00\x18\x35\x11\x1c\x4d\xe1\x7a\x00\x52\xcb\x11\xe6\xbd\xf4\x08\x00\x20\x0c\x9a\x66\x00\x10\x00", 27); q[4] = 22;
     n = ask(0x2a, cid, q, 27, o, 1000); OK(n == 14 && o[0] == 3 && o[6] == 1 && o[12] == 2);
-    B.wireless = 0; n = ask(0x2a, cid, q, 27, o, 1000); OK(n == 14 && o[6] == 1);          /* a phone asks only when it is paired: it hears of all, on or off */
+    bt_services_begin(&B); n = ask(0x2a, cid, q, 27, o, 1000); OK(n == 10 && o[6] == 0);
     memcpy(q, "\x04\x00\x08\x00\x0c\x00\x01\x00\x01\x00\xff\x35\x03\x09\x02\x01\x00", 17); n = ask(0x2a, cid, q, 17, o, 1000); OK(n == 17 && o[0] == 5 && !memcmp(o + 10, "\x09\x02\x01\x09\x0b", 5));
     q[8] = 9; n = ask(0x2a, cid, q, 17, o, 1000); OK(n == 7 && o[0] == 1 && o[6] == 2);              /* no such record */
 
@@ -226,70 +237,92 @@ int main(void)
     { uint8_t s[] = { 0x03, 0x3f, 0x01 }; OK(chk(s, 3) == 0x1c); }
     memset(B.phone, 0, sizeof B.phone); ready(); pairs(1, 0x0b); left(0x0b);
     cid = serial_up(7, 127); nair = 0; sf(0x0b, cid, 5 << 3 | 3, 0x3f, 0, NULL, 0); OK(rfr(5 << 3 | 3, 0x1f) != NULL);        /* channel 5: nobody there */
-    { uint8_t w[] = { 0x43, 0x53, 0x01, 0x00 }; nair = 0; tx(0x0b, cid, w, 4, 100); OK(nair == 0 && B.aa.link); }
-    B.wireless = 0; { unsigned c2; ready(); calls(1); connected(1, 0x0b); encrypted(0x0b); sent(0x0b, 200); c2 = open_chan(0x0b, 3, 0x70, 672, 1000); sf(0x0b, c2, 0x03, 0x3f, 0, NULL, 0); nair = 0; sf(0x0b, c2, 0x43, 0x3f, 0, NULL, 0); OK(rfr(0x43, 0x1f) != NULL && !B.aa.link); }
+    { uint8_t w[] = { 0x43, 0x53, 0x01, 0x00 }; nair = 0; tx(0x0b, cid, w, 4, 100); OK(nair == 0 && !ended[P8]); }
+    nair = 0; sf(0x0b, cid, 0x4b, 0x3f, 0, NULL, 0); OK(rfr(0x4b, 0x1f) != NULL);      /* in the list, but no program serves it now */
 
-    CASE("the headset in name only: taken, closed again by us at once, the rest of the session stays; may come again");
-    for (i = 0; i < 3; i++) {
-        if (!i) cid = serial_up(7, 127);
-        nair = 0; sf(0x0b, cid, 0x4b, 0x3f, 0, NULL, 0); OK(rfr(0x4b, 0x73) != NULL); OK(rfr(0x49, 0x53) != NULL);
-        nair = 0; sf(0x0b, cid, 0x4b, 0xef, 0, "AT\r", 3); OK(nair == 0);                /* crossed our goodbye */
-        if (i < 2) sf(0x0b, cid, 0x49, 0x73, 0, NULL, 0);
-        OK(B.link[0].rf[0].state == RF_OPEN && B.link[0].rf[1].state == (i < 2 ? RF_FREE : RF_CLOSING));
-    }
-    CASE("we call the phone's headset service: asked where it is, called, closed after 5 s or when it asks for Android Auto; three times at most; not once the phone asks for Android Auto");
-    for (j = 0; j < 3; j++) {                           /* 0: nobody has a session yet; 1: the phone has opened one; 2: it asks for Android Auto after the first */
-        unsigned r, pc = 0, mb = j == 1 ? 0 : 2, nr = 5 << 1 | (j == 1); const uint8_t *q;
-        ready(); bt_wireless(&B, "CIC-test", "secret words", "02:43:49:43:00:01", "192.168.50.1", 5288); calls(1); connected(1, 0x0b); encrypted(0x0b); sent(0x0b, 200);
-        if (j == 1) { cid = open_chan(0x0b, 3, 0x70, 672, 1000); sf(0x0b, cid, 0x03, 0x3f, 0, NULL, 0); }
-        nair = 0; run(1300); OK(!sigrsp(2));
-        for (r = 0; r < 3; r++) {
-            nair = 0; run(r ? 15300 : 400); if (j == 2 && r) { OK(!sigrsp(2)); break; }
-            say_where(5);
-            if (!r && j != 1) { cid = take_chan(0x0b, 3, 0x70); q = data_to(0x70); OK(q && q[0] == 0x03 && q[1] == 0x3f); nair = 0; sf(0x0b, cid, 0x03, 0x73, 0, NULL, 0); }
+    CASE("the apps' files: what is wrong is said, and only that service is left out");
+    { static const struct { const char *t; unsigned n; const char *why; } F[] = {
+        { "service=a\nuuid=1101\ntype=serial\nservice=b\nuuid=1101\ntype=serial\n", 2, "" }, { "service=a\ntype=serial\nservice=b\nuuid=1101\ntype=serial\n", 1, "no uuid=" },
+        { "service=a\nuuid=1101\nservice=b\nuuid=1101\ntype=channel\nnumber=4097\n", 1, "no type=" }, { "service=a\nuuid=11g1\ntype=serial\n", 0, "line 2" }, { "service=a b\nuuid=1101\ntype=serial\n", 0, "line 1" },
+        { "service=a\nuuid=1101\ntype=serial\nnumber=31\n", 0, "number=" }, { "service=a\nuuid=1101\ntype=channel\nnumber=4096\n", 0, "number=" }, { "service=a\nuuid=1101\ntype=channel\n", 0, "number=" },
+        { "service=a\nuuid=1101\ntype=serial\nnumber=5\nservice=b\nuuid=1101\ntype=serial\nnumber=5\n", 1, "taken" }, { "service=a\nuuid=1101\ntype=serial\nservice=a\nuuid=1101\ntype=serial\n", 1, "taken" },
+        { "service=a\nuuid=1101\ntype=serial\nattr=0302 28\n", 0, "line 4" }, { "service=a\nuuid=1101\ntype=serial\nattr=0302 2800\nattr=0301 2800\n", 0, "rising" }, { "hello\nservice=a\r\nuuid=1101\r\ntype=serial\r\n", 1, "line 1" }, { "\n\n=\n", 0, "line 3" } };
+      for (i = 0; i < sizeof F / sizeof *F; i++) { ready(); logs[0] = 0; bt_services_begin(&B); bt_services_add(&B, "x", F[i].t); if (B.svc_n != F[i].n || (*F[i].why ? !strstr(logs, F[i].why) : *logs)) printf("  file %u: %u services, %s\n", i, B.svc_n, logs); OK(B.svc_n == F[i].n && (*F[i].why ? strstr(logs, F[i].why) != NULL : !*logs)); }
+      ready(); bt_services_begin(&B); bt_services_add(&B, "x", F[0].t); OK(B.svc[0].nr == 10 && B.svc[1].nr == 11);
+      for (i = 0; i < 20; i++) { char t[100]; snprintf(t, sizeof t, "service=n%u\nuuid=1101\ntype=serial\n", i); bt_services_add(&B, "x", t); } OK(B.svc_n == BT_SERVICES && strstr(logs, "too many")); }
+
+    CASE("a serial connection is the program's: bytes both ways, in any frame size; one that does not read stops the phone; closed from either side");
+    { static const unsigned cr[] = { 7, 1, 7, 1 }, mt[] = { 127, 127, 23, 23 }; static uint8_t big[60000]; unsigned g, at, k;
+      for (i = 0; i < sizeof big; i++) big[i] = i * 7 + (i >> 8);
+      for (i = 0; i < 4; i++) {
+        cid = serial_up(cr[i], mt[i]);
+        for (at = g = 0; at < 5000 && g < 9000; g++) { k = client_wants(&B, P8); if (k > 5000 - at) k = 5000 - at; if (k) { OK(k <= mt[i]); OK(client_from(&B, P8, big + at, k) == 0); at += k; pump(); sent(0x0b, 200); take8(); } else { sf(0x0b, cid, 0x43, 0xff, 1, NULL, 0); take8(); } }
+        OK(at == 5000 && in8n == 5000 && !memcmp(in8, big, 5000));
+        takes = 100; gotn[P8] = 0;                      /* it reads 100 bytes, then nothing: the phone sends what it may, and no more is allowed */
+        for (at = g = 0, k = 7; k && g < 100; g++) { unsigned a; nair = 0; sf(0x0b, cid, 0x43, 0xef, 0, big + at, 20); at += 20; k--; for (a = 0; a < nair; a++) if (airl[a] > 12 && air[a][8] == 0x41 && air[a][9] == 0xff) k += air[a][11]; }
+        OK(k == 0 && gotn[P8] == 100 && at - 100 == client_waiting(&B, P8) && at <= 100 + 8 * 20);
+        takes = 1u << 30; nair = 0; client_room(&B, P8); OK(gotn[P8] == at && !memcmp(got[P8], big, at) && rfr(0x41, 0xff) != NULL && client_waiting(&B, P8) == 0);
+        nair = 0; if (i & 1) { sf(0x0b, cid, 0x43, 0x53, 0, NULL, 0); OK(rfr(0x43, 0x73) && ended[P8]); } else { bye(P8); OK(rfr(0x41, 0x53) != NULL); nair = 0; sf(0x0b, cid, 0x43, 0xef, 0, big, 9); OK(nair == 0); sf(0x0b, cid, 0x41, 0x73, 0, NULL, 0); }
+        nair = 0; sf(0x0b, cid, 0x43, 0x3f, 0, NULL, 0); OK(rfr(0x43, 0x1f) != NULL);                /* nobody there any more */
+        ended[P8] = 0; P8 = prog("serve aa-wireless\n"); nair = 0; sf(0x0b, cid, 0x43, 0x3f, 0, NULL, 0); OK(rfr(0x43, 0x73) != NULL && !strncmp(got[P8], "ok\nconnected 1 ", 15));       /* there again */
+        left(0x0b); OK(ended[P8]);
+      } }
+    cid = serial_up(7, 127); takes = 0; for (i = 0; i < 200 && !ended[P8]; i++) { uint8_t w[120] = { 0 }; sf(0x0b, cid, 0x43, 0xef, 0, w, 120); } OK(ended[P8] && i > 60);        /* a phone that sends on without being allowed to */
+
+    CASE("a program calls a service of a device: asked where it is, then connected; every way it can fail is said");
+    for (j = 0; j < 2; j++) {                           /* 0: nobody has a session yet; 1: the phone has opened one */
+        unsigned p, mb = j == 1 ? 0 : 2, nr = 5 << 1 | (j == 1), stage; const uint8_t *q;
+        for (stage = 0; stage < 5; stage++) {           /* how far it gets before the program leaves; 4: all the way */
+            ready(); offers(); calls(1); connected(1, 0x0b); encrypted(0x0b); sent(0x0b, 200);
+            if (j == 1) { cid = open_chan(0x0b, 3, 0x70, 672, 1000); sf(0x0b, cid, 0x03, 0x3f, 0, NULL, 0); }
+            nair = 0; p = prog("call 1 serial 1112\n"); OK(gotn[p] == 0);
+            if (stage == 0) { bye(p); run(200); OK(gotn[p] == 0); continue; }
+            say_where(5); run(100);
+            if (stage == 1) { bye(p); run(300); continue; }
+            if (j != 1) { cid = take_chan(0x0b, 3, 0x70); q = data_to(0x70); OK(q && q[0] == 0x03 && q[1] == 0x3f); if (stage == 2) { bye(p); nair = 0; sf(0x0b, cid, 0x03, 0x73, 0, NULL, 0); OK(!data_to(0x70)); continue; } nair = 0; sf(0x0b, cid, 0x03, 0x73, 0, NULL, 0); }
             q = data_to(0x70); OK(q && q[0] == (1 | mb) && q[1] == 0xef && q[3] == 0x83 && q[5] == nr && q[6] == 0xf0);
             { uint8_t pn[10] = { 0x81, 0x11, nr, 0xe0, 7, 0, 0x7f, 0, 0, 7 }; nair = 0; sf(0x0b, cid, 1 | (mb ^ 2), 0xef, 0, pn, 10); OK(rfr(nr << 2 | mb | 1, 0x3f) != NULL); }
-            nair = 0; sf(0x0b, cid, nr << 2 | mb | 1, 0x73, 0, NULL, 0); OK(!rfr(nr << 2 | mb | 1, 0x53)); if (j != 2) { run(4800); OK(!rfr(nr << 2 | mb | 1, 0x53)); run(400); OK(rfr(nr << 2 | mb | 1, 0x53) != NULL); }
-            if (j != 2) sf(0x0b, cid, nr << 2 | mb | 1, 0x73, 0, NULL, 0); for (pc = i = 0; i < RF_N; i++) pc += B.link[0].rf[i].state != RF_FREE; OK(pc == (j == 2));
-            if (j == 2) {                               /* in the session we opened: our service 8 has the number 17 */
-                uint8_t pn[10] = { 0x83, 0x11, 17, 0xf0, 7, 0, 0x7f, 0, 0, 7 };
-                sf(0x0b, cid, 0x01, 0xef, 0, pn, 10); nair = 0; sf(0x0b, cid, 17 << 2 | 1, 0x3f, 0, NULL, 0); OK(rfr(17 << 2 | 1, 0x73) != NULL && rfr(17 << 2 | 3, 0xef) != NULL && B.aa.link == &B.link[0] && rfr(nr << 2 | mb | 1, 0x53) != NULL);
-            }
+            if (stage == 3) { nair = 0; bye(p); OK(rfr(nr << 2 | mb | 1, 0x53) != NULL); continue; }
+            nair = 0; sf(0x0b, cid, nr << 2 | mb | 1, 0x73, 0, NULL, 0); OK(!strncmp(got[p], "connected 1 ", 12) && !rfr(nr << 2 | mb | 1, 0x53)); gotn[p] = 0;
+            sf(0x0b, cid, nr << 2 | (mb ^ 2) | 1, 0xef, 0, "RING", 4); OK(gotn[p] == 4 && !memcmp(got[p], "RING", 4)); nair = 0; OK(client_from(&B, p, (const uint8_t *)"OK", 2) == 0 && rfr(nr << 2 | mb | 1, 0xef) != NULL);
+            nair = 0; bye(p); OK(rfr(nr << 2 | mb | 1, 0x53) != NULL); sf(0x0b, cid, nr << 2 | mb | 1, 0x73, 0, NULL, 0);
+            for (stage = i = 0; i < RF_N; i++) stage += B.link[0].rf[i].state != RF_FREE; OK(stage == 0); stage = 4;
         }
-        nair = 0; run(60000); OK(!sigrsp(2));
     }
-    ready(); bt_wireless(&B, "CIC-test", "secret words", "02:43:49:43:00:01", "192.168.50.1", 5288); calls(1); connected(1, 0x0b); encrypted(0x0b); sent(0x0b, 200); nair = 0; run(1700); say_where(0);
-    nair = 0; run(60000); OK(!sigrsp(2));               /* a phone without that service: left alone */
-    ready(); bt_wireless(&B, NULL, "", "", "", 0); calls(1); connected(1, 0x0b); encrypted(0x0b); sent(0x0b, 200); nair = 0; run(60000); OK(!sigrsp(2));     /* nothing offered: nobody called */
-    CASE("the start of wireless Android Auto: address, then name and password when asked; also in tiny frames and with one frame of room at a time");
-    { static const unsigned cr[] = { 7, 1, 2, 7 }, mt[] = { 127, 127, 30, 600 };
-      for (i = 0; i < 4; i++) {
-        static const uint8_t want[] = "\x0a\x0c" "192.168.50.1" "\x10\xa8\x29", info[] = "\x0a\x08" "CIC-test" "\x12\x0c" "secret words" "\x1a\x11" "02:43:49:43:00:01" "\x20\x08\x28\x01"; unsigned g, k;
-        cid = serial_up(cr[i], mt[i]); for (g = 0; g < 20; g++) { sf(0x0b, cid, 0x43, 0xff, 1, NULL, 0); take8(); }
-        OK(in8n == 4 + sizeof want - 1 && !memcmp(in8, "\x00\x11\x00\x01", 4) && !memcmp(in8 + 4, want, sizeof want - 1)); in8n = 0;
-        for (k = 0; k < 4; k++) sf(0x0b, cid, 0x43, 0xef, 0, &"\x00\x00\x00\x02"[k], 1);       /* its question, one byte at a time */
-        take8(); for (g = 0; g < 20; g++) { sf(0x0b, cid, 0x43, 0xff, 1, NULL, 0); take8(); }
-        OK(in8n == 4 + sizeof info - 1 && in8[1] == sizeof info - 1 && in8[3] == 3 && !memcmp(in8 + 4, info, sizeof info - 1));
-        logs[0] = 0; sf(0x0b, cid, 0x43, 0xef, 0, "\x00\x02\x00\x06\x08\x00\x00\x02\x00\x07\x08\x00", 12); OK(strstr(logs, "Wi-Fi: 0") && strstr(logs, "start: 0"));
-        for (g = 0; g < 100; g++) { sf(0x0b, cid, 0x43, 0xef, 0, "\x00\x02\x00\x06\x08\x05", 6); OK(B.link[0].rf[0].given >= 7); }       /* it never runs out of room to send */
-        nair = 0; sf(0x0b, cid, 0x43, 0x53, 0, NULL, 0); OK(rfr(0x43, 0x73) && !B.aa.link); sf(0x0b, cid, 0x43, 0x3f, 0, NULL, 0); OK(B.aa.link != NULL);
-        left(0x0b); OK(!B.aa.link);
-      } }
-    { char l[80]; memset(l, 'x', 79); l[79] = 0; bt_wireless(&B, l, "secret words", "02:43:49:43:00:01", "1.2.3.4", 1); OK(!B.wireless); bt_wireless(&B, "n", l, "02:43:49:43:00:01", "1.2.3.4", 1); OK(!B.wireless); bt_wireless(&B, "n", "short", "02:43:49:43:00:01", "1.2.3.4", 1); OK(!B.wireless); }
+    { unsigned p, p2; uint8_t e[11] = { 0x04 };
+      ready(); offers(); calls(1); connected(1, 0x0b); encrypted(0x0b); sent(0x0b, 200); nair = 0; p = prog("call 1 serial 1112\n"); say_where(0); OK(told(p, "failed no such service\n") && ended[p]);
+      p = prog("call 1 serial 1112\n"); run(20500); OK(told(p, "failed no answer\n") && ended[p]); nair = 0; run(1000); OK(!sigrsp(2));
+      p = prog("call 1 serial 1112\n"); left(0x0b); OK(!strncmp(got[p], "failed ", 7) && ended[p]); ended[p] = 0;
+      n = count[0x0405]; p = prog("call 1 serial 7\n"); run(200); OK(count[0x0405] == n + 1 && !gotn[p]);      /* not here: called over the air */
+      memcpy(e + 3, adr[1], 6); e[9] = 1; ev(0x03, e, 11); pump(); OK(told(p, "failed not here\n") && ended[p]);
+      p = prog("call 1 serial 7\n"); run(200); connected(1, 0x0b); encrypted(0x0b); sent(0x0b, 200); nair = 0; run(100); OK(sigrsp(2) != NULL && !ended[p]); p2 = prog("call 1 serial 6\n"); run(200); OK(!gotn[p2] && !ended[p2]);        /* the second waits for the first */
+      bye(p); bye(p2);
+      OK(told(prog("call 2 serial 1112\n"), "failed not known\n")); OK(told(prog("call 9 serial 1112\n"), "failed not known\n")); OK(told(prog("call 1 serial 11\n"), "")); OK(told(prog("call 1 channel 1112\n"), "failed not understood\n")); OK(told(prog("call 1 serial xyz\n"), "failed not understood\n"));
+      OK(told(prog("serve nothing\n"), "failed no app has this service in its bluetooth.conf\n")); OK(told(prog("hello\n"), "failed not understood\n")); OK(told(prog("\n"), "failed not understood\n")); }
 
-    CASE("a phone that hangs up by itself is left alone for two minutes, one out of reach is called soon; the headset calls are counted over its connections");
-    ready(); bt_wireless(&B, "CIC-test", "secret words", "02:43:49:43:00:01", "192.168.50.1", 5288); calls(1); connected(1, 0x0b); encrypted(0x0b); sent(0x0b, 200); nair = 0; run(1700); say_where(0);
-    { uint8_t d[4] = { 0, 0x0b, 0, 0x13 }; n = count[0x0405]; ev(0x05, d, 4); pump(); run(118000); OK(count[0x0405] == n); run(3000); OK(count[0x0405] == n + 1);
-      B.hs_tries[0] = 3; ready(); B.hs_tries[0] = 3; B.wireless = 1; calls(1); connected(1, 0x0b); encrypted(0x0b); sent(0x0b, 200); nair = 0; run(60000); OK(!sigrsp(2));      /* three were enough */
-      d[3] = 0x08; n = count[0x0405]; ev(0x05, d, 4); pump(); OK(B.hs_tries[0] == 0); run(5200); OK(count[0x0405] == n + 1);
-      connected(1, 0x0b); encrypted(0x0b); sent(0x0b, 200); nair = 0; run(1700); OK(sigrsp(2) != NULL);
-      d[3] = 0x13; ev(0x05, d, 4); pump(); n = count[0x0405]; B.wireless = 0; bt_wireless(&B, "CIC-test", "secret words", "02:43:49:43:00:01", "192.168.50.1", 5288); run(1200); OK(count[0x0405] == n + 1); }
-    CASE("the offer comes while a phone is connected: it is told, nobody lets go of it; no calls while we are to wait");
-    B.wireless = 0; ready(); calls(1); connected(1, 0x0b); encrypted(0x0b); n = count[0x0406];
-    bt_wireless(&B, "CIC-test", "secret words", "02:43:49:43:00:01", "192.168.50.1", 5288); pump(); nair = 0; run(1700); OK(count[0x0406] == n && sigrsp(2) != NULL); left(0x0b);
-    n = count[0x0405]; run(5200); OK(count[0x0405] == n + 1);
-    serial_up(7, 127); n = count[0x0406]; bt_wireless(&B, NULL, "", "", "", 0); bt_wireless(&B, "CIC-test", "secret words", "02:43:49:43:00:01", "192.168.50.1", 5288); pump(); OK(count[0x0406] == n); left(0x0b);
-    ready(); B.hold = 1; n = count[0x0405]; run(60000); OK(count[0x0405] == n); B.hold = 0; run(300); OK(count[0x0405] == n + 1);
+    CASE("a channel with packets: whole ones both ways, from the phone and called by us; nobody serves it: refused");
+    { unsigned p, k; uint8_t w[700]; const uint8_t *q; for (i = 0; i < sizeof w; i++) w[i] = i * 3;
+      ready(); offers(); calls(1); connected(1, 0x0b); encrypted(0x0b); sent(0x0b, 200); OK(open_chan(0x0b, 25, 0x60, 672, 1000) == 0);
+      p = prog("serve sink\n"); OK(told(p, "ok\n")); cid = open_chan(0x0b, 25, 0x60, 672, 1000); OK(cid && !strncmp(got[p], "connected 1 ", 12)); gotn[p] = 0;
+      for (i = 1; i < 700; i = i * 2 + 1) { gotn[p] = 0; tx(0x0b, cid, w, i, 1000); OK(gotn[p] == 2 + i && (uint8_t)got[p][0] == (i & 0xff) && (uint8_t)got[p][1] == i >> 8 && !memcmp(got[p] + 2, w, i)); }
+      for (i = 1; i <= 672; i = i * 2 + 1) { uint8_t f[702] = { i, i >> 8 }; unsigned at = 0; memcpy(f + 2, w, i); nair = 0; while (at < 2 + i) { k = client_wants(&B, p); OK(k > 0); if (k > 2 + i - at) k = 2 + i - at; if (k > 3 && at & 1) k = 3; OK(client_from(&B, p, f + at, k) == 0); at += k; } sent(0x0b, 200); q = data_to(0x60); OK(nair == 1 && q && airl[0] == 8 + i && !memcmp(q, w, i)); }
+      OK(open_chan(0x0b, 25, 0x61, 672, 1000) == 0);    /* one socket, one connection */
+      nair = 0; bye(p); OK(sigrsp(6) != NULL); nair = 0;
+      p = prog("call 1 channel 23\n"); k = take_chan(0x0b, 23, 0x62); OK(!strncmp(got[p], "connected 1 ", 12)); gotn[p] = 0; tx(0x0b, k, w, 5, 1000); OK(gotn[p] == 7);
+      { uint8_t f[2] = { 0xff, 0x03 }; OK(client_from(&B, p, f, 2) == -1 && ended[p]); }                           /* longer than the device takes */
+    }
+
+    CASE("who comes and goes; no more programs than there is room for; one that has forgotten the socket");
+    { unsigned p, e[BT_CLIENTS]; ready(); offers(); p = prog("events\n"); OK(!strncmp(got[p], "known 1 ", 8) && strstr(got[p], "\nready\n") && !strstr(got[p], "here")); gotn[p] = 0;
+      calls(1); connected(1, 0x0b); OK(gotn[p] == 0); encrypted(0x0b); OK(!strncmp(got[p], "here 1 ", 7)); gotn[p] = 0; encrypted(0x0b); OK(gotn[p] == 0); left(0x0b); OK(told(p, "gone 1\n"));
+      bt_stop(&B); OK(told(p, "off\n")); bt_start(&B, T); pump(); OK(told(p, "ready\n"));
+      for (i = 0; i < BT_CLIENTS - 1; i++) e[i] = client_new(&B); OK(e[BT_CLIENTS - 2] && !client_new(&B)); bye(e[3]); OK(client_new(&B) == e[3]); }
+
+    CASE("a phone that hangs up by itself is left alone for two minutes, one out of reach is called soon; no calls while we are to wait");
+    ready(); offers(); calls(1); connected(1, 0x0b); encrypted(0x0b); sent(0x0b, 200);
+    { uint8_t d[4] = { 0, 0x0b, 0, 0x13 }; n = count[0x0405]; ev(0x05, d, 4); pump(); run(118000); OK(count[0x0405] == n); run(3000); OK(count[0x0405] == n + 1); connected(1, 0x0b); encrypted(0x0b);
+      d[3] = 0x08; n = count[0x0405]; ev(0x05, d, 4); pump(); run(5200); OK(count[0x0405] == n + 1); }
+    ready(); B.hold = 1; run(60000); OK(count[0x0405] == 0); B.hold = 0; run(300); OK(count[0x0405] == 1);
 
     CASE("noise on serial connections, 300000 frames with a right check value");
     for (i = 0; i < 300000; i++) {
@@ -300,7 +333,7 @@ int main(void)
         if (a == 3 && l > 1) { static const uint8_t types[] = { 0x83, 0xe3, 0x93, 0x53, 0x23, 0x13, 0x81 }; p[0] = types[p[0] % 7]; if (p[1] & 8) p[1] = (l - 2) << 1 | 1; }
         if (a == 0x43 && l > 4 && (p[0] & 1)) { p[0] = 0; p[2] = 0; p[3] %= 9; }
         nair = 0; sf(0x0b, cid, a, kd, z >> 8 & 0xff, p, l);
-        OK(phones() == 1 && B.aa.have < sizeof B.aa.rx && B.aa.txat <= B.aa.txlen);
+        OK(phones() == 1 && client_waiting(&B, P8) <= BT_IN); if (ended[P8]) { ended[P8] = 0; P8 = prog("serve aa-wireless\n"); gotn[P8] = 0; }
     }
 
     CASE("noise on every layer, 600000 times: stays inside its bounds, remembers and forgets nobody");
@@ -308,7 +341,13 @@ int main(void)
     for (i = 0; i < 600000; i++) {
         uint8_t p[400]; unsigned l, k; uint8_t *c;
 #define R() (z = z * 1664525u + 1013904223u, z >> 24)
-        if (i % 3000 == 0) { T += 1000000; ready(); if (i % 6000) { calls(1); connected(1, 0x0b); encrypted(0x0b); } else { bt_make_visible(&B, 180); pump(); calls(5); connected(5, 0x0b); } B.wireless = 1; open_chan(0x0b, 1, 0x50, 48 + R(), 1000); nair = 0; }
+        if (i % 3000 == 0) { T += 1000000; ready(); if (i % 6000) { calls(1); connected(1, 0x0b); encrypted(0x0b); } else { bt_make_visible(&B, 180); pump(); calls(5); connected(5, 0x0b); } offers(); open_chan(0x0b, 1, 0x50, 48 + R(), 1000); nair = 0; }
+        if (i % 11 == 0) {                              /* programs come, go, talk, and do not read */
+            static const char *const says[] = { "serve aa-wireless\n", "serve sink\n", "call 1 serial 1112\n", "events\n", "call 1 channel 25\n", "serve aa-headset\n", "call 1 serial 3\n" }; unsigned nr = 1 + R() % BT_CLIENTS, w;
+            takes = R() & 3 ? 1u << 30 : 50;
+            if (!B.client[nr - 1].state) { if (R() & 1) prog(says[R() % 7]); } else if (R() % 4 == 0) bye(nr); else { client_room(&B, nr); w = client_wants(&B, nr); if (w && B.client[nr - 1].state == CL_OPEN) { if (w > sizeof p) w = sizeof p; for (k = 0; k < w; k++) p[k] = R() & 7; client_from(&B, nr, p, w); } }
+            for (nr = 1; nr <= BT_CLIENTS; nr++) if (ended[nr]) { OK(!B.client[nr - 1].state); ended[nr] = 0; }
+        }
         l = R() % (i & 1 ? 40 : 250); for (k = 0; k < l; k++) p[k] = R();
         if (i % 5 == 0) { if (l > 2) { static const uint8_t codes[] = { 3, 4, 5, 6, 7, 8, 0x13, 0x16, 0x17, 0x31, 0x33, 0x36 }; p[0] = codes[R() % 12]; p[1] = l - 2; if (l > 9 && R() & 1) memcpy(p + 2 + (p[0] == 3 ? 3 : 0), adr[R() & 1 ? 1 : 5], 6); }
             c = malloc(l + 1); memcpy(c, p, l); bt_event(&B, c, l, T); free(c); }
