@@ -58,6 +58,7 @@ static struct {
     unsigned look;
     unsigned retry_in, retry_wait, rx_errors, rx_transfers, rx_frames, rx_other, rx_ms_max, rx_len_max, tx_transfers, tx_frames, tx_full;
     uint8_t bcn[160]; unsigned bcn_len, bcn_n, bcn_late; int bcn_again;     /* the beacon; changes and failed tries since the last report; to be tried again in so many ticks */
+    unsigned rx_opened, rx_closed;          /* encrypted frames that the chip decrypted; that it passed on as they were */
     unsigned rx_big, rx_again, rx_rate[9];  /* large data frames received; repeated ones; by rate 6 ... 54 Mbit/s, other */
     int cur;                                /* the bundle being filled, -1 = none */
     struct chip chip;
@@ -354,7 +355,8 @@ void radio_pulse(int value)
                             unsigned rate = R.buf_in[e.n][at + 12] & 0x7f;
                             R.rx_big++; R.rx_again += (f[1] & 0x08) != 0; R.rx_rate[rate >= 4 && rate < 12 ? rate - 4 : 8]++;
                         }
-                        R.rx_frames++; app_rx(f, flen, r == 3);
+                        R.rx_frames++; if (r == 3) R.rx_opened++; else if ((f[0] & 0x0c) == 0x08 && (f[1] & 0x40)) R.rx_closed++;
+                        app_rx(f, flen, r == 3);
                     } else { R.rx_other++; if (r == 2) chip_message(&R.chip, f, flen); }
                 }
             clock_gettime(CLOCK_MONOTONIC, &t1);
@@ -503,8 +505,9 @@ void radio_shutdown(void)
 void radio_report(char *out, unsigned size)
 {
     struct chip *c = &R.chip;
-    snprintf(out, size, "to the devices: %u.%02u repeats per frame, %u of %u lost, %u dropped; from them: %u of %u repeated; %u beacon changes, %u not taken at once",
-             c->rpt.n ? c->rpt.repeats / c->rpt.n : 0, c->rpt.n ? c->rpt.repeats * 100 / c->rpt.n % 100 : 0, c->rpt.lost, c->rpt.n, R.tx_full, R.rx_again, R.rx_big, R.bcn_n, R.bcn_late);
+    snprintf(out, size, "to the devices: %u.%02u repeats per frame, %u of %u lost, %u dropped; from them: %u of %u repeated; %u opened by the stick, %u not, %u forged; %u beacon changes, %u not taken at once",
+             c->rpt.n ? c->rpt.repeats / c->rpt.n : 0, c->rpt.n ? c->rpt.repeats * 100 / c->rpt.n % 100 : 0, c->rpt.lost, c->rpt.n, R.tx_full, R.rx_again, R.rx_big, R.rx_opened, R.rx_closed, c->bad_seal, R.bcn_n, R.bcn_late);
+    R.rx_opened = R.rx_closed = c->bad_seal = 0;
     memset(&c->rpt, 0, sizeof c->rpt);
     R.rx_big = R.rx_again = R.tx_full = R.bcn_n = R.bcn_late = 0; memset(R.rx_rate, 0, sizeof R.rx_rate);
 }
