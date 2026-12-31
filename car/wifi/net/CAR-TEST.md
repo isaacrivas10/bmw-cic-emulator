@@ -86,7 +86,7 @@ cable are both out at the start**; they share the glovebox port. One thing at a 
 | 7 | you | open Bluetooth, "Make visible", pair the phone (compare the number); Android Auto comes by itself | pairing in the list, then the picture | the phone loses the car's own Bluetooth (Combox) for good |
 | 8 | you | **parked:** a call through the car's own hands-free, and Android Auto started wirelessly during it; then a call while it runs | the call stays in the car, both sides hear | the call drops or goes silent: Bluetooth Off, and we look at it |
 | 9 | you | Status app: Bluetooth "Starts at boot", wait 15 s, restart with the stick in | Android Auto comes by itself | |
-| 10 | you | one drive as usual | | anything of BMW's behaves differently: Wi-Fi and Bluetooth Off |
+| 10 | you | **parked**, 20 to 30 minutes with everything at once: wireless Android Auto, BMW's navigation, radio, HUD | the CIC stays quick, nothing drops | anything of BMW's behaves differently: Wi-Fi and Bluetooth Off |
 | 11 | Claude | the logs to the Mac; speed and "processor ... idle" against part A | | |
 
 The command, in a terminal on the Mac (`partb.sh` is `cic car` with the code of this branch, whatever the main folder has checked out):
@@ -102,7 +102,10 @@ leaves a call through the Combox alone is a guess.
 HUD starting at boot), without a phone: the update writes nothing to the flash and starts no BMW program anew; the Android Auto settings and the switches
 stay; Wi-Fi and Bluetooth are off after it; removing the three apps works. Restarted with the real stick in, first with Wi-Fi, then with all three switched on: all
 come up by themselves, BMW's programs stay the same ones, telnet and FTP answer on the cable, `trying` is gone after the first good minute.
-**Not tried yet:** wireless Android Auto with the stick doing the encryption (only the speed test ran that way).
+Then, the same day, wireless Android Auto with a real phone and the stick doing the encryption (emulator): paired anew, the picture 12 s later; in the
+first 2 minutes 8584 frames opened by the stick, none left to software, none forged, no interruption. About 23 pictures a second came from the phone, 16
+were shown. "Laggy but functional" (user), as before: the emulated processor had 10 to 18 % left on average and nothing in the busiest second. In a 10 s
+sample `naad` used the most of it, then `io-net`; cicwlan about half as much as either. How much of the lag stays in the car: step 11.
 
 **Way back**, from small to large; none writes to the flash:
 

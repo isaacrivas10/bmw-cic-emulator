@@ -141,6 +141,7 @@ for repeated ones. A frame the chip finds forged comes marked as such, is counte
 | sending, the stick's own loopback, opened by our software (`tests/seal_air.c`) | 597 and 599 of 600 arrived, none wrong |
 | receiving in the loopback | nothing arrives once the chip has the sender's key, whatever the setting; so it was checked over the air: |
 | receiving from a real phone, 5 MB each way (emulator) | 5700 frames opened by the stick, 0 left to software, 0 marked forged |
+| wireless Android Auto with a real phone (emulator), first 2 minutes | 8584 frames opened by the stick, 0 left to software, 0 marked forged; no interruption |
 | **the chip given a wrong key while the phone kept sending** (a build for this test only) | 191 frames in 50 s: **0 passed as good, all 191 marked forged** |
 
 Not tried: a frame with the right key and single bits changed, over the air. The chip has one check value for both cases (**inferred**: caught too).
