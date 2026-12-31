@@ -11,7 +11,6 @@
 
 void gate_up(struct wl *w, struct wl_sta *s, uint8_t *e, unsigned l, uint32_t n) { }
 void mlme_stranger(struct wl *w, const uint8_t *m) { }
-void mlme_tim(struct wl *w) { }
 void wpa_rx(struct wl *w, struct wl_sta *s, const uint8_t *e, unsigned l, uint32_t n) { }
 struct wl_sta *sta_find(struct wl *w, const uint8_t *m) { return NULL; }
 

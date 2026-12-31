@@ -39,15 +39,21 @@ unsigned mlme_beacon(struct wl *w, uint8_t *o, int probe_resp, const uint8_t *to
     return n;                                           /* at most 24 + 12 + 34 + 10 + 6 + 22 = 108 */
 }
 
-void mlme_tim(struct wl *w)
+/* The map "who has frames waiting" in the beacon, looked at in every tick (100 ms; a beacon goes out every 102 ms, so earlier is
+ * of no use).  Each change costs the chip several slow steps during which nothing else passes, and a phone dozes and wakes many
+ * times a second: one that is awake again by the next tick changes nothing, and a "waiting" that is over is taken out only after a
+ * second (until then the phone at most looks once too often). */
+static void tim_tick(struct wl *w, uint32_t now)
 {
     uint8_t tim = 0, b[128];
     unsigned i;
 
     for (i = 0; i < WL_NSTA; i++)
         if (w->sta[i].state == WL_KEYED && w->sta[i].ps && (w->sta[i].psq_n || w->sta[i].probe_pending)) tim |= 2u << i;
-    if (tim == w->tim) return;
-    w->tim = tim;
+    if (tim == w->tim) { w->t_tim = now; return; }
+    if (tim & ~w->tim) tim |= w->tim;
+    else if ((uint32_t)(now - w->t_tim) < 1000) return;
+    w->tim = tim; w->t_tim = now;
     if (w->ops.beacon) w->ops.beacon(w, b, mlme_beacon(w, b, 0, NULL));
 }
 
@@ -72,7 +78,6 @@ void sta_free(struct wl *w, struct wl_sta *s, int tell, unsigned reason)
     if (s->state == WL_FREE) return;
     if (tell) send_reason(w, 0xc0, s->mac, reason);
     memset(s, 0, sizeof *s);                            /* keys included */
-    mlme_tim(w);
 }
 
 static void sta_begin(struct wl_sta *s, const uint8_t *mac, uint32_t now)
@@ -239,8 +244,9 @@ void mlme_tick(struct wl *w, uint32_t now)
          * given away if a fifth device ever wants in. */
         if ((uint32_t)(now - s->t_heard) >= WL_PROBE_MS && (uint32_t)(now - s->t_probe) >= WL_PROBE_MS) {
             s->t_probe = now;
-            if (s->ps) { s->probe_pending = 1; mlme_tim(w); }
+            if (s->ps) s->probe_pending = 1;
             else data_null(w, s);
         }
     }
+    tim_tick(w, now);
 }

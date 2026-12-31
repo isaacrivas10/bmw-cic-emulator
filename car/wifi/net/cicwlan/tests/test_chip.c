@@ -14,7 +14,7 @@ static int fails, checks;
 
 /* ---- the pretend chip -------------------------------------------------------------------------------------------- */
 static uint8_t reg[0x10000], efuse_phy[512];
-static unsigned transfers, fail_at, efuse_writes, ldo_on, bulk_n, bulk_bytes, beacon_on, logs, slept, zero_pkts;
+static unsigned no_page, transfers, fail_at, efuse_writes, ldo_on, bulk_n, bulk_bytes, beacon_on, logs, slept, zero_pkts;
 static uint32_t txagc[2];
 static uint8_t last_bulk[5000]; static unsigned last_bulk_len, last_bulk_ep;
 
@@ -32,7 +32,7 @@ static int m_ctl(void *x, int in, unsigned addr, uint8_t *b, unsigned len)
             if (a == REG_EFUSE_CTRL) b[i] = efuse_phy[(reg[REG_EFUSE_CTRL + 1] | reg[REG_EFUSE_CTRL + 2] << 8) & 0x1ff];
             if (a == LTECOEX_ACCESS_CTRL + 3) b[i] |= 0x20;                     /* ready */
             if (a == REG_DDMA_CH0CTRL + 3) b[i] &= ~0x88;                       /* copy done, checksum fine */
-            if (a == REG_FIFOPAGE_CTRL_2 + 1) b[i] |= 0x80;                     /* reserved page taken */
+            if (a == REG_FIFOPAGE_CTRL_2 + 1) b[i] = no_page ? b[i] & 0x7f : b[i] | 0x80;                     /* reserved page taken */
             if (a == REG_AUTO_LLT_V1) b[i] &= ~1;
             if (a == 0x0006) b[i] |= 0x02;                                      /* power ready */
             if (a == 0x0005) b[i] &= ~0x03;
@@ -251,6 +251,8 @@ int main(int argc, char **argv)
     printf("    start: %u register accesses, %u ms of waiting asked for, %u bulk transfers\n", transfers, slept, bulk_n);
     memset(buf, 0, 200); buf[0] = 0x80; memset(buf + 4, 0xff, 6);
     OK(chip_beacon(&c, buf, 108) == 0 && beacon_on && last_bulk_len == 48 + 108 && last_bulk[5] == 16);
+    no_page = 1; n = transfers; OK(chip_beacon(&c, buf, 108) == 1 && c.running && !c.err && beacon_on && transfers - n < 40);     /* not taken: no reason to stop, and no long wait */
+    OK(chip_tx(&c, buf, 100) == 0); no_page = 0; OK(chip_beacon(&c, buf, 108) == 0 && beacon_on);
     buf[4] = 2; OK(c.ep_data == 2);     /* bundles go to endpoint 3 */
     buf[0] = 0x50; OK(chip_tx(&c, buf, 100) == 0 && last_bulk_ep == 0 && last_bulk[16] == 4);
     zero_pkts = 0; OK(chip_tx(&c, buf, 512 - 48) == 0 && zero_pkts == 1 && chip_tx(&c, buf, 1024 - 48) == 0 && zero_pkts == 2 && chip_tx(&c, buf, 465) == 0 && zero_pkts == 2);

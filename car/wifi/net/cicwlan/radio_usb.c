@@ -57,6 +57,7 @@ static struct {
     int no_usb;                             /* io-usb gave no memory: not asked again */
     unsigned look;
     unsigned retry_in, retry_wait, rx_errors, rx_transfers, rx_frames, rx_other, rx_ms_max, rx_len_max, tx_transfers, tx_frames, tx_full;
+    uint8_t bcn[160]; unsigned bcn_len, bcn_n, bcn_late; int bcn_again;     /* the beacon; changes and failed tries since the last report; to be tried again in so many ticks */
     unsigned rx_big, rx_again, rx_rate[9];  /* large data frames received; repeated ones; by rate 6 ... 54 Mbit/s, other */
     int cur;                                /* the bundle being filled, -1 = none */
     struct chip chip;
@@ -293,7 +294,7 @@ static void start(void)
     clock_gettime(CLOCK_MONOTONIC, &t1);
     app_log("stick: radio ready after %ld ms", (long)((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000));
     R.up = 1;
-    R.retry_wait = 0;
+    R.retry_wait = 0; R.bcn_again = 0;
     app_radio_up();
     return;
 again:
@@ -372,6 +373,7 @@ void radio_tick(void)
     pthread_mutex_lock(&R.out_mu); bad = R.tx_failed; pthread_mutex_unlock(&R.out_mu);
     if (bad && R.up) R.broken = 1;
     /* a failure is only noted where it happens (that can be deep inside the access point's code); acted on here */
+    if (R.up && !R.broken && R.bcn_again && --R.bcn_again == 0) radio_beacon(R.bcn, R.bcn_len);
     if (R.broken) failed("the stick stopped answering");
     if (R.retry_in && --R.retry_in == 0) start();
 }
@@ -427,8 +429,18 @@ int radio_room(void)
 int radio_beacon(const uint8_t *frame, unsigned len)
 {
     if (!R.up || R.broken) return -1;
-    if (chip_beacon(&R.chip, frame, len)) { R.broken = 1; return -1; }
-    return 0;
+    if (len > sizeof R.bcn) return -1;
+    if (frame != R.bcn) { memcpy(R.bcn, frame, len); R.bcn_len = len; R.bcn_n++; }
+    R.bcn_again = 0;
+    switch (chip_beacon(&R.chip, R.bcn, len)) {
+    case 0: return 0;
+    case 1:                                 /* the radio goes on with the one before: nobody loses the connection over this */
+        if (!R.bcn_late++) app_log("stick: it did not take a new beacon, tried again");
+        R.bcn_again = R.bcn_late < 5 ? 2 : 10;
+        return 0;
+    }
+    R.broken = 1;
+    return -1;
 }
 
 /* At boot we can be there long before io-usb: looked for every 2 s, for as long as it takes. */
@@ -483,10 +495,10 @@ void radio_shutdown(void)
 void radio_report(char *out, unsigned size)
 {
     struct chip *c = &R.chip;
-    snprintf(out, size, "to the devices: %u.%02u repeats per frame, %u of %u lost, %u dropped; from them: %u of %u repeated",
-             c->rpt.n ? c->rpt.repeats / c->rpt.n : 0, c->rpt.n ? c->rpt.repeats * 100 / c->rpt.n % 100 : 0, c->rpt.lost, c->rpt.n, R.tx_full, R.rx_again, R.rx_big);
+    snprintf(out, size, "to the devices: %u.%02u repeats per frame, %u of %u lost, %u dropped; from them: %u of %u repeated; %u beacon changes, %u not taken at once",
+             c->rpt.n ? c->rpt.repeats / c->rpt.n : 0, c->rpt.n ? c->rpt.repeats * 100 / c->rpt.n % 100 : 0, c->rpt.lost, c->rpt.n, R.tx_full, R.rx_again, R.rx_big, R.bcn_n, R.bcn_late);
     memset(&c->rpt, 0, sizeof c->rpt);
-    R.rx_big = R.rx_again = R.tx_full = 0; memset(R.rx_rate, 0, sizeof R.rx_rate);
+    R.rx_big = R.rx_again = R.tx_full = R.bcn_n = R.bcn_late = 0; memset(R.rx_rate, 0, sizeof R.rx_rate);
 }
 
 void radio_debug(void)

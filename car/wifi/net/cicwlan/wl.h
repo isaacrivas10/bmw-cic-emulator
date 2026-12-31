@@ -57,7 +57,7 @@ struct wl_stats {
     unsigned rx_short, rx_notours, rx_mgmt_bad, rx_unknown_sta, rx_plain_dropped, rx_mic_bad, rx_replay, rx_frag, rx_llc_bad;
     unsigned gate_up_drop, gate_down_drop, up, down, dhcp, arp_answered;
     unsigned joined, refused_full, reused, left, join_timeout, eapol_rx, eapol_bad, mic_wrong, handshake_ignored, psq_drop, bye_ignored, rekeyed;
-    unsigned air_rx, air_tx, probes_answered;
+    unsigned air_rx, air_tx, probes_answered, naps;
     unsigned up_bytes, down_bytes;                         /* of the packets that passed the gate */
 };
 
@@ -72,6 +72,7 @@ struct wl {
     uint16_t ports[WL_NPORT]; uint8_t nports;              /* TCP and UDP ports of the CIC a device may reach */
     uint16_t seq;
     uint8_t  tim;                                          /* bit n: the device with number n has frames waiting */
+    uint32_t t_tim;                                        /* when it was last right */
     struct wl_sta sta[WL_NSTA];
     struct wl_flow flow[WL_NFLOW];
     struct wl_stats st;
@@ -94,7 +95,6 @@ unsigned mlme_beacon(struct wl *w, uint8_t *out, int probe_resp, const uint8_t *
 struct wl_sta *sta_find(struct wl *w, const uint8_t *mac);
 void     sta_free(struct wl *w, struct wl_sta *s, int tell, unsigned reason);
 void     mlme_tick(struct wl *w, uint32_t now);
-void     mlme_tim(struct wl *w);
 void     mlme_stranger(struct wl *w, const uint8_t *mac);
 unsigned wl_rsn_ie(uint8_t *out);
 

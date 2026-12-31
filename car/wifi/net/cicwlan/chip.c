@@ -373,16 +373,17 @@ static int send(struct chip *c, unsigned ep, const uint8_t *data, unsigned len, 
 static int rsvd_page(struct chip *c, unsigned page, const uint8_t *data, unsigned len, int beacon)
 {
     uint8_t cr1;
-    int ok;
+    int ok, i;
 
     w16(REG_FIFOPAGE_CTRL_2, (page & BIT_MASK_BCN_HEAD_1_V1) | BIT_BCN_VALID_V1);
     cr1 = r8(REG_CR + 1);
     w8(REG_CR + 1, cr1 | (BIT_ENSWBCN >> 8));
     send(c, c->ep_high, data, len, QSEL_BEACON, RATE_6M, beacon ? 2 : 0);
-    ok = wait32(c, REG_FIFOPAGE_CTRL_2, BIT_BCN_VALID_V1, BIT_BCN_VALID_V1, 1000);
+    if (!beacon || !c->bcn_on) ok = wait32(c, REG_FIFOPAGE_CTRL_2, BIT_BCN_VALID_V1, BIT_BCN_VALID_V1, 1000);
+    else for (ok = i = 0; i < 25 && !ok && !c->err; i++) { if (i > 4) ms(c, 1); ok = wait32(c, REG_FIFOPAGE_CTRL_2, BIT_BCN_VALID_V1, BIT_BCN_VALID_V1, 1); }      /* frames wait meanwhile */
     w16(REG_FIFOPAGE_CTRL_2, c->rsvd_boundary | BIT_BCN_VALID_V1);
     w8(REG_CR + 1, cr1);
-    if (!ok && !c->err) return fail(c, "chip: it did not take a reserved page");
+    if (!ok && !c->err) return beacon && c->bcn_on ? 1 : fail(c, "chip: it did not take a reserved page");
     return c->err ? -1 : 0;
 }
 
@@ -840,11 +841,14 @@ int chip_start(struct chip *c, const struct chip_io *io, const uint8_t *fw, unsi
     return 0;
 }
 
+/* 0; 1 = the chip did not take it now: the one before stays, to be tried again; -1 = the stick does not answer */
 int chip_beacon(struct chip *c, const uint8_t *frame, unsigned len)
 {
+    int r;
     if (!c->running || len < 24 || len > 8 * 128 - CHIP_TXDESC) return -1;
-    if (rsvd_page(c, c->rsvd_boundary, frame, len, 1)) return -1;
-    set32(REG_FWHW_TXQ_CTRL, BIT_EN_BCNQ_DL);
+    if ((r = rsvd_page(c, c->rsvd_boundary, frame, len, 1))) return r;
+    if (!c->bcn_on) set32(REG_FWHW_TXQ_CTRL, BIT_EN_BCNQ_DL);
+    c->bcn_on = !c->err;
     return c->err ? -1 : 0;
 }
 
@@ -857,7 +861,7 @@ int chip_tx(struct chip *c, const uint8_t *frame, unsigned len)
 /* radio off.  Also when a register access failed before: as far as the stick still answers. */
 void chip_stop(struct chip *c)
 {
-    c->running = 0;
+    c->running = c->bcn_on = 0;
     c->err = 0;
     clr32(REG_FWHW_TXQ_CTRL, BIT_EN_BCNQ_DL);
     w8(REG_BCN_CTRL, BIT_DIS_TSF_UDT);

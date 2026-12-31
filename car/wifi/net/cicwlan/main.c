@@ -240,15 +240,16 @@ static void start_went_well(void)
 /* The log for the car: once a minute, if there was traffic, and when a device falls silent or is heard again */
 static void every_second(void)
 {
-    static unsigned up0, down0, sec, up, down, up_max, down_max, worst = 100;
+    static unsigned naps0, psq0, up0, down0, sec, up, down, up_max, down_max, worst = 100;
     static uint64_t idle0, idle1; static uint32_t t0, t1;
     static uint8_t silent[WL_NSTA];
     uint32_t now = now_ms();
     uint64_t idle = 0;
     unsigned u = W.st.up_bytes >= up0 ? W.st.up_bytes - up0 : 0, d = W.st.down_bytes >= down0 ? W.st.down_bytes - down0 : 0, i, pc;
-    char r[200];
+    char r[240];
 
     up0 = W.st.up_bytes; down0 = W.st.down_bytes;
+    if (W.st.naps < naps0 || W.st.psq_drop < psq0) naps0 = psq0 = 0;       /* the radio was off */
     up += u; down += d;
     if (u > up_max) up_max = u;
     if (d > down_max) down_max = d;
@@ -267,8 +268,9 @@ static void every_second(void)
         radio_report(r, sizeof r);
         app_log("last minute: %u KB to the CIC, best second %u kbit/s; %u KB from it, %u kbit/s; %u devices; processor %u %% idle, least %u %%", up / 1000, up_max / 125,
                 down / 1000, down_max / 125, wl_keyed(&W), (unsigned)((idle - idle0) / 10000 / (now - t0)), worst);
-        if (*r) app_log("last minute, %s", r);
+        if (*r) app_log("last minute, %s; %u naps, %u frames too many for a sleeper", r, W.st.naps - naps0, W.st.psq_drop - psq0);
     }
+    naps0 = W.st.naps; psq0 = W.st.psq_drop;
     sec = up = down = up_max = down_max = 0; worst = 100; t0 = now; idle0 = idle;
 }
 

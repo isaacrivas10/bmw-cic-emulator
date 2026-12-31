@@ -105,8 +105,7 @@ void data_send(struct wl *w, struct wl_sta *s, const uint8_t *eth, unsigned len)
     if (!s->ps) { data_tx(w, s, eth, len, 0); return; }
     if (s->psq_n >= WL_PSQ) { w->st.psq_drop++; return; }
     memcpy(s->psq[s->psq_n], eth, len);
-    s->psq_len[s->psq_n++] = len;
-    mlme_tim(w);
+    s->psq_len[s->psq_n++] = len;                       /* the beacon says so from the next tick on */
 }
 
 /* the device is awake (all), or asks for one frame */
@@ -125,7 +124,6 @@ void data_wake(struct wl *w, struct wl_sta *s, int all)
         s->psq_len[i] = s->psq_len[n + i];
     }
     s->psq_n = left;
-    mlme_tim(w);
 }
 
 void data_ctl(struct wl *w, const uint8_t *f, unsigned len, uint32_t now)
@@ -154,7 +152,7 @@ void data_rx(struct wl *w, const uint8_t *f, unsigned len, uint32_t now)
     if (s->state == WL_KEYED) {                         /* it says in every frame whether it goes to sleep */
         int ps = (f[1] & 0x10) != 0;
         if (s->ps && !ps) { s->ps = 0; data_wake(w, s, 1); }
-        else if (!s->ps && ps) s->ps = 1;
+        else if (!s->ps && ps) { s->ps = 1; w->st.naps++; }
     }
     if (f[0] & 0x40) return;                            /* a frame without content */
     if (qos) { hdr += 2; if (len < hdr) { w->st.rx_short++; return; } tid = f[24] & 0x0f; if (f[1] & 0x80) hdr += 4; }

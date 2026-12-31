@@ -561,19 +561,29 @@ int main(void)
     wl_rx(&W, f, 24, T); OK(W.sta[0].ps == 1 && nbcn == 0);
     clr(); memcpy(t, "\x00\x00\x00\x00\x00\x01\x00\x00", 8);
     for (i = 0; i < 10; i++) { t[7] = i; n = mk_ip(e, a->mac, BSSID, WL_CIC_IP, IP(a), 1, t, 8); wl_down(&W, e, n, T); }
-    OK(nair == 0 && W.sta[0].psq_n == 8 && W.st.psq_drop == 2 && nbcn == 1 && bcn[bcnlen - 23] == 0x02);
+    OK(nair == 0 && W.sta[0].psq_n == 8 && W.st.psq_drop == 2 && nbcn == 0); wl_tick(&W, T += 100); OK(nbcn == 1 && bcn[bcnlen - 23] == 0x02);
     n = mk_ip(e, b->mac, BSSID, WL_CIC_IP, IP(b), 1, t, 8); wl_down(&W, e, n, T); OK(nair == 1);     /* the one that is awake is served at once */
     clr(); memcpy(x, "\xa4\x10\x01\xc0", 4); memcpy(x + 4, BSSID, 6); memcpy(x + 10, a->mac, 6);
     wl_rx(&W, x, 16, T); OK(nair == 1 && (air[0][1] & 0x20) && ph_open(a, 0, t) == 42 && t[41] == 0);   /* one, "more are waiting" */
     for (i = 0; i < 16; i++) wl_rx(&W, x, i, T);
     OK(nair == 1);
     f[1] = 0x01; wl_rx(&W, f, 24, T);                                                  /* awake: the rest, in order */
-    OK(nair == 8 && W.sta[0].ps == 0 && W.sta[0].psq_n == 0 && nbcn == 2 && bcn[bcnlen - 23] == 0);
+    OK(nair == 8 && W.sta[0].ps == 0 && W.sta[0].psq_n == 0 && nbcn == 1);
     for (i = 1; i < 8; i++) OK(ph_open(a, i, t) == 42 && t[41] == i && ((air[i][1] & 0x20) != 0) == (i < 7));
+    for (i = 0; i < 9; i++) wl_tick(&W, T += 100);
+    OK(nbcn == 1); wl_tick(&W, T += 100); wl_tick(&W, T += 100); OK(nbcn == 2 && bcn[bcnlen - 23] == 0);         /* "waiting" goes out a second later, once */
+    nbcn = 0; for (i = 0; i < 200; i++) {                                              /* 200 short naps in 20 s with a frame in each: no change that nobody would see */
+        f[1] = 0x11; wl_rx(&W, f, 24, T); t[7] = i; n = mk_ip(e, a->mac, BSSID, WL_CIC_IP, IP(a), 1, t, 8); clr(); wl_down(&W, e, n, T); OK(nair == 0);
+        f[1] = 0x01; wl_rx(&W, f, 24, T); OK(nair == 1); wl_tick(&W, T += 100);
+    } OK(nbcn == 0 && W.st.naps == 201);
+    for (i = 0; i < 100; i++) {                                                        /* naps over a tick: the phone is told, and "waiting" stays as long as it naps like this */
+        f[1] = 0x11; wl_rx(&W, f, 24, T); n = mk_ip(e, a->mac, BSSID, WL_CIC_IP, IP(a), 1, t, 8); wl_down(&W, e, n, T); wl_tick(&W, T += 100); OK(bcn[bcnlen - 23] == 0x02);
+        f[1] = 0x01; wl_rx(&W, f, 24, T); wl_tick(&W, T += 100);
+    } OK(nbcn == 1); for (i = 0; i < 12; i++) wl_tick(&W, T += 100); OK(nbcn == 2 && bcn[bcnlen - 23] == 0);
     f[1] = 0x11; wl_rx(&W, f, 24, T); clr(); nbcn = 0;                                 /* asleep and quiet: asked through the beacon */
     tick_to(T + 10100); OK(!ph_last(a, 0x48, &n) && nbcn == 1 && bcn[bcnlen - 23] == 0x02 && W.sta[0].probe_pending);
     clr();
-    { uint32_t heard = W.sta[0].t_heard; wl_rx(&W, x, 16, T); OK(nair == 1 && air[0][0] == 0x48 && W.sta[0].t_heard != heard && nbcn == 2 && bcn[bcnlen - 23] == 0); }
+    { uint32_t heard = W.sta[0].t_heard; wl_rx(&W, x, 16, T); OK(nair == 1 && air[0][0] == 0x48 && W.sta[0].t_heard != heard); for (i = 0; i < 12; i++) wl_tick(&W, T += 100); OK(nbcn == 2 && bcn[bcnlen - 23] == 0); }
 
     printf(fails ? "FAILED: %d of %d checks\n" : "access point logic: all %d checks ok\n", fails ? fails : checks, checks);
     return fails != 0;
