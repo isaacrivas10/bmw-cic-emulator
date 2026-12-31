@@ -67,18 +67,48 @@ while the script watches (both work with the same driver in other runs).
 **Part A is finished.** Since then (2026-12-31) the stick encrypts instead of the processor, tested in the emulator with a real phone
 ([cicwlan/README.md](cicwlan/README.md)). Part B shows what it gains: compare the log's "processor … idle" and the speed with the numbers above.
 
-## Part B: as apps (only after part A was good, on your separate go)
+## Part B: as apps (on your separate go)
 
-1. The branch `wifi` is merged, and the installer rehearsal on the emulator is green.
-2. `cic car install wifi bt aa`: hard disk only. The plugin on the flash is already this version (update of 2026-12-28), and the installer says so
-   before it does anything; if it wants to write to the flash, we stop.
-3. In the Status app: Bluetooth and Wi-Fi to "Starts at boot". Restart the car.
-4. Expected: Wi-Fi and Bluetooth come up by themselves. After two starts without a good minute Wi-Fi switches itself off.
-5. Pair the phone, wireless Android Auto, one drive with the log.
-6. **Calls:** a call through the Combox while Android Auto starts wirelessly, and one during it. Our stick poses as a headset for up to 5 s then; that
-   this does not disturb a call is not proven.
+Installed from the branch `wifi`, main merged in (2026-12-31); installer rehearsal 28 of 28. The platform in the car (1.4.0, installer id 65492401ec3f, the
+plugin of 2026-12-28) is byte for byte the one of this branch: **part B writes to the hard disk only** (class PERSISTENT).
 
-Way back: Wi-Fi Off in the Status app (works without any network) and a restart; or `cic car uninstall wifi bt`.
+Needed as in part A: car parked, engine running or a charger, the Mac on the network cable, the CIC up for a few minutes. **The stick and the Android Auto
+cable are both out at the start**; they share the glovebox port. One thing at a time: whatever goes wrong then has one possible cause.
+
+| # | who | what | good | STOP when |
+|---|---|---|---|---|
+| 1 | Claude | `look`, only reads | our module not in BMW's network program | as in part A |
+| 2 | you | the install command below with `--dry-run`, then without; it asks for `yes` | three times "hard disk, no flash write" | **anything about the flash other than "no flash write"**, or a check that is not ok |
+| 3 | you | Status app: Wi-Fi is Off, Bluetooth does not start at boot, Android Auto as before | as said | |
+| 4 | you | Android Auto **by cable**, as always: picture, sound, voice button | like before the update | it is worse than before: stop here, the older version goes back |
+| 5 | you | cable out, stick in, Status app: Wi-Fi "Starts at boot", **wait 15 s**, restart the CIC | a normal start | the start is not normal: stick out, restart, Wi-Fi Off |
+| 6 | Claude | reads the logs; 5 minutes with the phone on the CIC's Wi-Fi | the same BMW programs throughout, "devices may join", the mark `trying` gone after a minute | a BMW program was started anew, or the CIC stops answering |
+| 7 | you | open Bluetooth, "Make visible", pair the phone (compare the number); Android Auto comes by itself | pairing in the list, then the picture | the phone loses the car's own Bluetooth (Combox) for good |
+| 8 | you | **parked:** a call through the car's own hands-free, and Android Auto started wirelessly during it; then a call while it runs | the call stays in the car, both sides hear | the call drops or goes silent: Bluetooth Off, and we look at it |
+| 9 | you | Status app: Bluetooth "Starts at boot", wait 15 s, restart with the stick in | Android Auto comes by itself | |
+| 10 | you | one drive as usual | | anything of BMW's behaves differently: Wi-Fi and Bluetooth Off |
+| 11 | Claude | the logs to the Mac; speed and "processor ... idle" against part A | | |
+
+The command, in a terminal on the Mac (`partb.sh` is `cic car` with the code of this branch, whatever the main folder has checked out):
+
+    sh /Users/isaacrivas10/Personal/bmw/var/wifi-work/var/cartest/partb.sh install wifi bt aa --dry-run --target car
+
+Why 15 s: the Status app does not force a change onto the disk; a restart right after it can lose the change (seen in the emulator).
+
+Not proven until step 8: our stick is a headset in name for up to 5 s when Android Auto starts wirelessly (a phone looks for it only there). That this
+leaves a call through the Combox alone is a guess.
+
+**Rehearsed on 2026-12-31** on an emulated unit set up as the car is (same platform, the older Android Auto with settings of its own; Android Auto, Car and
+HUD starting at boot), without a phone: the update writes nothing to the flash and starts no BMW program anew; the Android Auto settings and the switches
+stay; Wi-Fi and Bluetooth are off after it; removing the three apps works. Restarted with the real stick in, first with Wi-Fi, then with all three switched on: all
+come up by themselves, BMW's programs stay the same ones, telnet and FTP answer on the cable, `trying` is gone after the first good minute.
+**Not tried yet:** wireless Android Auto with the stick doing the encryption (only the speed test ran that way).
+
+**Way back**, from small to large; none writes to the flash:
+
+- Status app, Wi-Fi and Bluetooth Off, wait 15 s, then a restart. Works without any network. After two starts in a row without one good minute Wi-Fi does the first by itself.
+- `cic car uninstall wifi` and `cic car uninstall bt` (the same command line as the install).
+- The older Android Auto: `cic car install aa` from the main folder. Its settings stay.
 
 ## What we learn from it
 
