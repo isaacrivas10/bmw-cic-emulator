@@ -268,9 +268,10 @@ static void every_second(void)
         radio_report(r, sizeof r);
         app_log("last minute: %u KB to the CIC, best second %u kbit/s; %u KB from it, %u kbit/s; %u devices; processor %u %% idle, least %u %%", up / 1000, up_max / 125,
                 down / 1000, down_max / 125, wl_keyed(&W), (unsigned)((idle - idle0) / 10000 / (now - t0)), worst);
-        if (*r) app_log("last minute, %s; %u naps, %u frames too many for a sleeper", r, W.st.naps - naps0, W.st.psq_drop - psq0);
+        if (*r) app_log("last minute, %s; %u naps, frames waited %u ms for the end of one, %u ms at most, %u were too many", r, W.st.naps - naps0,
+                        W.st.wait_n ? W.st.wait_ms / W.st.wait_n : 0, W.st.wait_max, W.st.psq_drop - psq0);
     }
-    naps0 = W.st.naps; psq0 = W.st.psq_drop;
+    naps0 = W.st.naps; psq0 = W.st.psq_drop; W.st.wait_n = W.st.wait_ms = W.st.wait_max = 0;
     sec = up = down = up_max = down_max = 0; worst = 100; t0 = now; idle0 = idle;
 }
 

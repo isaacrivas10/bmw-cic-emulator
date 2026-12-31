@@ -105,7 +105,8 @@ void data_send(struct wl *w, struct wl_sta *s, const uint8_t *eth, unsigned len)
     if (!s->ps) { data_tx(w, s, eth, len, 0); return; }
     if (s->psq_n >= WL_PSQ) { w->st.psq_drop++; return; }
     memcpy(s->psq[s->psq_n], eth, len);
-    s->psq_len[s->psq_n++] = len;                       /* the beacon says so from the next tick on */
+    s->psq_len[s->psq_n++] = len;
+    if (s->psq_n == 1) { s->t_wait = w->now; mlme_waiting(w); }
 }
 
 /* the device is awake (all), or asks for one frame */
@@ -113,8 +114,13 @@ void data_wake(struct wl *w, struct wl_sta *s, int all)
 {
     unsigned i, n = all ? s->psq_n : s->psq_n ? 1 : 0, left = s->psq_n - n;
 
-    if (!n && s->probe_pending) data_null(w, s);
+    if (!n && (s->probe_pending || !all)) data_null(w, s);      /* it asked, and nothing is there: said so, or it stays awake for an answer */
     s->probe_pending = 0;
+    if (n) {
+        unsigned d = w->now - s->t_wait;
+        w->st.wait_n++; w->st.wait_ms += d; if (d > w->st.wait_max) w->st.wait_max = d;
+        s->t_wait = w->now;
+    }
     for (i = 0; i < n; i++) {
         s->psq_n = left + (n - 1 - i);                  /* "more are waiting" in each frame but the last */
         data_tx(w, s, s->psq[i], s->psq_len[i], 0);

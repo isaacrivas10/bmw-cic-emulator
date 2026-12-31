@@ -15,7 +15,9 @@
 #define WL_ETH_MAX     1514
 #define WL_AIR_MAX     (24 + 2 + 4 + 8 + 8 + 1500 + 8)     /* 802.11 header, QoS, HT control, CCMP, LLC, data, MIC */
 #define WL_NPORT       16
-#define WL_PSQ         8            /* frames kept for one sleeping device */
+#define WL_PSQ         32           /* frames kept for one sleeping device: with 8 a phone in the middle of Android Auto lost 99 in a minute (2026-12-31) */
+#define WL_TIM_MS      5000         /* "something waits for you" stays in the beacon this long after it was needed last */
+#define WL_BEACON      50           /* a beacon every so many units of 1.024 ms: a dozing phone looks only then whether something waits for it */
 #define WL_NFLOW       64           /* connections the CIC opened, remembered */
 
 #define WL_JOIN_MS     10000        /* a device that has not finished joining after this gives its place back */
@@ -30,7 +32,7 @@ enum { WPA_IDLE = 0, WPA_M1, WPA_M3, WPA_DONE };
 struct wl_sta {
     uint8_t  state, wpa, tries, ps, probe_pending, psq_n;
     uint8_t  mac[6];
-    uint32_t t_join, t_heard, t_probe, t_msg;
+    uint32_t t_join, t_heard, t_probe, t_msg, t_wait;                                       /* t_wait: when the oldest frame was kept for it */
     uint8_t  rsn[42]; uint8_t rsn_len;                     /* the device's RSN element from its association */
     uint8_t  anonce[32];
     uint8_t  kck[16], kek[16], ntk[16];                    /* of the handshake that is running */
@@ -58,11 +60,13 @@ struct wl_stats {
     unsigned gate_up_drop, gate_down_drop, up, down, dhcp, arp_answered;
     unsigned joined, refused_full, reused, left, join_timeout, eapol_rx, eapol_bad, mic_wrong, handshake_ignored, psq_drop, bye_ignored, rekeyed;
     unsigned air_rx, air_tx, probes_answered, naps;
+    unsigned wait_n, wait_ms, wait_max;                    /* how long frames waited for a sleeping device; the reader sets them back to 0 */
     unsigned up_bytes, down_bytes;                         /* of the packets that passed the gate */
 };
 
 struct wl {
     struct wl_ops ops;
+    uint32_t now;                                          /* of the last call from outside */
     void    *user;
     char     ssid[33]; uint8_t ssid_len;
     uint8_t  channel;
@@ -72,7 +76,8 @@ struct wl {
     uint16_t ports[WL_NPORT]; uint8_t nports;              /* TCP and UDP ports of the CIC a device may reach */
     uint16_t seq;
     uint8_t  tim;                                          /* bit n: the device with number n has frames waiting */
-    uint32_t t_tim;                                        /* when it was last right */
+    uint8_t  tim_used;                                     /* somebody needed it since the last tick */
+    uint32_t t_tim;                                        /* when it was needed last */
     struct wl_sta sta[WL_NSTA];
     struct wl_flow flow[WL_NFLOW];
     struct wl_stats st;
@@ -94,6 +99,7 @@ void     mlme_rx(struct wl *w, const uint8_t *f, unsigned len, uint32_t now);
 unsigned mlme_beacon(struct wl *w, uint8_t *out, int probe_resp, const uint8_t *to);
 struct wl_sta *sta_find(struct wl *w, const uint8_t *mac);
 void     sta_free(struct wl *w, struct wl_sta *s, int tell, unsigned reason);
+void     mlme_waiting(struct wl *w);                                                         /* the first frame for a sleeping device: announced at once */
 void     mlme_tick(struct wl *w, uint32_t now);
 void     mlme_stranger(struct wl *w, const uint8_t *mac);
 unsigned wl_rsn_ie(uint8_t *out);

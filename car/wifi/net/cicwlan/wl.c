@@ -49,7 +49,7 @@ void wl_rx(struct wl *w, const uint8_t *f, unsigned len, uint32_t now)
 {
     struct wl_sta *s;
 
-    w->st.air_rx++;
+    w->now = now; w->st.air_rx++;
     if (len < 10 || len > WL_AIR_MAX) { w->st.rx_short++; return; }
     if (f[0] & 0x03) return;                            /* not this version of 802.11 */
     switch (f[0] & 0x0c) {
@@ -69,5 +69,5 @@ void wl_rx(struct wl *w, const uint8_t *f, unsigned len, uint32_t now)
     }
 }
 
-void wl_down(struct wl *w, const uint8_t *eth, unsigned len, uint32_t now) { gate_down(w, eth, len, now); }
-void wl_tick(struct wl *w, uint32_t now) { mlme_tick(w, now); }
+void wl_down(struct wl *w, const uint8_t *eth, unsigned len, uint32_t now) { w->now = now; gate_down(w, eth, len, now); }
+void wl_tick(struct wl *w, uint32_t now) { w->now = now; mlme_tick(w, now); }

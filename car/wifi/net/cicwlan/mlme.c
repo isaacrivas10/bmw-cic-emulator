@@ -28,7 +28,7 @@ unsigned mlme_beacon(struct wl *w, uint8_t *o, int probe_resp, const uint8_t *to
 {
     unsigned n = hdr(w, o, probe_resp ? 0x50 : 0x80, probe_resp ? to : BCAST);
     memset(o + n, 0, 8); n += 8;                        /* the time: the chip writes it */
-    o[n++] = 100; o[n++] = 0;                           /* every 102.4 ms */
+    o[n++] = WL_BEACON; o[n++] = 0;
     o[n++] = 0x11; o[n++] = 0x00;                       /* an access point, with encryption */
     o[n++] = 0; o[n++] = w->ssid_len; memcpy(o + n, w->ssid, w->ssid_len); n += w->ssid_len;
     memcpy(o + n, RATES, sizeof RATES); n += sizeof RATES;
@@ -39,22 +39,31 @@ unsigned mlme_beacon(struct wl *w, uint8_t *o, int probe_resp, const uint8_t *to
     return n;                                           /* at most 24 + 12 + 34 + 10 + 6 + 22 = 108 */
 }
 
-/* The map "who has frames waiting" in the beacon, looked at in every tick (100 ms; a beacon goes out every 102 ms, so earlier is
- * of no use).  Each change costs the chip several slow steps during which nothing else passes, and a phone dozes and wakes many
- * times a second: one that is awake again by the next tick changes nothing, and a "waiting" that is over is taken out only after a
- * second (until then the phone at most looks once too often). */
-static void tim_tick(struct wl *w, uint32_t now)
+/* The map "who has frames waiting" in the beacon.  A phone dozes and wakes several times a second, also in the middle of Android
+ * Auto, and each change costs the chip several slow steps during which nothing else passes.  So "waiting" is announced at once when
+ * the first frame is kept (every knob turn waits for it), but taken out only after 5 s without need: a phone that is in use finds
+ * it in every beacon and looks each time, and the beacon does not change. */
+static uint8_t waiting(const struct wl *w)
 {
-    uint8_t tim = 0, b[128];
-    unsigned i;
-
+    uint8_t tim = 0; unsigned i;
     for (i = 0; i < WL_NSTA; i++)
         if (w->sta[i].state == WL_KEYED && w->sta[i].ps && (w->sta[i].psq_n || w->sta[i].probe_pending)) tim |= 2u << i;
-    if (tim == w->tim) { w->t_tim = now; return; }
-    if (tim & ~w->tim) tim |= w->tim;
-    else if ((uint32_t)(now - w->t_tim) < 1000) return;
-    w->tim = tim; w->t_tim = now;
+    return tim;
+}
+static void tim_set(struct wl *w, uint8_t tim)
+{
+    uint8_t b[128];
+    w->tim = tim;
     if (w->ops.beacon) w->ops.beacon(w, b, mlme_beacon(w, b, 0, NULL));
+}
+void mlme_waiting(struct wl *w) { uint8_t tim = waiting(w); w->tim_used = 1; if (tim & ~w->tim) tim_set(w, tim | w->tim); }
+static void tim_tick(struct wl *w, uint32_t now)
+{
+    uint8_t tim = waiting(w);
+    if (tim & ~w->tim) tim_set(w, tim | w->tim);
+    else if (tim != w->tim && !w->tim_used && (uint32_t)(now - w->t_tim) >= WL_TIM_MS) tim_set(w, tim);
+    if (tim == w->tim || w->tim_used) w->t_tim = now;
+    w->tim_used = 0;
 }
 
 struct wl_sta *sta_find(struct wl *w, const uint8_t *mac)

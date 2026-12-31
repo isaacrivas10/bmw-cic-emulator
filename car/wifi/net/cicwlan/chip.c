@@ -834,18 +834,20 @@ int chip_start(struct chip *c, const struct chip_io *io, const uint8_t *fw, unsi
     say(c, "chip: calibration %s (%u), failed parts 0x%02x", i < 300 ? "done" : "did not answer", i, (unsigned)(r32(REG_IQKFAILMSK) & 0xff));
     set32(REG_TCR, BIT_TCR_UPDATE_TIMIE);
     w8(REG_DTIM_COUNTER_ROOT, 0);
-    if (r16(0x0554) != 100) w16(0x0554, 100);           /* beacon every 100 units of 1.024 ms (the chip's default; rtw88 leaves it) */
+    c->bcn_every = r16(0x0554);                         /* a beacon every so many units of 1.024 ms (the chip's default: 100): chip_beacon */
     if (c->err) return -1;
     c->running = 1;
-    say(c, "chip: cut %u, channel %u, power index %u (6 Mbit/s) to %u (54 Mbit/s), beacon every %u units", c->cut, ch, c->txpwr[0], c->txpwr[7], (unsigned)r16(0x0554));
+    say(c, "chip: cut %u, channel %u, power index %u (6 Mbit/s) to %u (54 Mbit/s)", c->cut, ch, c->txpwr[0], c->txpwr[7]);
     return 0;
 }
 
 /* 0; 1 = the chip did not take it now: the one before stays, to be tried again; -1 = the stick does not answer */
 int chip_beacon(struct chip *c, const uint8_t *frame, unsigned len)
 {
-    int r;
-    if (!c->running || len < 24 || len > 8 * 128 - CHIP_TXDESC) return -1;
+    unsigned every; int r;
+    if (!c->running || len < 36 || len > 8 * 128 - CHIP_TXDESC) return -1;
+    every = frame[32] | frame[33] << 8;                 /* as the beacon itself says */
+    if (every >= 20 && every != c->bcn_every) { w16(0x0554, every); c->bcn_every = every; }
     if ((r = rsvd_page(c, c->rsvd_boundary, frame, len, 1))) return r;
     if (!c->bcn_on) set32(REG_FWHW_TXQ_CTRL, BIT_EN_BCNQ_DL);
     c->bcn_on = !c->err;

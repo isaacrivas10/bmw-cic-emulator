@@ -227,8 +227,8 @@ static void wireless(void)
         while (fgets(l, sizeof l, f)) { l[strcspn(l, "\r\n")] = 0; if (!strncmp(l, "name=", 5)) snprintf(name, sizeof name, "%s", l + 5); if (!strncmp(l, "password=", 9)) snprintf(pw, sizeof pw, "%s", l + 9); }
         fclose(f);
     }
-    if (on && (f = fopen("/dev/cicnet", "r"))) {
-        if (fgets(l, sizeof l, f) && (q = strstr(l, "mac="))) snprintf(mac, sizeof mac, "%.2s:%.2s:%.2s:%.2s:%.2s:%.2s", q + 4, q + 6, q + 8, q + 10, q + 12, q + 14);
+    if (on && (f = fopen("/dev/cicnet", "r"))) {        /* link=1: cicwlan runs and its radio is on; a cicwlan that died leaves its last status behind */
+        if (fgets(l, sizeof l, f) && strstr(l, " link=1") && (q = strstr(l, "mac="))) snprintf(mac, sizeof mac, "%.2s:%.2s:%.2s:%.2s:%.2s:%.2s", q + 4, q + 6, q + 8, q + 10, q + 12, q + 14);
         fclose(f);
     }
     on = on && *name && *pw && strlen(mac) == 17;

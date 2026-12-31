@@ -29,6 +29,7 @@ struct chip {
     unsigned h2c_seq;
     unsigned channel;
     uint8_t  ep_mgmt, ep_data, ep_high;
+    unsigned bcn_every;
     int      running, bcn_on;           /* bcn_on: a beacon is being sent */
     struct { unsigned n, lost, repeats, repeats_max, rate[9]; } rpt;       /* the firmware's reports on frames we sent, one of 8 */
 };
