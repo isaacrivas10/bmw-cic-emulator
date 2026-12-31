@@ -320,7 +320,7 @@ static const struct { const char *key, *label; unsigned type, n; const char *con
 };
 #define NSET ((unsigned)(sizeof SET / sizeof SET[0]))
 #define FLD(c, i) (*(int *)((char *)(c) + SET[i].off))
-typedef char nset_fits[NSET <= APPSET_MAX ? 1 : -1];
+typedef char nset_fits[NSET < APPSET_MAX ? 1 : -1];        /* and one row for the phones */
 
 /* key = value in naa.conf, everything else byte for byte (comments, order, other keys): the LAST active line of the key gets the
  * new value (that is the line naad reads), or "key = value" is appended.  Atomic: NAA_CONF.tmp in the same directory, fsync,
@@ -441,7 +441,7 @@ static void settings_poll(int busy)
 /* ---------------- libcicaa ---------------- */
 typedef int (*fn_int)(void); typedef int (*fn_want)(int); typedef const char *(*fn_str)(void); typedef int (*fn_in)(int, int, int); typedef void (*fn_void)(void);
 typedef void (*fn_set)(int);
-static struct { fn_int start, busy, proj, call, speech; fn_str status, result; fn_in input; fn_void project; fn_set mic_hold, mic_conn, voice_conn; fn_want wireless; } AA;
+static struct { fn_int start, busy, proj, call, speech; fn_str status, result; fn_in input; fn_void project; fn_set mic_hold, mic_conn, voice_conn; fn_want wireless; fn_int drop; } AA;
 static int aa_load(void)
 {
     void *h = dlopen(AAP_LIB, RTLD_NOW);
@@ -449,7 +449,7 @@ static int aa_load(void)
     AA.start = (fn_int)dlsym(h, "cicaa_start"); AA.busy = (fn_int)dlsym(h, "cicaa_busy");
     AA.status = (fn_str)dlsym(h, "cicaa_status"); AA.result = (fn_str)dlsym(h, "cicaa_result");
     AA.input = (fn_in)dlsym(h, "cicaa_input"); AA.proj = (fn_int)dlsym(h, "cicaa_projection"); AA.project = (fn_void)dlsym(h, "cicaa_project");
-    AA.call = (fn_int)dlsym(h, "cicaa_call"); AA.wireless = (fn_want)dlsym(h, "cicaa_wireless");
+    AA.call = (fn_int)dlsym(h, "cicaa_call"); AA.wireless = (fn_want)dlsym(h, "cicaa_wireless"); AA.drop = (fn_int)dlsym(h, "cicaa_wireless_drop");
     /* speech is never played, the microphone never opened: both need an audio connection of the CIC that naad cannot ask for */
     AA.speech = (fn_int)dlsym(h, "cicaa_speech_want"); AA.mic_hold = (fn_set)dlsym(h, "cicaa_mic_hold");
     AA.mic_conn = (fn_set)dlsym(h, "cicaa_mic_connection"); AA.voice_conn = (fn_set)dlsym(h, "cicaa_voice_connection");
@@ -477,6 +477,34 @@ static void aabt_poll(long now)
     if (aabt > 0 && waitpid(aabt, 0, WNOHANG) == aabt) { LOG("aabt ended"); aabt = 0; again = now + 10000; }
     if (aabt > 0 && !C.wireless) kill(aabt, SIGTERM);
     if (aabt <= 0 && C.wireless && now >= again && !access(AAP_DIR "/../bt/cicbt", F_OK)) { aabt = start(AAP_DIR "/aabt", av); again = now + 10000; LOG("aabt started: pid %d", (int)aabt); }
+}
+/* the row "Phone", behind the settings: the phones that aabt knows; choosing one lets it take over.  Not in naa.conf: the Bluetooth driver keeps
+ * the record of who was the last.  No row while no phone is known (or naad does not run) */
+static struct { int n, cur, dev[8]; char name[8][APPSET_VTXT]; } PH;
+static void phone_row(void)
+{
+    AppSettings *st = &S->set; AppSet *e = &st->s[NSET]; FILE *f = fopen("/dev/shmem/aabt.phones", "r"); char l[80]; int now = 0, d, at, i; static int shown;
+    typeof(PH) p; memset(&p, 0, sizeof p); p.cur = -1;
+    if (f && aabt > 0) while (fgets(l, sizeof l, f) && p.n < 8) {
+        l[strcspn(l, "\r\n")] = 0;
+        if (sscanf(l, "now %d", &now) == 1) continue;
+        if (sscanf(l, "%d%n", &d, &at) == 1) { if (d == now) p.cur = p.n; p.dev[p.n] = d; snprintf(p.name[p.n++], APPSET_VTXT, "%.15s", l[at] == ' ' && l[at + 1] ? l + at + 1 : "Phone"); }
+    }
+    if (f) fclose(f);
+    if (p.cur < 0) p.cur = 0;
+    if (shown && e->want_seq != e->ack_seq) {
+        unsigned v = e->want;
+        if ((int)v < PH.n) { snprintf(l, sizeof l, "%d\n", PH.dev[v]); put_txt("/dev/shmem/aabt.pick", l); i = AA.drop ? AA.drop() : 0; LOG("SET phone = %d%s", PH.dev[v], i ? ": the session ends, it takes over" : ""); p.cur = v; }
+        e->ack_seq = e->want_seq;
+    } else if (shown == (p.n > 0) && !memcmp(&p, &PH, sizeof p)) return;
+    PH = p;
+    if (p.n) {
+        snprintf(e->key, sizeof e->key, "phone"); snprintf(e->label, sizeof e->label, "Phone"); e->type = APPSET_CHOICE; e->nval = p.n;
+        for (i = 0; i < APPSET_NVAL; i++) snprintf(e->vtext[i], sizeof e->vtext[i], "%s", i < p.n ? p.name[i] : "");
+        e->cur = e->live = p.cur; e->now_mask = (1u << p.n) - 1;
+        if (!shown) e->ack_seq = e->want_seq;
+    }
+    shown = p.n > 0; st->n = NSET + shown; st->gen++;
 }
 static int run_wait(const char *path, const char *a1, const char *a2)     /* one of the app's own programs; its exit code, -1 = not started */
 {
@@ -881,7 +909,7 @@ int main(int argc, char **argv)
         if (loaded && AA.wireless && now >= t_air) {             /* a phone on the CIC's own Wi-Fi does not wait for the pause between two tries */
             t_air = now + 1000;
             if (AA.wireless(busy || foc || C.autoconnect) && !busy) t_restart = now;
-            aabt_poll(now);
+            aabt_poll(now); phone_row();
         }
         settings_poll(busy);                                    /* choices from the page (shim) -> naa.conf + what applies now */
         if (loaded) {

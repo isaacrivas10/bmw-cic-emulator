@@ -322,6 +322,15 @@ int main(int argc, char **argv)
       { uint8_t f[2] = { 0xff, 0x03 }; OK(client_from(&B, p, f, 2) == -1 && ended[p]); }                           /* longer than the device takes */
     }
 
+    CASE("which device used a service last: kept for each service, set by the user's choice, gone with the device");
+    { unsigned p; struct bt_phone two; char t2[60]; ready(); memset(B.last, 0, sizeof B.last); offers(); two = B.phone[0]; memset(two.addr, 2, 6); two.addr[5] = 0xa0; strcpy(two.name, "Second"); B.phone[1] = two; who(2);
+      OK(told(prog("last aa-wireless\n"), "last 0\n")); p = prog("serve aa-wireless\n"); calls(2); connected(2, 0x0b); encrypted(0x0b); sent(0x0b, 200); saves = 0;
+      cid = open_chan(0x0b, 3, 0x70, 672, 1000); sf(0x0b, cid, 0x03, 0x3f, 0, NULL, 0); sf(0x0b, cid, 0x43, 0x3f, 0, NULL, 0); OK(strstr(got[p], "connected 2 Second") && saves == 1);
+      OK(told(prog("last aa-wireless\n"), "last 2 Second\n")); OK(told(prog("last sink\n"), "last 0\n")); saves = 0; p = prog("last aa-wireless 1\n"); OK(!strncmp(got[p], "last 1", 6) && ended[p] && saves == 1);
+      OK(told(prog("last aa-wireless 5\n"), "failed not known\n")); OK(told(prog("last aa-wireless x\n"), "failed not known\n")); OK(!strncmp(got[prog("last sink 2\n")], "last 2", 6)); OK(!strncmp(got[prog("last aa-wireless\n")], "last 1", 6));
+      left(0x0b); bt_forget(&B, 1); pump(); OK(told(prog("last sink\n"), "last 0\n")); OK(!strncmp(got[prog("last aa-wireless\n")], "last 1", 6));
+      for (i = 0; i < 40; i++) { snprintf(t2, sizeof t2, "last s%u 1\n", i); prog(t2); } for (i = n = 0; i < BT_SERVICES; i++) n += B.last[i].dev == 1; OK(n == BT_SERVICES && !strcmp(B.last[0].name, "s39")); memset(ended, 0, sizeof ended); OK(told(prog("last s1\n"), "last 0\n")); memset(B.last, 0, sizeof B.last); }
+
     CASE("a new app and a phone that was paired long before: no new pairing, no new connection; several programs share the one there is");
     { unsigned p[4], k, c1, h; const uint8_t *q; ready(); calls(1); connected(1, 0x0b); encrypted(0x0b); sent(0x0b, 200); OK(B.svc_n == 0); h = count[0x0405] + count[0x0406];      /* the app does not exist yet; the phone is here */
       p[0] = prog("serve new-app uuid=4de17a00-52cb-11e6-bdf4-0800200c9a77 type=serial number=12\n"); OK(told(p[0], "ok\n"));
@@ -364,9 +373,9 @@ int main(int argc, char **argv)
 #define R() (z = z * 1664525u + 1013904223u, z >> 24)
         if (i % 3000 == 0) { T += 1000000; ready(); if (i % 6000) { calls(1); connected(1, 0x0b); encrypted(0x0b); } else { bt_make_visible(&B, 180); pump(); calls(5); connected(5, 0x0b); } offers(); open_chan(0x0b, 1, 0x50, 48 + R(), 1000); nair = 0; }
         if (i % 11 == 0) {                              /* programs come, go, talk, and do not read */
-            static const char *const says[] = { "serve aa-wireless\n", "serve sink\n", "call 1 serial 1112\n", "events\n", "call 1 channel 25\n", "serve aa-headset\n", "call 1 serial 3\n", "serve live uuid=1101 type=serial title=x\n", "serve live2 uuid=110a type=channel number=29\n" }; unsigned nr = 1 + R() % BT_CLIENTS, w;
+            static const char *const says[] = { "serve aa-wireless\n", "serve sink\n", "call 1 serial 1112\n", "events\n", "call 1 channel 25\n", "serve aa-headset\n", "call 1 serial 3\n", "serve live uuid=1101 type=serial title=x\n", "serve live2 uuid=110a type=channel number=29\n", "last sink 1\n", "last aa-wireless\n" }; unsigned nr = 1 + R() % BT_CLIENTS, w;
             takes = R() & 3 ? 1u << 30 : 50;
-            if (!B.client[nr - 1].state) { if (R() & 1) prog(says[R() % 9]); } else if (R() % 4 == 0) bye(nr); else { client_room(&B, nr); w = client_wants(&B, nr); if (w && B.client[nr - 1].state == CL_OPEN) { if (w > sizeof p) w = sizeof p; for (k = 0; k < w; k++) p[k] = R() & 7; client_from(&B, nr, p, w); } }
+            if (!B.client[nr - 1].state) { if (R() & 1) prog(says[R() % 11]); } else if (R() % 4 == 0) bye(nr); else { client_room(&B, nr); w = client_wants(&B, nr); if (w && B.client[nr - 1].state == CL_OPEN) { if (w > sizeof p) w = sizeof p; for (k = 0; k < w; k++) p[k] = R() & 7; client_from(&B, nr, p, w); } }
             for (nr = 1; nr <= BT_CLIENTS; nr++) if (ended[nr]) { OK(!B.client[nr - 1].state); ended[nr] = 0; }
         }
         l = R() % (i & 1 ? 40 : 250); for (k = 0; k < l; k++) p[k] = R();

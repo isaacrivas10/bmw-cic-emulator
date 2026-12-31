@@ -135,7 +135,9 @@ int aa_net_take(aa_log_fn lg, aa_status_fn st, int ms, aa_transport_t *t)
 }
 
 void aa_net_session(void) { pthread_mutex_lock(&mx); waiting = 0; session = 1; note(0); pthread_mutex_unlock(&mx); }       /* a phone on the cable was first */
-void aa_net_close(void) { if (fd >= 0) close(fd); fd = -1; pthread_mutex_lock(&mx); waiting = 0; session = 0; pthread_mutex_unlock(&mx); }
+void aa_net_close(void) { pthread_mutex_lock(&mx); if (fd >= 0) close(fd); fd = -1; waiting = 0; session = 0; pthread_mutex_unlock(&mx); }
+/* naad: the user lets another phone take over.  1: a session on Wi-Fi ran and ends now; one on the cable goes on */
+int cicaa_wireless_drop(void) { int r; pthread_mutex_lock(&mx); if ((r = session && fd >= 0)) shutdown(fd, SHUT_RDWR); pthread_mutex_unlock(&mx); return r; }
 
 /* naad, once a second.  1: a phone waits on Wi-Fi and no session runs: start one now.  want = 0: a session would not be started now */
 int cicaa_wireless(int want)

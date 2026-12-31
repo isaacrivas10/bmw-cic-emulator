@@ -10,7 +10,12 @@
  *                 come by itself, its own headset service is called.  Whoever called: closed as soon as the phone has asked for Android Auto, or
  *                 after 5 s (closed at once is too short: the phone still looks up what we are), so its calls stay with the car's own hands-free.
  *                 At most three times for each phone, then no more until Android Auto waits anew: it is not to happen again and again beside
- *                 a real headset. */
+ *                 a real headset.
+ *
+ * Several phones: the one that used Android Auto last goes first (the driver keeps that record: "last").  It has TURN_MS; when it is not here,
+ * the others have their turn at once.  Another one that asks meanwhile is let go and called when its turn has come.  Whoever gets it is the last
+ * one from then on.  The user can let another phone take over (naad's row "Phone"): naad ends the session that runs and writes the device into
+ * /dev/shmem/aabt.pick; /dev/shmem/aabt.phones tells naad which phones there are ("now DEVICE", then "DEVICE NAME" lines). */
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -39,13 +44,17 @@
 #ifndef STANDS_MS
 #define STANDS_MS 5000
 #endif
+#ifndef TURN_MS
+#define TURN_MS   20000
+#endif
 #define TALK_MS   60000                 /* the phone lets go of it by itself long before */
 #define TRIES     3
 
 static const char *root = "";           /* tests: a directory in place of / */
-static struct { int fd; char line[200]; unsigned n; int dev, up; unsigned t; } S[4];   /* one socket each; up: connected with device dev */
-enum { EV, AA, HS, CALL };              /* who comes and goes; aa-wireless; aa-headset; our call to the phone's headset service */
-static struct { char known, here, asked, tries, once; unsigned next; } D[DEVICES + 1];  /* next: call it then, 0 = no; once: it was not here, one try was enough */
+static struct { int fd; char line[200]; unsigned n; int dev, up; unsigned t; } S[5];   /* one socket each; up: connected with device dev */
+enum { EV, AA, HS, CALL, LAST, NS };    /* who comes and goes; aa-wireless; aa-headset; our call to the phone's headset service; who was the last */
+static int first, first_known; static unsigned turn;                  /* the device that goes first, 0 = none; until when */
+static struct { char known, here, asked, tries, once, name[32]; unsigned next; } D[DEVICES + 1];  /* next: call it then, 0 = no; once: it was not here, one try was enough */
 static struct { char name[33], password[64], bssid[18]; int port; } W;
 static uint8_t rx[600]; static unsigned have;
 
@@ -134,20 +143,47 @@ static void talk(const uint8_t *p, unsigned len)
     }
 }
 
+/* ---- who goes first ---- */
+static void phones(void)                /* for naad's row */
+{
+    static char was[400]; char t[400], p[300], q[320]; int d, n = snprintf(t, sizeof t, "now %d\n", first), f;
+    for (d = 1; d <= DEVICES; d++) if (D[d].known && n < (int)sizeof t - 48) n += snprintf(t + n, sizeof t - n, "%d %.31s\n", d, D[d].name);
+    if (!strcmp(t, was)) return;
+    snprintf(p, sizeof p, "%s/dev/shmem/aabt.phones", root); snprintf(q, sizeof q, "%s.new", p);
+    if ((f = open(q, O_WRONLY | O_CREAT | O_TRUNC, 0600)) < 0) return;
+    if (write(f, t, n) == n && !close(f) && !rename(q, p)) strcpy(was, t);
+}
+static void turns(unsigned now) { int d; turn = now + TURN_MS; for (d = 1; d <= DEVICES; d++) { D[d].tries = D[d].asked = D[d].once = 0; D[d].next = now + 1000; } }
+static int must_wait(int d, unsigned now) { return first && d != first && (int)(turn - now) > 0; }
+static void picked(unsigned now)        /* the user lets another phone take over */
+{
+    char p[300], l[40]; FILE *f; int d = 0;
+    snprintf(p, sizeof p, "%s/dev/shmem/aabt.pick", root);
+    if (!(f = fopen(p, "r"))) return;
+    if (fscanf(f, "%d", &d) != 1) d = 0;
+    fclose(f); unlink(p);
+    if (d < 1 || d > DEVICES || !D[d].known) return;
+    say("device %d takes over: chosen by the user", d);
+    first = d; first_known = 1; drop(AA); drop(CALL); drop(LAST); turns(now); D[d].next = now;
+    snprintf(l, sizeof l, "last aa-wireless %d\n", d); enter(LAST, l);
+}
+
 /* ---- what the driver says ---- */
 static void told(int i, char *l, unsigned now)
 {
     int d = 0; char w[16] = "";
     if (i == EV) {
         if (sscanf(l, "%15s %d", w, &d) != 2 || d < 1 || d > DEVICES) return;
-        if (!strcmp(w, "known")) { D[d].known = 1; return; }
-        if (!strcmp(w, "here")) { D[d].known = D[d].here = 1; D[d].asked = 0; if (D[d].tries < TRIES) D[d].next = now + FIRST_MS; }
+        if (!strcmp(w, "known") || !strcmp(w, "here")) { char *nm = strchr(l + strlen(w) + 1, ' '); D[d].known = 1; if (nm && nm[1]) snprintf(D[d].name, sizeof D[d].name, "%.31s", nm + 1); }
+        if (!strcmp(w, "here")) { D[d].here = 1; D[d].asked = 0; if (D[d].tries < TRIES) D[d].next = now + FIRST_MS; }
         if (!strcmp(w, "gone")) { D[d].here = D[d].asked = 0; D[d].next = 0; }
         return;
     }
+    if (i == LAST) { if (sscanf(l, "last %d", &d) == 1 && d >= 0 && d <= DEVICES) { first = d; first_known = 1; } drop(LAST); return; }
     if (!strncmp(l, "failed ", 7)) {
         if (i == CALL && (d = S[CALL].dev) > 0) {
-            if (strcmp(l, "failed not here")) say("the phone's headset service: %s", l + 7);
+            if (!strcmp(l, "failed not here")) { if (d == first && (int)(turn - now) > 0) { turn = now; say("the last phone is not here: another one may have it"); } }
+            else say("the phone's headset service: %s", l + 7);
             if (!D[d].asked && D[d].here && D[d].tries < TRIES && !strstr(l, "no such")) D[d].next = now + AGAIN_MS;
         } else if (i != CALL) say("%s", l);
         drop(i);
@@ -155,9 +191,10 @@ static void told(int i, char *l, unsigned now)
     }
     if (sscanf(l, "connected %d", &d) != 1 || d < 0 || d > DEVICES) return;
     S[i].dev = d; S[i].up = 1; S[i].t = now;
+    if (i == AA && must_wait(d, now)) { say("device %d asks for Android Auto: device %d goes first", d, first); D[d].next = turn; drop(AA); { char l2[40]; snprintf(l2, sizeof l2, "last aa-wireless %d\n", first); enter(LAST, l2); } return; }
     if (i == AA) {
         uint8_t m[60]; unsigned k;
-        D[d].asked = 1; D[d].tries = 0; D[d].next = 0; drop(CALL); drop(HS); have = 0;
+        first = d; first_known = 1; D[d].asked = 1; D[d].tries = 0; D[d].next = 0; drop(CALL); drop(HS); have = 0;
         say("device %d asks for Android Auto, sending the address", d);
         k = text(m + 4, 1, "192.168.50.1"); k += number(m + 4 + k, 2, W.port); message_out(1, m, k);
     } else {
@@ -169,7 +206,7 @@ static void input(int i, unsigned now)
 {
     uint8_t b[600]; int n = recv(S[i].fd, b, sizeof b, 0), k = 0;
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return;
-    if (n <= 0) { if (i == EV) { memset(D, 0, sizeof D); } else if (i == CALL && S[i].dev > 0 && D[S[i].dev].here && !D[S[i].dev].asked && D[S[i].dev].tries < TRIES) D[S[i].dev].next = now + AGAIN_MS; drop(i); return; }
+    if (n <= 0) { if (i == EV) { memset(D, 0, sizeof D); first_known = 0; } else if (i == CALL && S[i].dev > 0 && D[S[i].dev].here && !D[S[i].dev].asked && D[S[i].dev].tries < TRIES) D[S[i].dev].next = now + AGAIN_MS; drop(i); return; }
     while (k < n && S[i].fd >= 0) {
         if (S[i].up) { if (i == AA) talk(b + k, n - k); return; }          /* connected: the phone's bytes; of a headset they do not matter */
         if (b[k] != '\n') { if (S[i].n < sizeof S[i].line - 1) S[i].line[S[i].n++] = b[k]; k++; continue; }
@@ -179,20 +216,24 @@ static void input(int i, unsigned now)
 
 static void tick(unsigned now)
 {
-    static int was, look; static unsigned slow; int is = was, d; char l[60];
+    static int was, look; static unsigned slow; int is = was, d, k; char l[60];
     if (!look || now - slow >= 1000) { look = 1; slow = now; is = offered(); if (is && enter(EV, "events\n")) is = 0; }
     if (is != was) {
         was = is;
         say(is ? "wireless Android Auto is offered" : "wireless Android Auto is not offered now (it needs Wi-Fi on, Bluetooth, and Android Auto waiting for a phone)");
-        for (d = 1; d <= DEVICES; d++) { D[d].tries = D[d].asked = D[d].once = 0; D[d].next = is ? now + 1000 : 0; }
-        if (!is) { drop(HS); drop(CALL); if (!S[AA].up) drop(AA); }
+        turns(now); first_known = 0;
+        if (is) drop(AA);                               /* what is left of the talk before the last session */
+        else { drop(HS); drop(CALL); drop(LAST); if (!S[AA].up) drop(AA); }
     }
     if (S[AA].up && now - S[AA].t >= TALK_MS) drop(AA);
     if (S[HS].up && now - S[HS].t >= STANDS_MS) { d = S[HS].dev; drop(HS); if (!D[d].asked && D[d].here && D[d].tries < TRIES) D[d].next = now + AGAIN_MS; }
     if (S[CALL].up && now - S[CALL].t >= STANDS_MS) { d = S[CALL].dev; drop(CALL); if (!D[d].asked && D[d].here && D[d].tries < TRIES) D[d].next = now + AGAIN_MS; }
+    if (S[EV].fd >= 0) { phones(); picked(now); }
     if (!was) return;
+    if (!first_known) { enter(LAST, "last aa-wireless\n"); if ((int)(turn - now) > (int)TURN_MS - 3000) { enter(AA, "serve aa-wireless\n"); return; } }       /* nobody is called before we know who goes first */
     enter(AA, "serve aa-wireless\n"); if (!S[AA].up) enter(HS, "serve aa-headset\n");
-    for (d = 1; d <= DEVICES; d++) if (D[d].next && (int)(now - D[d].next) >= 0 && S[CALL].fd < 0 && !S[HS].up && !S[AA].up) {
+    for (d = first ? first : 1, k = 0; k <= DEVICES; d = ++k) if (d <= DEVICES && d && D[d].next && (int)(now - D[d].next) >= 0 && S[CALL].fd < 0 && !S[HS].up && !S[AA].up) {
+        if (must_wait(d, now)) continue;
         D[d].next = 0;
         if (!D[d].known || D[d].asked || D[d].tries >= TRIES || (!D[d].here && D[d].once)) continue;
         if (D[d].here) D[d].tries++; else D[d].once = 1;                        /* not here: the driver calls it over the air */
@@ -207,13 +248,13 @@ int main(void)
     int i; pid_t parent = getppid();
     if (getenv("AABT_ROOT")) root = getenv("AABT_ROOT");
     signal(SIGPIPE, SIG_IGN);
-    for (i = 0; i < 4; i++) S[i].fd = -1;
+    for (i = 0; i < NS; i++) S[i].fd = -1;
     while (getppid() == parent) {               /* naad is gone: we go too */
         fd_set f; struct timeval t = { 0, 200000 }; int max = -1; unsigned now;
         tick(ms());
-        FD_ZERO(&f); for (i = 0; i < 4; i++) if (S[i].fd >= 0) { FD_SET(S[i].fd, &f); if (S[i].fd > max) max = S[i].fd; }
+        FD_ZERO(&f); for (i = 0; i < NS; i++) if (S[i].fd >= 0) { FD_SET(S[i].fd, &f); if (S[i].fd > max) max = S[i].fd; }
         if (select(max + 1, &f, NULL, NULL, &t) <= 0) continue;
-        for (now = ms(), i = 0; i < 4; i++) if (S[i].fd >= 0 && FD_ISSET(S[i].fd, &f)) input(i, now);
+        for (now = ms(), i = 0; i < NS; i++) if (S[i].fd >= 0 && FD_ISSET(S[i].fd, &f)) input(i, now);
     }
     return 0;
 }

@@ -2,6 +2,7 @@
  *
  *   DIR/bt.conf             name= (what phones show)
  *   DIR/phones              the remembered phones and their keys (mode 600); written here only
+ *   DIR/last                which device used which service last
  *   /cicbt (RAM)            btshm.h: what the page shows and asks for
  *   DIR/rtl8821c_bt.bin, rtl8821c_bt.cfg   Realtek's firmware and settings file
  *   /dev/shmem/cicbt.status one line about the state
@@ -205,11 +206,16 @@ static void op_save(struct bt *b)
     }
     bad = fflush(f) || ferror(f) || fsync(fd); if (fclose(f)) bad = 1;
     if (bad || rename(t, p)) { say("the phones were not saved (%s)", strerror(errno)); unlink(t); }
+    snprintf(p, sizeof p, "%s/last", A.dir); snprintf(t, sizeof t, "%s.new", p);          /* one line per service: the device that used it last, its name */
+    if ((fd = open(t, O_WRONLY | O_CREAT | O_TRUNC, 0600)) < 0 || !(f = fdopen(fd, "w"))) { if (fd >= 0) close(fd); return; }
+    for (i = 0; i < BT_SERVICES; i++) if (b->last[i].dev) fprintf(f, "%u %s\n", b->last[i].dev, b->last[i].name);
+    bad = fflush(f) || ferror(f) || fsync(fd); if (fclose(f)) bad = 1;
+    if (bad || rename(t, p)) unlink(t);
 }
 static int hex(const char *s, uint8_t *o, unsigned n) { unsigned i, v; for (i = 0; i < n; i++) { if (sscanf(s + 2 * i, "%2x", &v) != 1) return -1; o[i] = v; } return 0; }
 static void load(struct bt *b)
 {
-    char p[260], l[160], a[16], k[40]; FILE *f; unsigned n = 0, type, seen; int at;
+    char p[260], l[160], a[24], k[40]; FILE *f; unsigned n = 0, type, seen; int at;
     snprintf(p, sizeof p, "%s/phones", A.dir);
     if (!(f = fopen(p, "r"))) return;
     while (n < BT_PHONES && fgets(l, sizeof l, f)) {
@@ -222,6 +228,13 @@ static void load(struct bt *b)
     }
     fclose(f);
     say("%u phones remembered", n);
+    snprintf(p, sizeof p, "%s/last", A.dir);
+    if (!(f = fopen(p, "r"))) return;
+    while (fgets(l, sizeof l, f)) if (sscanf(l, "%u %23s", &n, a) == 2 && n >= 1 && n <= BT_PHONES && b->phone[n - 1].used) {
+        for (type = 0; type < BT_SERVICES && b->last[type].dev; type++) ;
+        if (type < BT_SERVICES) { b->last[type].dev = n; strcpy(b->last[type].name, a); }
+    }
+    fclose(f);
 }
 
 /* ---- the services of the installed apps: APPS/NAME/bluetooth.conf (car/platform/appfiles.h) ---- */

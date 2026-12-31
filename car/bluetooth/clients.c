@@ -4,6 +4,7 @@
  *   serve NAME                      the same for one that an app's bluetooth.conf describes
  *   call DEVICE serial UUID|NUMBER  connect me with this service of that device      ->  connected DEVICE NAME  |  failed WHY
  *   call DEVICE channel PSM         the same for a channel with packets
+ *   last NAME                       which device used this service last  ->  last DEVICE NAME, or last 0.  With a DEVICE behind it: this one is it from now on
  *   events                          who comes and goes  ->  known DEVICE NAME, ready, off, here DEVICE NAME, gone DEVICE
  *
  * DEVICE: 1 to 8, the remembered ones.  After "connected" the socket is the connection: a serial one carries plain bytes, a channel packets,
@@ -92,7 +93,16 @@ void clients_not_reached(struct bt *b, const uint8_t *addr)
     unsigned i;
     for (i = 0; i < BT_CLIENTS; i++) if (b->client[i].state == CL_CALLS && !memcmp(b->phone[b->client[i].dev - 1].addr, addr, 6)) failed(b, &b->client[i], "not here");
 }
-void clients_forgotten(struct bt *b, unsigned dev) { unsigned i; for (i = 0; i < BT_CLIENTS; i++) if (b->client[i].state == CL_CALLS && b->client[i].dev == dev) failed(b, &b->client[i], "not known"); }
+static unsigned last_of(struct bt *b, const char *name) { unsigned i; for (i = 0; i < BT_SERVICES; i++) if (b->last[i].dev && !strcmp(b->last[i].name, name)) return i; return BT_SERVICES; }
+void last_set(struct bt *b, const char *name, unsigned dev)
+{
+    unsigned i = last_of(b, name);
+    if (strlen(name) >= sizeof b->last[0].name) return;
+    if (i == BT_SERVICES) i--;                          /* the oldest makes room */
+    if (dev) { memmove(&b->last[1], &b->last[0], i * sizeof b->last[0]); strcpy(b->last[0].name, name); b->last[0].dev = dev; }
+    else if (last_of(b, name) < BT_SERVICES) { memmove(&b->last[i], &b->last[i + 1], (BT_SERVICES - 1 - i) * sizeof b->last[0]); memset(&b->last[BT_SERVICES - 1], 0, sizeof b->last[0]); }
+}
+void clients_forgotten(struct bt *b, unsigned dev) { unsigned i; for (i = 0; i < BT_SERVICES; ) if (b->last[i].dev == dev) last_set(b, b->last[i].name, 0); else i++; for (i = 0; i < BT_CLIENTS; i++) if (b->client[i].state == CL_CALLS && b->client[i].dev == dev) failed(b, &b->client[i], "not known"); }
 
 /* ---- connections: from rfcomm.c, l2cap.c, sdp.c ---- */
 unsigned client_for(struct bt *b, unsigned kind, unsigned nr)           /* who serves this one now? 0 = nobody */
@@ -108,6 +118,7 @@ void client_opened(struct bt *b, unsigned nr, unsigned id)
     struct bt_client *c = cl(b, nr); unsigned dev;
     if (!c) return;
     dev = dev_of(b, c->link);
+    if (c->state == CL_TAKEN && dev && (last_of(b, c->name) || b->last[0].dev != dev)) { last_set(b, c->name, dev); if (b->ops.save) b->ops.save(b); }        /* a device came to a service */
     c->state = CL_OPEN; c->id = id;
     bt_say(b, "%s: connected with device %u", *c->name ? c->name : "a program", dev);
     line(b, c, "connected %u %s", dev, dev ? b->phone[dev - 1].name : "");
@@ -172,7 +183,16 @@ static void command(struct bt *b, struct bt_client *c, char *t)
         return;
     }
     for (q = strtok(t, " \r"); q && n < 4; q = strtok(NULL, " \r")) w[n++] = q;
-    if (n == 1 && !strcmp(w[0], "events")) {
+    if ((n == 2 || n == 3) && !strcmp(w[0], "last")) {
+        unsigned nr = nr_of(b, c), dev;
+        if (n == 3) {
+            dev = strtoul(w[2], &q, 10);
+            if (*q || strlen(w[1]) >= sizeof b->last[0].name || dev < 1 || dev > BT_PHONES || !b->phone[dev - 1].used) { failed(b, c, "not known"); return; }
+            last_set(b, w[1], dev); if (b->ops.save) b->ops.save(b);
+        }
+        i = last_of(b, w[1]); dev = i < BT_SERVICES ? b->last[i].dev : 0;
+        line(b, c, dev ? "last %u %s" : "last 0", dev, dev ? b->phone[dev - 1].name : ""); if (cl(b, nr)) end(b, c);
+    } else if (n == 1 && !strcmp(w[0], "events")) {
         c->state = CL_EVENTS;
         for (i = 0; i < BT_PHONES; i++) if (b->phone[i].used) line(b, c, "known %u %s", i + 1, b->phone[i].name);
         line(b, c, b->state == BT_READY ? "ready" : "off");

@@ -101,6 +101,7 @@ struct bt {
     /* the programs */
     struct bt_service svc[BT_SERVICES]; unsigned svc_n;
     struct bt_client client[BT_CLIENTS];
+    struct { char name[24]; uint8_t dev; } last[BT_SERVICES];           /* which device used a service last, the newest first; kept over restarts */
 };
 
 void bt_init(struct bt *b, const struct bt_ops *ops, const uint8_t *fw, unsigned fwlen, const uint8_t *cfg, unsigned cfglen, const char *name);
@@ -173,6 +174,7 @@ void clients_here(struct bt *b, struct bt_link *l);
 void clients_gone(struct bt *b, struct bt_link *l);
 void clients_not_reached(struct bt *b, const uint8_t *addr);
 void clients_forgotten(struct bt *b, unsigned device);
+void last_set(struct bt *b, const char *name, unsigned device);         /* 0: nobody */
 void clients_tick(struct bt *b);
 
 /* rtlfw.c: the part of Realtek's file that fits this chip's ROM version; 0, or -1: not a file we understand */
