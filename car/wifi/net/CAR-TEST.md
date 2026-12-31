@@ -46,6 +46,11 @@ taken out of order, when the driver had ended, when `clean` came before the rest
 network program was ended on purpose (STOP after 24 s; the menu program went on). Not rehearsed: a phone during these steps, and pulling the stick out
 while the script watches (both work with the same driver in other runs).
 
+## In the car
+
+- 2026-12-31 `look`: GO. 94 MB free; in `io-net`: `devn-micrel8841`, `devn-mlb`, `lsm-ipfilter-v4`, `nfm-autoip`, `npm-tcpip-v4`. The packet filter was not
+  expected; before anything was loaded, our module was tested next to it in the emulator with the car's files: 51 of 51.
+
 ## Part B: as apps (only after part A was good, on your separate go)
 
 1. The branch `wifi` is merged, and the installer rehearsal on the emulator is green.
@@ -67,4 +72,3 @@ with that how much of the lag was the emulator. All of it is in the driver's log
 ## Open
 
 - The cable and the stick at the same time need a USB hub in the glovebox: not tested, also not whether the port gives enough power for both.
-- BMW's packet filter (`lsm-ipfilter`) next to our module: `look` says whether the car loads it.

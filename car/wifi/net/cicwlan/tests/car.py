@@ -18,7 +18,9 @@ if IN_CAR and T['CIC_HOST'] != '169.254.199.99': sys.exit('--target car leads so
 OUT = os.path.join(CAR, '..', 'var', 'cartest'); os.makedirs(OUT, exist_ok=True)
 STATE = os.path.join(OUT, 'before-%s' % a.target.replace(':', '-'))
 TOP = '/mnt/hbuser/wifi-test'; D = TOP + '/wifi'; LOG = '/dev/shmem/cicwlan.log'; BUILD = os.path.join(HERE, '..', 'build'); NET = os.path.join(HERE, '..', '..', 'build')
-SSH = ['-i', os.path.expanduser(T.get('CIC_SSH_KEY') or cictarget.paths.CAR_SSH_KEY), '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null', '-o', 'LogLevel=ERROR']
+KEY = os.path.expanduser(T.get('CIC_SSH_KEY') or cictarget.paths.CAR_SSH_KEY); WHY = ['']
+if not os.path.exists(KEY): sys.exit('no login key at %s: nothing was contacted (CIC_SSH_KEY names another place)' % KEY)
+SSH = ['-i', KEY, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null', '-o', 'LogLevel=ERROR']
 WHO = '%s@%s' % (T.get('CIC_SSH_USER') or 'root', T['CIC_HOST'])
 PRE = 'export LD_LIBRARY_PATH=/lib:/usr/lib:/proc/boot PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:/mnt/EFS_RO/bin:/mnt/EFS_RO/opt/bin; '
 
@@ -26,8 +28,9 @@ def cic(cmd, secs=25, show=True):
     """one command on the CIC -> its text; None = the CIC did not answer"""
     if show: print('   $ ' + cmd)
     try: r = subprocess.run(['ssh', '-n', '-p', T['CIC_SSH_PORT'], *SSH, WHO, PRE + cmd], capture_output=True, text=True, timeout=secs)
-    except subprocess.TimeoutExpired: return None
-    return None if r.returncode == 255 else r.stdout + r.stderr
+    except subprocess.TimeoutExpired: WHY[0] = 'no answer within %d s' % secs; return None
+    if r.returncode == 255: WHY[0] = r.stderr.strip()[-160:]; return None
+    return r.stdout + r.stderr
 def put(files, to):
     print('   copy %s -> %s' % (', '.join(os.path.basename(f) for f in files), to))
     return subprocess.run(['scp', '-q', '-P', T['CIC_SSH_PORT'], *SSH, *files, '%s:%s/' % (WHO, to)]).returncode == 0
@@ -38,7 +41,7 @@ def pids(text, name): return re.findall(r'^\s*(\d+)\s+1\s+\S*%s\b' % re.escape(n
 def health(first=False):
     """is the CIC as it was?  The same BMW programs (a restarted one has another number), the cable answers (we are on it)"""
     t = cic('pidin -p io-net; pidin -p io-usb; pidin -p HmiMain; pidin info', show=False)
-    if t is None: stop('the CIC does not answer on the cable')
+    if t is None: stop('the CIC does not answer on the cable (%s)' % WHY[0])
     now = {n: (pids(t, n) or ['-'])[0] for n in ('io-net', 'io-usb', 'HmiMain')}; now['boot'] = (re.search(r'BootTime:(.*?)(?:\s{2,}|$)', t, re.M) or [0, '-'])[1].strip()
     mem = re.search(r'FreeMem:(\S+)', t); line = ' '.join('%s=%s' % kv for kv in now.items() if kv[0] != 'boot') + ' free memory ' + (mem[1] if mem else '?')
     if '-' in (now['io-net'], now['HmiMain']): stop('a BMW program is missing: ' + line)
@@ -60,7 +63,7 @@ if a.step == 'look':
     mods = sorted(set(re.findall(r'\b((?:npm|nfm|devn|lsm)-[\w-]+\.so)', t))); print('   in io-net: ' + ', '.join(mods))
     if 'driver=' in t: stop('our module is loaded already: restart the CIC first')
     if '192.168.50.' in t: stop('the CIC uses 192.168.50.x itself')
-    if 'lsm-ipfilter-v4.so' in mods or 'ipfilter' in t: print("   NOTE: BMW's packet filter is loaded; our module next to it was never tested")
+    if 'lsm-ipfilter-v4.so' in mods or 'ipfilter' in t: print("   BMW's packet filter is loaded (our module next to it: tested in the emulator, 51 of 51)")
     ls = cic('ls /mnt/hbuser /mnt/hbuser/cicapps/apps') or ''; print('   apps: ' + ' '.join(ls.split(':')[-1].split()))
     go('copy')
 elif a.step == 'copy':

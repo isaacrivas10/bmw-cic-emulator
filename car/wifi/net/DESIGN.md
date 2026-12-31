@@ -153,4 +153,6 @@ Tested in the emulator (2026-12-30, **proven** there, **untested** in the car):
 
 The rule for the car is gate G4 in `CLAUDE.md` §1a (approved by the user 2026-12-31).
 
-Still owed: `lsm-ipfilter-v4.so` next to our module (it cannot be loaded into a running `io-net` in the emulator).
+`lsm-ipfilter-v4.so`, BMW's packet filter: the car loads it (**proven**, step `look` in the car, 2026-12-31) with `mount -Ttcpip`, then `ipf -f /etc/ipf.conf` and
+`ipnat -f /etc/ipnat.conf`; its rules name only `ppp0`. With these files from the car's dump loaded the same way in the emulator, then our module:
+`cicwlan/tests/emu.sh` 51 of 51 (2026-12-31). The earlier note that it cannot be loaded there was wrong: the file was missing in the image.
