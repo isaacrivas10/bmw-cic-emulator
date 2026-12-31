@@ -50,7 +50,7 @@ while the script watches (both work with the same driver in other runs).
 
 - 2026-12-31 `look`: GO. 94 MB free; in `io-net`: `devn-micrel8841`, `devn-mlb`, `lsm-ipfilter-v4`, `nfm-autoip`, `npm-tcpip-v4`. The packet filter was not
   expected; before anything was loaded, our module was tested next to it in the emulator with the car's files: 51 of 51.
-- `copy`: GO. Between `copy` and `load` the car went to sleep by itself (a charger does not keep it awake: engine or ignition on). `look` again: GO.
+- `copy`: GO.
 - `load`: GO. `en2`; 60 s with the same `io-net`, `io-usb` and `HmiMain`, the cable answering, memory steady.
 - Stick into the glovebox: nothing on the screen. `radio` first said STOP: the network cable had been pulled out of the Mac for a moment before; after
   a minute the CIC answered again, nothing had restarted. Then GO: **radio ready after 3.8 s** (20 to 54 s in the emulator).
