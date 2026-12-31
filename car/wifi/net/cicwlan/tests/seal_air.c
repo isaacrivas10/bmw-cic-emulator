@@ -4,7 +4,8 @@
  *   1  we to the device, encrypted by the chip       -> our own software must open it, with the right content
  *   2  the device to us, encrypted by our software   -> the chip must open it, with the right content
  *   3  as 2, one bit wrong, at any place             -> must never arrive as opened, whatever the bit
- *   4  as 2, with a key the chip does not have       -> must never arrive as opened */
+ *   4  as 2, with a key the chip does not have       -> must never arrive as opened
+ * Only 0 and 1 say something: in loopback nothing arrives from a device whose key the chip has (2 to 4), so receiving was checked with a phone (../README.md) */
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>

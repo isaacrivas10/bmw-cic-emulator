@@ -255,7 +255,9 @@ int main(int argc, char **argv)
     OK(bulk_bytes > fwlen - 64 && bulk_n >= fwlen / 4096 + 3);                               /* the firmware and three commands went out */
     OK(chip_txpower(c.pwr_base5g, c.pwr_ofdm_diff, 36, idx) == 0 && c.pwr_ofdm_diff == -2);
     for (i = 0; i < 8; i++) OK(((txagc[i / 4] >> (8 * (i % 4))) & 0xff) == idx[i] && idx[i] <= 0x28 - 2 + 8);
-    OK(!(reg[REG_RCR] & 1) && !(reg[REG_RCR] & 0x40) && reg[REG_RXFLTMAP0] == 0x15 && reg[REG_RXFLTMAP0 + 1] == 0x1c && reg[REG_RXFLTMAP1 + 1] == 0x04);   /* not "all frames", not the filter of a joined device (it lost the login answers); no beacons */
+    /* not "all frames", not the filter of a joined device (it lost the login answers); no beacons */
+    OK(!(reg[REG_RCR] & 1) && !(reg[REG_RCR] & 0x40) && reg[REG_RXFLTMAP0] == 0x15 && reg[REG_RXFLTMAP0 + 1] == 0x1c && reg[REG_RXFLTMAP1 + 1] == 0x04);
+    OK((reg[REG_RCR + 1] & 3) == 2);                                                         /* forged ones marked and counted, damaged ones not at all */
     printf("    start: %u register accesses, %u ms of waiting asked for, %u bulk transfers\n", transfers, slept, bulk_n);
     memset(buf, 0, 200); buf[0] = 0x80; memset(buf + 4, 0xff, 6);
     OK(chip_beacon(&c, buf, 108) == 0 && beacon_on && last_bulk_len == 48 + 108 && last_bulk[5] == 16);

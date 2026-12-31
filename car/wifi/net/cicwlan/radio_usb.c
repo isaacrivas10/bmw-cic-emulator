@@ -349,7 +349,7 @@ void radio_pulse(int value)
             clock_gettime(CLOCK_MONOTONIC, &t0);
             if (e.len <= RX_SIZE && R.up)
                 for (off = 0, guard = 0; guard < 64 && (at = off, r = chip_rx_next(R.buf_in[e.n], e.len, &off, &f, &flen)) >= 0; guard++) {
-                    if (r == 4) { R.chip.bad_seal++; continue; }
+                    if (r == 4) { R.chip.bad_seal++; continue; }            /* forged: goes no further */
                     if (r == 1 || r == 3) {
                         if (flen > 1000) {
                             unsigned rate = R.buf_in[e.n][at + 12] & 0x7f;

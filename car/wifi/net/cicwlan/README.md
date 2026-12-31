@@ -8,7 +8,7 @@ a 5 GHz access point and passes Ethernet frames to and from the CIC's interface 
 **Everything above the radio works end to end in the emulator against simulated phones: joining, the WPA2 handshake,
 encryption, the gate, the CIC's own network stack behind it.**
 **The radio starts from rtw88's knowledge alone, and the Mac next to it finds the network in every scan (92 of 92 with
-the first two faults below fixed). One real Android phone joined through the stick and stayed connected (emulator); never run on a car.**
+the first two faults below fixed). One real Android phone joined through the stick and stayed connected, in the emulator and on 2026-12-31 in the car ([../CAR-TEST.md](../CAR-TEST.md)).**
 
     phone ~ stick - cicwlan - /dev/cicnet - devn-cicnet.so in io-net - en1 (192.168.50.1)
               USB:  radio_usb.c (libusbdi)   chip.c (the chip)
@@ -54,7 +54,7 @@ the first two faults below fixed). One real Android phone joined through the sti
 
 Mbed TLS comes from the Android Auto app's submodule; in a worktree without it set `CIC_AA_SOURCES`.
 
-`tests/host.sh` runs `test_wl.c` (5872 checks: published values for the key derivation and the frame encryption; a
+`tests/host.sh` runs `test_wl.c` (83165 checks, each case with and without a pretend chip that encrypts: published values for the key derivation and the frame encryption; a
 second writing of the phone's side; frames cut at every length; 300000 frames of noise; replays; wrong password; lost
 messages; the repeated message 4 of "KRACK"; the fifth device; the 90 s rule both ways; every row of the gate) and
 `test_chip.c` (the chip's start-up against a pretend chip: the efuse is never written, power stays under the limits,
@@ -130,6 +130,21 @@ ssh to 192.168.50.1 is passed on to the cable address, where the CIC's sshd list
 The log (`/mnt/hbuser/cicapps/log/wifi.log`): once a minute with traffic the amount, the best second, repeats, lost frames, devices and how
 idle the processor was; and when a device falls silent or is heard again.
 
+## The stick encrypts (2026-12-31)
+
+The chip encrypts what we send and opens what the devices send, each with its own key (`chip_key()`; from rtw88 `sec.c`). If it
+does not take a key, the driver does the work in software as before. With us stay the handshake, the packet numbers and the check
+for repeated ones. A frame the chip finds forged comes marked as such, is counted in the log's last-minute line and thrown away.
+
+| check | result |
+|---|---|
+| sending, the stick's own loopback, opened by our software (`tests/seal_air.c`) | 597 and 599 of 600 arrived, none wrong |
+| receiving in the loopback | nothing arrives once the chip has the sender's key, whatever the setting; so it was checked over the air: |
+| receiving from a real phone, 5 MB each way (emulator) | 5700 frames opened by the stick, 0 left to software, 0 marked forged |
+| **the chip given a wrong key while the phone kept sending** (a build for this test only) | 191 frames in 50 s: **0 passed as good, all 191 marked forged** |
+
+Not tried: a frame with the right key and single bits changed, over the air. The chip has one check value for both cases (**inferred**: caught too).
+
 ## How frames go over USB (2026-12-30)
 
 Each USB transfer costs a fixed wait. One frame per transfer, each waited for, was 2.7 ms per frame to send; the CIC's own work
@@ -184,8 +199,8 @@ network's name, 40 MHz, EDCA and beacon timing, more elements in the beacon, the
 
 ## Known weaknesses
 
-- **In the car the processor is the limit too** (2026-12-31): at 5 to 6 Mbit/s nothing is left of it, up to 48 % goes to this driver. The encryption is
-  done in software; the chip could do it (rtw88 `sec.c`), not built.
+- **In the car the processor is the limit too** (2026-12-31): at 5 to 6 Mbit/s nothing is left of it, up to 48 % goes to this driver. That was with the
+  encryption in software. The stick does it now (above); how much that gains in the car is unmeasured.
 - A device that walked away while the CIC still sends to it holds up the others: 23 ms for each frame until TCP gives up.
 - **Quick replugging can leave the stick unseen** (emulator): the car's `io-usb` then takes no new USB device at all until the unit
   restarts. It also happens without any program of ours running, so it is not cicwlan; whether it is the emulator's USB
@@ -202,7 +217,6 @@ network's name, 40 MHz, EDCA and beacon timing, more elements in the beacon, the
 - Each change of "frames are waiting for a sleeping device" rewrites the beacon in the chip: a few register accesses,
   slow in the emulator.
 - A frame whose USB size is a multiple of 512 bytes is followed by an empty transfer; that path was not hit on the stick yet.
-- The CCMP speed on the car's CPU is untested.
 - `cicwlan` needs `/lib/libusbdi.so.2` on the library path (`LD_LIBRARY_PATH=/lib` in the emulator's ssh shell).
 
 ## License

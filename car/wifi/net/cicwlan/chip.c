@@ -835,8 +835,10 @@ int chip_start(struct chip *c, const struct chip_io *io, const uint8_t *fw, unsi
     antenna(c);
     /* what we receive: frames to our address, to everybody (probe requests), no "all frames" mode;
        the chip adds the checksum (we cut it) and the signal data.  Not BIT_CBSSID_DATA ("only data of my network"): it is for a
-       device that joined a network, rtw88 never sets it, and data_rx() looks at the address itself */
-    w32(REG_RCR, BIT_APP_FCS | BIT_APP_MIC | BIT_APP_ICV | BIT_PKTCTL_DLEN | BIT_HTC_LOC_CTRL | BIT_APP_PHYSTS | BIT_AB | BIT_APM | BIT_VHT_DACK);
+       device that joined a network, rtw88 never sets it, and data_rx() looks at the address itself.
+       BIT_AICV: also what the chip finds forged, marked as such; chip_rx_next() says so, it is counted and thrown away.
+       This is the setting the check with a wrong key was done with (README.md, "The stick encrypts") */
+    w32(REG_RCR, BIT_AICV | BIT_APP_FCS | BIT_APP_MIC | BIT_APP_ICV | BIT_PKTCTL_DLEN | BIT_HTC_LOC_CTRL | BIT_APP_PHYSTS | BIT_AB | BIT_APM | BIT_VHT_DACK);
     w16(REG_RXFLTMAP0, 0x1c15);                         /* management: association, probe request, goodbye, authentication;
                                                            so no beacons or probe answers of other networks */
     w16(REG_RXFLTMAP1, BIT(10));                        /* control: only "give me a frame" from a sleeper */

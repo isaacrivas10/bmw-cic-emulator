@@ -64,7 +64,8 @@ while the script watches (both work with the same driver in other runs).
 - Once the chip did not take a new beacon; tried again, nobody lost the connection (the fault that used to restart the radio, so it happens in the car too).
 - Reboot of the CIC by the user (instead of `stop`), stick out: a normal start, our module not loaded. `clean`: GO, the test folder is gone.
 
-**Part A is finished.** Before part B: the encryption in the stick instead of in the processor.
+**Part A is finished.** Since then (2026-12-31) the stick encrypts instead of the processor, tested in the emulator with a real phone
+([cicwlan/README.md](cicwlan/README.md)). Part B shows what it gains: compare the log's "processor … idle" and the speed with the numbers above.
 
 ## Part B: as apps (only after part A was good, on your separate go)
 

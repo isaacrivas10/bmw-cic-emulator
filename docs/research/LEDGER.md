@@ -533,5 +533,6 @@ Run from RAM, owner present; 1280x480, each figure includes the flip (15 to 16 m
 
 - **PROVEN-HW (2026-12-31, gate G4, by hand, user present):** our module `devn-cicnet.so` loads into the car's running `io-net` next to BMW's drivers and `lsm-ipfilter-v4.so`; `io-net`, `io-usb` and HmiMain stay the same processes; after a restart nothing of it is left.
 - **PROVEN-HW:** `cicwlan` drives the RTL8821CU stick at the glovebox USB port (the CIC's own port): radio ready after 3.8 s, a phone joined, 3.7 to 5.8 Mbit/s down, 4.9 and 5.1 up, back by itself after unplugging. The processor is the limit; cicwlan takes up to 48 % of it at full speed.
+- **PROVEN-EMU with the real stick and a real phone:** the stick's chip encrypts and decrypts the frames instead of the processor: 5700 of 5700 received frames opened by it. With a wrong key in the chip, 191 frames of the phone: none passed as good, all marked forged. The gain in the car is UNTESTED.
 - **PROVEN-EMU with a real phone:** pairing, reconnecting after a restart, wireless Android Auto, a new app with an old pairing (`car/bluetooth/README.md`).
 - **UNTESTED in the car:** Bluetooth on the stick, wireless Android Auto, calls through the Combox while our stick is known to the phone as a headset, the stick and a cable phone together (needs a hub).
