@@ -85,7 +85,7 @@ cable are both out at the start**; they share the glovebox port. One thing at a 
 | 6 | Claude | reads the logs; 5 minutes with the phone on the CIC's Wi-Fi | the same BMW programs throughout, "devices may join", the mark `trying` gone after a minute | a BMW program was started anew, or the CIC stops answering |
 | 7 | you | open Bluetooth, "Make visible", pair the phone (compare the number); Android Auto comes by itself | pairing in the list, then the picture | the phone loses the car's own Bluetooth (Combox) for good |
 | 8 | you | **parked:** a call through the car's own hands-free, and Android Auto started wirelessly during it; then a call while it runs | the call stays in the car, both sides hear | the call drops or goes silent: Bluetooth Off, and we look at it |
-| 9 | you | Status app: Bluetooth "Starts at boot", wait 15 s, restart with the stick in | Android Auto comes by itself | |
+| 9 | you | Status app: Bluetooth "Starts at boot", restart with the stick in | Android Auto comes by itself | |
 | 10 | you | **parked**, 20 to 30 minutes with everything at once: wireless Android Auto, BMW's navigation, radio, HUD | the CIC stays quick, nothing drops | anything of BMW's behaves differently: Wi-Fi and Bluetooth Off |
 | 11 | Claude | the logs to the Mac; speed and "processor ... idle" against part A | | |
 
@@ -93,7 +93,7 @@ The command, in a terminal on the Mac (`partb.sh` is `cic car` with the code of 
 
     sh /Users/isaacrivas10/Personal/bmw/var/wifi-work/var/cartest/partb.sh install wifi bt aa --dry-run --target car
 
-Why 15 s: the Status app does not force a change onto the disk; a restart right after it can lose the change (seen in the emulator).
+Why 15 s: up to then nobody forced a change onto the disk, and a restart right after it could lose it (seen in the emulator). The supervisor does now.
 
 Not proven until step 8: our stick is a headset in name for up to 5 s when Android Auto starts wirelessly (a phone looks for it only there). That this
 leaves a call through the Combox alone is a guess.
@@ -107,11 +107,40 @@ first 2 minutes 8584 frames opened by the stick, none left to software, none for
 were shown. "Laggy but functional" (user), as before: the emulated processor had 10 to 18 % left on average and nothing in the busiest second. In a 10 s
 sample `naad` used the most of it, then `io-net`; cicwlan about half as much as either. How much of the lag stays in the car: step 11.
 
+### In the car, 2026-12-31 (steps 1 to 8 passed)
+
+- 1 `look`: GO, 95 MB free. The first try got no answer: the CIC's network was not up yet.
+- 2 install: hard disk only, all files as sent, the 18 Android Auto settings and "Starts at boot" kept, no BMW program started anew.
+- 4 Android Auto by cable: as before, picture after 6 s, 21 to 25 pictures a second.
+- 5 the first restart changed nothing: Wi-Fi had been set to "Starts at boot" and then to "Off" (Status app's log; it shows "not available" for an app that is
+  Off). Second time: our module loaded by itself, **radio ready after 33 s** (3.8 s by hand in part A; the CIC is busy at a start), no trouble in the first minute.
+- 7 paired, wireless Android Auto by itself: **20 to 24 pictures a second, "equally fast as in cable"** (user). The stick opened all but 35 of the first 9975
+  frames, those went to the software, none forged. Processor 44, 11, 24, 12 % idle by minute, nothing left in the busiest second. Of a 20 s sample
+  naad 9 %, `io-net` 8 %, `io-usb` 3 %, cicwlan 3 %, cicbt under 1.5 %. 72 MB free (79 by cable).
+- 8 calls: one with Android Auto running; during a second one Wi-Fi off at the phone and on again: Android Auto back about 8 s after its session had
+  ended, our stick known as a headset meanwhile, **the call went on** (naad's log; the sound was not measured).
+- Found: **the assistant's voice broke up in a long answer.** Not the Wi-Fi: our player started the sound device with its first block; the device stopped again at
+  once and got one block per start until the answer's end. Reproduced in the emulator with the car's own `io-audio` (816 breaks, 68 % played; now 0 and
+  100 %). Fixed in `car/apps/aa/voice-out.patch`. **In the car UNTESTED.**
+
+**The Wi-Fi and Bluetooth work is complete** (user, 2026-12-31). Not yet seen in the car, no work open: Bluetooth starting with the CIC (its switch is the one
+that started Wi-Fi) and a long time with everything on. The next time in the car also brings the two fixes:
+
+1. You: `partb.sh install --dry-run --target car`, then without `--dry-run` (the supervisor). Good: "the plugin on the flash is this version: no flash write". STOP
+   at anything else about the flash.
+2. You: `partb.sh install aa --target car` (the voice), then restart the CIC once.
+3. A long answer of the assistant, wireless and once by cable. Good: no breaks; in the log 0 underruns.
+4. Steps 9 to 11.
+
+Rehearsed on 2026-12-31 on an emulated unit with the car's platform (65492401ec3f): the update changes the supervisor and the version file on the hard disk,
+no flash window, the switches stay, the supervisor saves a switch within 2 s. A switch set 3 s before the power goes is still set after it (three kinds; a file
+nobody saves is lost).
+
 **Way back**, from small to large; none writes to the flash:
 
-- Status app, Wi-Fi and Bluetooth Off, wait 15 s, then a restart. Works without any network. After two starts in a row without one good minute Wi-Fi does the first by itself.
+- Status app, Wi-Fi and Bluetooth Off, then a restart. Works without any network. After two starts in a row without one good minute Wi-Fi does the first by itself.
 - `cic car uninstall wifi` and `cic car uninstall bt` (the same command line as the install).
-- The older Android Auto: `cic car install aa` from the main folder. Its settings stay.
+- The older Android Auto: `sh var/cartest/oldaa.sh install aa --target car` in the wifi folder (its files compared with the car's, all 12 the same). Its settings stay.
 
 ## What we learn from it
 

@@ -8,12 +8,12 @@
 #   naaroute             route module (car/apps/aa/notes/route-module.md)
 #                        + naaroute.{imports,dis,strings,relplt} for car/apps/aa/audit_route.py
 #   libcicaa.so          libcicaa at $LIB_REV (third_party/bmw-cic-androidauto, PolyForm Noncommercial), extracted to build/lib/, AAP_DIR
-#                        re-pointed to the app directory by include/aap_paths.h.  Nine changes: wireless.patch with aa_net.c (a phone on the CIC's
+#                        re-pointed to the app directory by include/aap_paths.h.  Ten changes: wireless.patch with aa_net.c (a phone on the CIC's
 #                        own Wi-Fi, beside the cable), nav-guidance.patch (the phone's
 #                        navigation for the hud app), its session thread runs at priority 10
 #                        at most (CLAUDE.md G2b), usb-reconnect.patch, session-recovery.patch, the UI width in HD, phone-status.patch
 #                        (the phone's telephone calls) with audio-offer.patch (speech output and microphone can be left out of what
-#                        the phone is offered), and the USB recovery that kills the car's io-usb is left out (its host-test stubs)
+#                        the phone is offered), voice-out.patch (the assistant's voice without breaks), and the USB recovery that kills the car's io-usb is left out (its host-test stubs)
 # There is one build of everything: the emulator runs the car's files.
 # mbedTLS: the AA repo's own submodule third_party/mbedtls (github.com/Mbed-TLS/mbedtls @ 068ff080); the AA repo's x509
 # UTC-offset patch is applied to a copy in build/patched/.  SH-4 QNX 6.3.2 SDK container; sources mounted read-only; link-only stubs
@@ -62,6 +62,7 @@ sed -e 's/mw = 0; mh = 240; dpi = 180; vfile = g_video_topleft = 1;/if (!vfile) 
     -e 's/a->lg("AA HD 1280x720.30 UI 1280x480 top 180dpi");/a->lg("AA HD 1280x720\/30 UI %ux%u top %u dpi", 1280u - mw, 720u - mh, dpi);/' $f > $f.n && mv $f.n $f
 patch -s -p1 -d "$B/lib" < "$HERE/phone-status.patch"
 patch -s -p1 -d "$B/lib" < "$HERE/audio-offer.patch"
+patch -s -p1 -d "$B/lib" < "$HERE/voice-out.patch"
 f=$B/live/src/cicaalive/live.inc; one $f "r->rpos = r->wpos; r->want_idr = 1;"; one $f "r->rpos = (rp + (uint32_t)((sizeof h + h.len + 3) & ~3u)) % r->size;"
 sed -e "s/r->rpos = r->wpos; r->want_idr = 1;/& r->frames_done = r->frames_in - r->frames_drop;/" \
     -e "s/r->rpos = r->wpos; waiting_idr = 1;/& r->frames_done = r->frames_in - r->frames_drop;/" \

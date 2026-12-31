@@ -122,10 +122,11 @@ def run(t: Test) -> int:
         L = press(ex_row, n_apps + 3)
         c.wait_line('STATUS SET example on', 30, mk)
         c.wait_line('app example: declared in slot', 30, mk)
+        saved = c.wait_line('switch of an app: saved', 10, mk)
         p = probe()
         dz = sh('/mnt/EFS_RO/bin/ls %s/apps/example/DISABLE 2>&1' % B)
-        t.C('Example On pressed while the app runs: the app removed apps/example/DISABLE, the example is startable again (state 0)',
-            'SHIM setting %d -> 0' % ex_row in L and 'SHIM Example: On %d' % ex_row in L and 'No such file' in dz and ' state=0 ' in sline(p, 'example'),
+        t.C('Example On pressed while the app runs: the app removed apps/example/DISABLE, the supervisor saves it, the example is startable again (state 0)',
+            saved and 'SHIM setting %d -> 0' % ex_row in L and 'SHIM Example: On %d' % ex_row in L and 'No such file' in dz and ' state=0 ' in sline(p, 'example'),
             ' | '.join(c.lines('STATUS SET', mk)[-1:] + [sline(p, 'example')[:70]]))
         # ---- uninstall the example: choose it, confirm ----
         n0, mk = len(shim()), c.console_mark()

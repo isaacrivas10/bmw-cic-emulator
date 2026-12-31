@@ -70,7 +70,7 @@ How several apps are presented (evidence, emulator):
 - heartbeat watch (`hang_ms`, SIGKILL on a hang); after a death other than `exit(0)`: each `on_death=` hook (10 s cap) in the app
   directory with the app's environment, then the HMI's displayable is shown again if the app had taken the screen (`screen_owned`; a hook
   that settles the screen itself clears it: `naad --restore`). While the rear-view camera is on nothing is shown: the screen is the HMI's then;
-- per-app kill switch `apps/NAME/DISABLE` (stopped, its hooks run, not started again; checked at every scan, so within ~2 s);
+- per-app kill switch `apps/NAME/DISABLE` (stopped, its hooks run, not started again; checked at every scan, so within ~2 s). A changed switch (`DISABLE`, `BOOT`, the kill switch) goes onto the disk at once: `/bin/sync`;
 - settings before the first Open (`settings=PROGRAM`): at the declaration, while the app is not running, `PROGRAM --settings` publishes
   the settings block (declarations and current values from the app's own file) and exits; a choice made on the page while the app is
   not running is stored by `PROGRAM --set KEY=INDEX` (the app validates, writes its file atomically, republishes; the supervisor then
