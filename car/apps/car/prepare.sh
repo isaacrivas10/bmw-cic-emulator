@@ -1,6 +1,6 @@
 #!/bin/sh
 # prepare.sh SOURCES OUT -- josemalm32's cic-bmw-diagnostics v0.3.3 + komplett-1.6.2.patch, with a guarded transport, into OUT/src.
-# The transport refuses every request, whoever asks, but the five read services, the engine's temporary list of values (see below) and, only while
+# The transport refuses every request, whoever asks, but the five read services, several values of the engine at once (2C, see below) and, only while
 # the user's confirmed clearing has it open, "clear the fault memory" (14) to one unit.  Clearing: a report first, never with the engine running.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -29,9 +29,11 @@ edit('third_party/cfw-diag/moip.c',
       '     * owner on 2026-12-24), whole memory, one unit, never the address of all.  The other exception, allowed by the owner on\n'
       '     * 2026-12-23: the engine computer (12) puts up to eight values into a temporary list in its RAM, F302 or F303 (2C 03 empties it, 2C 01\n'
       '     * fills it with whole values), which 22 then reads in one answer */\n'
-      '    if (n && r[0] == 0x14) return cicfw_clear_open && target != 0xdf && target != 0xef && ((n == 3 && r[1] == 0xff && !r[2]) || (n == 4 && r[1] == 0xff && r[2] == 0xff && r[3] == 0xff));\n'
+      '    if (n && r[0] == 0x14) return cicfw_clear_open && target != 0xdf && target != 0xef && ((n == 3 && r[1] == 0xff && r[2] == 0xff) || (n == 4 && r[1] == 0xff && r[2] == 0xff && r[3] == 0xff));\n'
       '    if (n && r[0] == 0x2c) {\n'
       '        unsigned i;\n'
+      '        /* a KWP engine: 2C 10 and up to eight numbers, answered at once, nothing is kept (engines.h) */\n'
+      '        if (target == 0x12 && r[1] == 0x10) return n >= 4 && n <= 18 && !(n & 1u);\n'
       '        if (target != 0x12 || n < 4 || r[2] != 0xf3 || (r[3] != 0x02 && r[3] != 0x03)) return 0;\n'
       '        if (r[1] == 0x03) return n == 4;\n'
       '        if (r[1] != 0x01 || n < 8 || n > 36 || n % 4) return 0;\n'
@@ -47,6 +49,7 @@ edit('src/transport_moip.c',
      ('    (void)ctx; (void)allow_clear;   /* CFW always allows clear-all; app.c gates it */\n', '    (void)ctx; cicfw_clear_open = allow_clear;\n'),
      ('    (void)ctx;\n    if (g_open) cicfw_moip_close(&g_moip);\n', '    (void)ctx; cicfw_clear_open = 0;\n    if (g_open) cicfw_moip_close(&g_moip);\n'))
 edit('src/app.c',
+     ('#include "app.h"\n', '#include "app.h"\n#include "engines.h"\n'),
      ('contacto dado", "Vehicle stopped, ignition on"));', 'contacto dado", "Vehicle stopped, ignition on, engine off"));'),
      ('    save_report(a, "before-clear.txt");\n    if ((rc = open_transport(a, 1)) != 0) {\n',
       '    {                                                       /* no report, no clearing */\n'
@@ -60,15 +63,19 @@ edit('src/app.c',
       '    if ((rc = open_transport(a, 1)) != 0) {\n'),
      ('    from = which < 0 ? 0u : (unsigned)which; to = which < 0 ? a->n : (unsigned)which + 1u;\n    pthread_mutex_unlock(&a->mu);\n',
       '    from = which < 0 ? 0u : (unsigned)which; to = which < 0 ? a->n : (unsigned)which + 1u;\n'
-      '    for (i = 0; i < a->n && !(a->ecu[i].addr == 0x12 && a->ecu[i].proto == \'U\' && a->ecu[i].diag == 0x0F1090ul); i++) {}\n'
+      '    static unsigned char q[24]; int at = 0, qn = 0;\n'
+      '    for (i = 0; i < a->n; i++) {                            /* the engine, if it is one we can ask */\n'
+      '        BdEcu *u = &a->ecu[i];\n'
+      '        if (u->addr == 0x12 && (qn = engine_speed(u->proto, u->proto == \'K\' ? (u->def ? strtoul(u->def->var, 0, 16) << 16 : 0ul) | u->diag : u->diag, q, &at)) != 0) break;\n'
+      '    }\n'
       '    pthread_mutex_unlock(&a->mu);\n'
-      '    if (i < a->n) {                                         /* the engine we can ask: its speed (4807) must be 0 */\n'
-      '        static const unsigned char q[3] = { 0x22, 0x48, 0x07 }; unsigned char e[512u]; unsigned en = 0, nn = 0;\n'
-      '        int r = bd_query(a, 0x12, q, 3, e, &en, &nn, 1500u);\n'
-      '        if (r || en < 5 || e[3] || e[4]) {\n'
+      '    if (i < a->n) {                                         /* its speed must be 0 */\n'
+      '        unsigned char e[512u]; unsigned en = 0, nn = 0;\n'
+      '        int r = bd_query(a, 0x12, q, (unsigned)qn, e, &en, &nn, 1500u);\n'
+      '        if (r || (int)en < at + 2 || e[at] || e[at + 1]) {\n'
       '            a->cfg.transport.close(a->cfg.transport.ctx);\n'
       '            pthread_mutex_lock(&a->mu);\n'
-      '            cpy(a->msg, sizeof a->msg, r || en < 5 ? T(a, "Nada borrado: el motor no contesta", "Nothing cleared: no answer from the engine") : T(a, "Nada borrado: motor en marcha", "Nothing cleared: the engine is running"));\n'
+      '            cpy(a->msg, sizeof a->msg, r || (int)en < at + 2 ? T(a, "Nada borrado: el motor no contesta", "Nothing cleared: no answer from the engine") : T(a, "Nada borrado: motor en marcha", "Nothing cleared: the engine is running"));\n'
       '            pthread_mutex_unlock(&a->mu);\n'
       '            return;\n'
       '        }\n'

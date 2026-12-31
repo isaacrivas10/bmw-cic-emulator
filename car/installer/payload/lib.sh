@@ -39,9 +39,9 @@ confirm() {   # confirm "question" "EXPECTED-ANSWER"
     echo "CONFIRM  $1 -> $ans" >> $LOG
 }
 efs_ro() { [ "$($PROBE ro $EFS 2>/dev/null)" = 1 ]; }
-# Your computer holds a copy of exactly the live Plugins tree (CLAUDE.md G2 "Before"): `cic car` fetched every file over FTP, read it
-# back from your computer's disk and wrote RECEIPT ("FNV SIZE RELPATH" per file).  READ-ONLY here: every live file has the size and the FNV-1a 64
-# of your computer's copy (cicprobe fnv), and the live tree holds no other file.  Run before every EFS_RO window; 1 = refuse the window.
+# There is a copy of exactly the live Plugins tree (CLAUDE.md G2 "Before"): `cic car` fetched every file over FTP and read it back from
+# your computer's disk, or stick.sh copied it to the stick and compared it; RECEIPT lists it ("FNV SIZE RELPATH" per file).  READ-ONLY here: every live file has the size and the FNV-1a 64
+# of the copy (cicprobe fnv), and the live tree holds no other file.  Run before every EFS_RO window; 1 = refuse the window.
 RECEIPT=$STAGE/plugins-backup.txt
 nfiles() {   # nfiles DIR : regular files below DIR (depth <= 4)
     typeset s c=0
@@ -53,19 +53,19 @@ nfiles() {   # nfiles DIR : regular files below DIR (depth <= 4)
 }
 backup_check() {
     typeset fnv sz rel n=0 live mac
-    [ -f $RECEIPT ] || { say "no $RECEIPT: the Plugins tree is not backed up to your computer (on your computer: cic car install / uninstall takes it)"; return 1; }
+    [ -f $RECEIPT ] || { say "no $RECEIPT: the Plugins tree is not backed up"; return 1; }
     while read fnv sz rel; do
         case "$fnv" in ''|\#*) continue;; esac
         case "/$rel/" in */../*|//*) say "backup check: bad path $rel in $RECEIPT"; return 1;; esac
-        [ -f "$PLUGINS/$rel" ] || { say "backup check: $rel is in your computer's copy but not on the unit"; return 1; }
-        [ "$(fsize $PLUGINS/$rel)" = "$sz" ] || { say "backup check: $rel is $(fsize $PLUGINS/$rel) B on the unit, $sz B in your computer's copy"; return 1; }
-        [ "$($PROBE fnv $PLUGINS/$rel $sz)" = "$fnv" ] || { say "backup check: $rel differs from your computer's copy (FNV-1a 64)"; return 1; }
+        [ -f "$PLUGINS/$rel" ] || { say "backup check: $rel is in the backup but not on the unit"; return 1; }
+        [ "$(fsize $PLUGINS/$rel)" = "$sz" ] || { say "backup check: $rel is $(fsize $PLUGINS/$rel) B on the unit, $sz B in the backup"; return 1; }
+        [ "$($PROBE fnv $PLUGINS/$rel $sz)" = "$fnv" ] || { say "backup check: $rel differs from the backup (FNV-1a 64)"; return 1; }
         n=$((n + 1))
     done < $RECEIPT
     live=$(nfiles $PLUGINS)
-    [ $n -gt 0 ] && [ "$live" = $n ] || { say "backup check: $live files in $PLUGINS, $n in your computer's copy"; return 1; }
+    [ $n -gt 0 ] && [ "$live" = $n ] || { say "backup check: $live files in $PLUGINS, $n in the backup"; return 1; }
     mac=$($GREP '^# mac ' $RECEIPT | { read h m p rest; echo $p; })
-    say "Plugins backup on your computer matches the live tree: $n files, each size + FNV-1a 64 equal (copy: $mac)"
+    say "the Plugins backup matches the live tree: $n files, each size + FNV-1a 64 equal (copy: $mac)"
     return 0
 }
 # G2 window: mount -uw ... always followed by sync + mount -ur, also when a step inside failed, and also when the script is stopped

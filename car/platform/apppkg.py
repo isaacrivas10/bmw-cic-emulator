@@ -19,6 +19,7 @@ than the record); missing inputs are not recorded, they are looked at each time.
   apppkg.py names                          the apps the emulator image and payload contain
 Every installed app carries a file VERSION (package()): what was shipped, so that the installer knows an installed app without reading it.
 Used by car/installer/stage.py (`cic car install NAME`: a tar stream over ssh) and emulator/cic/features/apps.py (the --enable-apps payload)."""
+import gzip
 import hashlib
 import io
 import os
@@ -26,6 +27,7 @@ import re
 import subprocess
 import sys
 import tarfile
+import tempfile
 
 _d = os.path.dirname(os.path.abspath(__file__))
 while not os.path.isfile(os.path.join(_d, 'emulator', 'paths.py')):
@@ -40,6 +42,8 @@ USER_FILES = ('BOOT', 'DISABLE')                                    # the user's
 VERSION = 'VERSION'                                                 # made here, never shipped by files.txt
 SECRET = re.compile(r'\.(key|crt|pem)$', re.I)                      # certificates and keys: size only, no checksum anywhere
 REQUIRED = ('status',)                                              # the platform's own app: without it there is no apps build
+PREBUILT = os.path.join(paths.CAR, 'prebuilt.tar.gz')                # the tested compiled files, for a clone without the SDK
+PREBUILT_APPS = ('status', 'car', 'hud')
 LEFT_OUT = os.path.join(paths.IMAGES, 'apps-left-out.txt')          # NAME<tab>reason per app whose build failed
 
 
@@ -95,6 +99,53 @@ def files(name: str, target: str) -> list[tuple[str, int, str | None]]:
     if not any(f[0] == 'app.conf' for f in out):
         raise SystemExit('%s/files.txt: no app.conf' % d)
     return out
+
+
+def _prebuilt_files() -> dict[str, bytes]:
+    """{path below car/: content} of the compiled files that ship with the project: the platform with what its audits read, and PREBUILT_APPS"""
+    b = os.path.join(paths.CAR_PLATFORM, 'build')
+    names = [os.path.join(b, n) for n in sorted(os.listdir(b)) if n in ('cicsup', 'cicprobe', 'hmi_map.h') or n.startswith('CicApps.') and not n.endswith('.undef.txt')]
+    for a in PREBUILT_APPS:
+        names += [src for _, _, src in files(a, 'car') if src and os.path.basename(os.path.dirname(src)) == 'build']
+    out = {}
+    for p in names:
+        with open(p, 'rb') as f:
+            out[os.path.relpath(p, paths.CAR)] = f.read()
+    # not the fault texts of CIC-KOMPLETT, which are not for passing on: the smaller table of the app's public sources
+    with tempfile.TemporaryDirectory() as t:
+        c = os.path.join(t, 'catalog.tar.gz')
+        subprocess.run([sys.executable, '-I', os.path.join(paths.CAR_APPS, 'car', 'catalog.py'), os.path.join(paths.THIRD_PARTY, 'cic-bmw-diagnostics', 'catalog'), c], check=True)
+        with open(c, 'rb') as f:
+            out['apps/car/build/catalog.tar.gz'] = f.read()
+    return out
+
+
+def pack_prebuilt() -> str:
+    """PREBUILT from the builds here (the installer's rehearsal does it after a pass): the same files give the same bytes"""
+    if not os.path.isfile(os.path.join(paths.THIRD_PARTY, 'cic-bmw-diagnostics', 'catalog', 'ecus.tsv')):
+        return 'car/prebuilt.tar.gz not renewed: third_party/cic-bmw-diagnostics is not here'
+    with open(PREBUILT + '.tmp', 'wb') as z, gzip.GzipFile('', 'wb', 9, z, 0) as g, tarfile.open(fileobj=g, mode='w', format=tarfile.USTAR_FORMAT) as t:
+        for n, b in sorted(_prebuilt_files().items()):
+            i = tarfile.TarInfo(n)
+            i.size, i.mode = len(b), 0o644
+            t.addfile(i, io.BytesIO(b))
+    os.replace(PREBUILT + '.tmp', PREBUILT)
+    return 'car/prebuilt.tar.gz: %d B' % os.path.getsize(PREBUILT)
+
+
+def use_prebuilt():
+    """in a clone without the SDK: the shipped compiled files into every build directory that does not exist; an own build is never touched"""
+    if not os.path.isfile(PREBUILT):
+        return
+    with tarfile.open(PREBUILT) as t:
+        items = [(i.name, t.extractfile(i).read()) for i in t if i.isfile()]
+    new = {os.path.dirname(n) for n, _ in items if not os.path.isdir(os.path.join(paths.CAR, os.path.dirname(n)))}
+    for n, b in items:
+        if os.path.dirname(n) in new:
+            p = os.path.join(paths.CAR, n)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, 'wb') as f:
+                f.write(b)
 
 
 def all_apps() -> list[str]:

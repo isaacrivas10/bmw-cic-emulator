@@ -2,13 +2,14 @@
  * One thread, one connection; it steps aside for the fault reader (live_yield). */
 #ifndef CAR_LIVE_H
 #define CAR_LIVE_H
-#include "values.h"
+#include "engines.h"
 #define HIST 300                                 /* one point a second */
 #define RECS 12                                  /* rec-01.csv .. rec-12.csv; the oldest is written over */
 #define NOVAL (-1e9)
 enum { L_OFF, L_CONNECTING, L_NO_SERVICE, L_NO_ENGINE, L_OTHER_ENGINE, L_READING, L_PARKED };
 typedef struct {
-    int state; unsigned long engine;             /* the index of an engine we do not know */
+    int state; unsigned long engine;             /* what an engine we do not know says it is */
+    int which;                                   /* the engine being read: ENGINES; -1 none so far */
     int grouped; double rate;                    /* several values per answer; readings per second (of the head-up display's values, when they are read more often) */
     double now[NV], hi[NV], lo[NV];              /* NOVAL: none */
     unsigned rec_s, rec_kb; int rec, rec_err;    /* rec: file being written, 0 none */

@@ -30,7 +30,7 @@
 #define LOG "/mnt/hbuser/cicapps/log/hudlink.log"
 #define MOST_ITEMS 40                                                      /* shapes added to a picture on show before it is drawn anew */
 
-/* BMW's navigation, B1107-501-1123S: its code, and its display object (car/tools/hudread.c, hudread_decode.py) */
+/* BMW's navigation, B1107-501-1123S and -1121A (the same code): its code, and its display object (car/tools/hudread.c, hudread_decode.py) */
 enum { OBJ = 3684, BLOCK = 16384, MAX_MAPS = 4096, MAX_KB = 131072 };
 #define CODE_AT 0x089cda2cUL
 static const unsigned char CODE[8] = { 0x86, 0x2f, 0x53, 0x68, 0x96, 0x2f, 0x63, 0x69 };
@@ -39,6 +39,10 @@ static const unsigned char CODE[8] = { 0x86, 0x2f, 0x53, 0x68, 0x96, 0x2f, 0x63,
 #define VPTR76 0x09ad6418UL
 enum { O_BMW1 = 2804, O_DEV = 2824, O_CONN = 2848, O_BMW2 = 2852, O_KIND = 2948, O_AREAS = 2988 };
 enum { FRAME, STREET, DIST, UNIT, ARROW_A, ARROW_B, NAREA };              /* six words at O_AREAS */
+/* the displays we know, by BMW's number at O_KIND (from the car's coding GUIDING_KOMBI_HUD); docs/hud.md, "Kinds of display" */
+static const struct Display { unsigned char kind, unit; const char *name; } DISPLAYS[] = {      /* unit: it has an area for the unit; else it goes behind the number */
+    { 2, 1, "L6 Kombi HUD" }, { 1, 0, "Rueko mit HUD" } };
+static const struct Display *disp;
 
 static HudShm *H; static FILE *lg; static int nlog;
 static pid_t srv, hmi; static int as_ = -1, coid = -1, dead;
@@ -110,16 +114,20 @@ static int search(void)
 /* reads the terminal and the areas.  1: as we know it, 0: not there yet, -1: another display, never draw */
 static int look(void)
 {
-    unsigned char r[OBJ], c[88], f[4]; unsigned a[NAREA], d; unsigned long t; int i, k;
+    unsigned char r[OBJ], c[88], f[4]; unsigned a[NAREA], d; unsigned long t; int i, k; const struct Display *w = 0;
     if (!obj || !peek(obj, r, OBJ) || word(r) != VPTR0 || word(r + 24) != VPTR24 || word(r + 76) != VPTR76) { obj = 0; return 0; }
     if (!word(r + O_CONN) || !(t = word(r + O_DEV)) || !peek(t + 1932 + 172, f, 4) || !word(f) || !peek(word(f), c, sizeof c)) return 0;
     d = c[18] | c[19] << 8;
     if (!d || d == 0x7fff) return 0;
-    for (i = 0; i < NAREA; i++) if (!(a[i] = (unsigned)word(r + O_AREAS + 4 * i))) return 0;
-    if (c[16] != 0x82 || c[84] || r[O_KIND] != 2) { say("another display: block %02x instance %02x kind %u", c[16], c[84], r[O_KIND]); return -1; }
+    for (i = 0; i < NAREA; i++) if (!(a[i] = (unsigned)word(r + O_AREAS + 4 * i)) && i != UNIT) return 0;
+    for (i = 0; i < (int)(sizeof DISPLAYS / sizeof DISPLAYS[0]); i++) if (DISPLAYS[i].kind == r[O_KIND]) w = &DISPLAYS[i];
+    if (c[16] != 0x82 || c[84] || !w) { say("another display: block %02x instance %02x kind %u", c[16], c[84], r[O_KIND]); return -1; }
+    if (w->unit && !a[UNIT]) return 0;
+    if (!w->unit && a[UNIT]) { say("areas not as expected"); return -1; }
+    if (w != disp) say("display: kind %u, %s, address %04x", w->kind, w->name, d);
     for (i = 0; i < NAREA; i++) for (k = 0; k < i; k++) if (a[i] > 255 || a[k] == a[i]) { say("areas not as expected"); return -1; }
-    if (coid != -1 && (d != dev || memcmp(a, area, sizeof area))) { say("the display was set up again"); clean_ = framed = 0; }
-    dev = d; memcpy(area, a, sizeof area);
+    if (coid != -1 && (d != dev || w != disp || memcmp(a, area, sizeof area))) { say("the display was set up again"); clean_ = framed = 0; }
+    dev = d; disp = w; memcpy(area, a, sizeof area);
     return 1;
 }
 static int bmw_guides(void) { return wat(obj + O_BMW1) || wat(obj + O_BMW2); }
@@ -166,6 +174,25 @@ static int text(unsigned a, const unsigned short *t)
     d[n++] = 0; d[n++] = 0;
     return cmd(0x210, a, d, n);
 }
+/* the number and its unit, if they are not what is on show */
+static int value(const HudScene *s)
+{
+    int unit = memcmp(s->unit, on.unit, sizeof on.unit), dist = memcmp(s->dist, on.dist, sizeof on.dist);
+    if (disp->unit) {
+        if (unit) { if (!text(area[UNIT], s->unit)) return 0; memcpy(on.unit, s->unit, sizeof on.unit); }
+        if (dist && !text(area[DIST], s->dist)) return 0;
+    } else if (unit || dist) {
+        unsigned short t[20]; int n = 0, i;
+        for (i = 0; i < 11 && s->dist[i]; i++) t[n++] = s->dist[i];
+        if (n && s->unit[0]) t[n++] = ' ';
+        for (i = 0; i < 5 && s->unit[i]; i++) t[n++] = s->unit[i];
+        t[n] = 0;
+        if (!text(area[DIST], t)) return 0;
+        memcpy(on.unit, s->unit, sizeof on.unit);
+    }
+    memcpy(on.dist, s->dist, sizeof on.dist);
+    return 1;
+}
 static int number(int means) { int n = means >= HUD_NUMBER ? means - HUD_NUMBER : H->number[means]; return n > 15 ? COLOUR_BMW : n; }
 static int shape(unsigned a, const HudPoly *p, int item, int *colour)
 {
@@ -180,9 +207,7 @@ static int number_now(void)
 {
     static HudScene s;
     if (!framed || !hud_scene_copy(&s, (const HudScene *)&H->scene, &H->seq) || !s.visible || memcmp(s.street, on.street, sizeof s.street) || !memcmp(s.dist, on.dist, sizeof s.dist)) return 1;
-    if (!text(area[DIST], s.dist)) return 0;
-    memcpy(on.dist, s.dist, sizeof on.dist);
-    return 1;
+    return value(&s);
 }
 /* what only grows is painted over what is on show: one or two commands, not a new picture.  1 done, 0 failed, -1 it needs a new picture */
 static int grow(const HudScene *s)
@@ -219,8 +244,8 @@ static int start_clean(void)
     static const unsigned short none[1] = { 0 };
     memset(&on, 0, sizeof on); front = 1; framed = 0;
     return show(area[FRAME], 0) && cmd(0x220, area[ARROW_A], 0, 0) && cmd(0x220, area[ARROW_B], 0, 0) && show(area[ARROW_A], 0) && show(area[ARROW_B], 1) &&
-           text(area[STREET], none) && text(area[DIST], none) && text(area[UNIT], none) &&
-           show(area[STREET], 1) && show(area[DIST], 1) && show(area[UNIT], 1) && (clean_ = 1);
+           text(area[STREET], none) && text(area[DIST], none) && (!disp->unit || text(area[UNIT], none)) &&
+           show(area[STREET], 1) && show(area[DIST], 1) && (!disp->unit || show(area[UNIT], 1)) && (clean_ = 1);
 }
 static int hide(void) { if (framed && show(area[FRAME], 0)) framed = 0; return !framed; }
 
@@ -229,8 +254,7 @@ static void draw(HudScene *s)
     static unsigned colours_on; unsigned colours = H->number[HUD_PLAIN] | H->number[HUD_WARN] << 8 | H->number[HUD_RED] << 16 | (unsigned)H->number[HUD_GREEN] << 24;
     if (!clean_ && !start_clean()) return;
     if (memcmp(s->street, on.street, sizeof on.street)) { if (!text(area[STREET], s->street)) return; memcpy(on.street, s->street, sizeof on.street); }
-    if (memcmp(s->unit, on.unit, sizeof on.unit)) { if (!text(area[UNIT], s->unit)) return; memcpy(on.unit, s->unit, sizeof on.unit); }
-    if (memcmp(s->dist, on.dist, sizeof on.dist)) { if (!text(area[DIST], s->dist)) return; memcpy(on.dist, s->dist, sizeof on.dist); }
+    if (!value(s)) return;
     if (s->npoly != on.npoly || memcmp(s->poly, on.poly, sizeof on.poly) || colours != colours_on) {
         int g = colours != colours_on ? -1 : grow(s);
         if (!g || (g < 0 && !polygons(s))) return;

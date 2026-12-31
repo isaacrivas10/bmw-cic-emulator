@@ -25,6 +25,7 @@ HmiMain (car binary)
 | `cicsup.c`, `cicsup.conf`, `boot.sh` | the supervisor, its config, the launcher's script (kill switch `DISABLE`, a broken app install put back, then `exec cicsup`) |
 | `VERSION` | the platform and installer versions: the one source (below) |
 | `capstate.h`, `caplook.h` | who uses the video capture (read only), and the rear-view camera check before a call that changes what is visible; used by Android Auto, and through `caplook.h` by the supervisor and the apps' screen code |
+| `hmi_versions.json`, `hmimap.py` | the versions of HmiMain the shim knows, one row each, and the tool that works a row out (below, "HMI versions") |
 | `cicapps.h`, `appset.h` | the shared-memory layout (platform header + 16 app slots; per-slot settings block) |
 | `cicprobe.c` | read-only helper (`apps` prints the shared memory; `ms`, `size`, `free`, `ro`, `stamp`, `asfnv`, `remote_hmi` for the installer) |
 | `app.sh` | `install NAME SRCDIR` / `uninstall NAME` / `recover` / `list` on the unit (HDD only) |
@@ -168,11 +169,27 @@ mount, no signal.
 Evidence: emulator (`cic test status`); **untested on a car**, including its screen (displayable 301 itself is car-proven by Doom,
 `docs/research/DISPLAY-PERFORMANCE.md`).
 
+## HMI versions
+
+The voice button, the sound connections and the calls use functions and tables of HmiMain, and those are at other addresses in every version
+of the CIC software. `hmi_versions.json` has one row per version; the shim holds them all and picks the row that fits the running HmiMain when
+an app first needs one of these things. In a version without a row the shim leaves HmiMain alone. The installer accepts exactly the
+versions in the table (P1).
+
+| Version | Car | State |
+|---|---|---|
+| `B1107-501-1123S Build 46` | F13 (C1A, 2012) | the reference, used on the car |
+| `B1107-501-1121A Build 11` | E60 LCI (C1A, 2011) | worked out from BMW's `9273157A.0pb`; in the emulator with the E60's HmiMain and flash data `wheel` 18/18, `apps` 21/21, `hud-e60` 42/42, `car-e60` 13/13 and the installer rehearsal 28/28 (2026-12-31); **untested on a car** |
+
+A new version: `python3 -I car/platform/hmimap.py FILE` with an `fs0p2.img` from a dump, BMW's own file, or HmiMain itself, then
+`sh car/platform/build.sh`. The tool finds every item from the reference, checks what its code calls and refers to, and writes nothing when
+anything stays unclear. A shim with a new row is a new shim: a new G2 install.
+
 ## Versions
 
 `car/platform/VERSION` (`platform=`, `installer=`) is the one source: `car/apps/status/build.sh` compiles it into the status app,
 `cic car install` (`car/installer/stage.py`) writes it into the stage's `VERSION` with `installer_id` (sha256, 12 hex, of the stage's program files: scripts, plugin,
-binaries, `cicapps/`, `apps/`; not keys, pools, the P1 reference or sshd), `shim_sha256`, `installed_by` and `apps`, and `install.sh`
+binaries, `cicapps/`, `apps/`, the known HMI versions; not keys, pools or sshd), `shim_sha256`, `installed_by` and `apps`, and `install.sh`
 installs that as `/mnt/hbuser/cicapps/etc/version`. The emulator's `--enable-apps` payload writes the same keys with `installed_by=emulator`.
 The rehearsal prints the installer id of what it rehearsed; the same build staged for the car prints the same id (P4).
 

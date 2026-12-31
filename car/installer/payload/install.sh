@@ -4,11 +4,12 @@
 #   ksh /mnt/hbuser/cicapps-stage/install.sh [--dry-run] [-y] [--no-flash] [--no-sshd] [--replace-authorized-keys]
 # Run by the USER with `cic car install`, which uploads the stage directory over FTP, starts this in a telnet session and passes the
 # user's answers on.  By hand it runs in any root shell on the unit.
-# --dry-run prints every action (the read-only preflight still runs: it changes nothing).  -y pre-answers the two confirmations.
+# --dry-run prints every action (the read-only preflight still runs: it changes nothing).  -y pre-answers the two confirmations
+# (stick.sh; the rehearsal).
 #
 # WHAT THIS DOES TO THE UNIT, classified per CLAUDE.md section 2 (every line below is in the code, nothing else is done):
-#   READ-ONLY   ls/cmp/cat of files; pidin; netstat; statvfs (cicprobe); the Plugins tree hashed (cicprobe fnv) against your computer's
-#               backup (`cic car`, plugins-backup.txt); cp FROM /dev/eeprom/Coding/Cod_Master/HMI into /tmp
+#   READ-ONLY   ls/cmp/cat of files; pidin; netstat; statvfs (cicprobe); the Plugins tree hashed (cicprobe fnv) against its
+#               backup (your computer's, or the stick's: plugins-backup.txt); cp FROM /dev/eeprom/Coding/Cod_Master/HMI into /tmp
 #               (a device read, CLAUDE.md 2 "cp from a device to a file"); P1: read of three 1 MiB windows of the running
 #               HmiMain's text through /proc/PID/as opened O_RDONLY (cicprobe asfnv, the method of docs/research/CICROOT-LIVE.md), hashed and compared.
 #   EPHEMERAL   /tmp/cicinst-cod-HMI.<pid> (the coding copy in /dev/shmem, deleted right after decoding).
@@ -53,20 +54,22 @@ done < $STAGE/MANIFEST
 say "stage: $n files, sizes match MANIFEST"
 # 1b. P1 (identity of the running HMI, CLAUDE.md 1a): three 1 MiB windows of the RUNNING HmiMain's text segment, read through
 #     /proc/PID/as opened read-only (cicprobe asfnv; the method of docs/research/CICROOT-LIVE.md), must hash like the same windows
-#     of the analysed binary (firmware/local/f13-us/HmiMain.elf, carved from fs0p2; the stage's p1/HmiMain.text = "VADDR LEN FNV").
+#     of one of the versions the shim knows (car/platform/hmi_versions.json; the stage's p1/HmiMain.text = "VADDR LEN FNV VERSION").
 #     /usr/Hmi/bin/HmiMain itself is not readable at runtime (car: CICDUMP _LOG, `cp -R /usr/Hmi` got only data/ and otf/).
 REF=$STAGE/p1/HmiMain.text
 [ -f $REF ] || die "no $REF"
 hpid=$($PIDIN -F "%a %N" 2>/dev/null | $GREP 'Hmi/bin/HmiMain' | { read p rest; echo $p; })
 [ -n "$hpid" ] || die "HmiMain is not running"
-n=0
-while read va len sum; do
-    got=$($PROBE asfnv $hpid $va $len)
-    [ "$got" = "$sum" ] || die "the running HMI (HmiMain, pid $hpid) is not the version this installer was made for: it differs at $va+$len: $got, expected $sum"
-    n=$((n + 1))
+HMI=; ver=; at=; n=0
+while read va len sum v; do
+    [ "$v" = "$ver" ] || { ver=$v; n=0; }
+    [ $n -ge 0 ] || continue                        # this version is ruled out
+    [ "$va $len" = "$at" ] || { at="$va $len"; got=$($PROBE asfnv $hpid $va $len); }
+    if [ "$got" = "$sum" ]; then n=$((n + 1)); else n=-1; fi
+    if [ $n = 3 ]; then HMI=$ver; break; fi
 done < $REF
-[ $n -ge 3 ] || die "$REF has $n windows, expected 3"
-say "HMI version: the running HmiMain (pid $hpid) is the one this installer was made for ($n blocks of 1 MiB compared, read-only)"
+[ -n "$HMI" ] || die "the running HMI (HmiMain, pid $hpid) is none of the versions this installer knows ($REF)"
+say "HMI version: the running HmiMain (pid $hpid) is $HMI (3 blocks of 1 MiB compared, read-only)"
 # 1c. REMOTE_HMI coding (plugin gate): copy the coding block to RAM with the car's cp (device read), decode offline
 #     (also in --dry-run: a device READ into RAM is READ-ONLY/EPHEMERAL; our cicprobe only ever opens the /tmp copy)
 #     /tmp is /dev/shmem on the car (IFS symlink): no directories there (mkdir = ENOSYS), so a flat file name
@@ -103,8 +106,8 @@ if [ $NO_SSHD = 0 ]; then
     [ -f $SSHD_DIR/etc/authorized_keys ] || [ -f $STAGE/keys/authorized_keys ] || die "sshd: no authorized_keys on the unit and none staged"
     set -- $STAGE/entropy/pool.*; [ -f "$1" ] || [ -n "$($LS $APPS/entropy 2>/dev/null)" ] || die "no entropy pool files staged"
 fi
-# 1f. the whole Plugins tree is backed up to your computer (CLAUDE.md G2 "Before"; checked again right before the window)
-if [ $G2_NEEDED = 1 ]; then backup_check || die "no verified backup of $PLUGINS on your computer: nothing was changed (on your computer: cic car install takes a new one)"; fi
+# 1f. the whole Plugins tree is backed up to your computer or to the stick (CLAUDE.md G2 "Before"; checked again right before the window)
+if [ $G2_NEEDED = 1 ]; then backup_check || die "no verified backup of $PLUGINS: nothing was changed (cic car install, or the stick, takes a new one)"; fi
 [ -f $STAGE/VERSION ] || die "no $STAGE/VERSION"
 say "installer:" $($GREP -E '^(installer|installer_id|apps)=' $STAGE/VERSION)       # unquoted: one line (the unit has no printf)
 # 1g. the user's go-ahead
@@ -169,7 +172,7 @@ say "HDD part done ($(( $(ms) - T0 )) ms)"
 # ================= 3. G2: the plugin directory (PERSISTENT+, CLAUDE.md 1a) =================
 if [ $G2_NEEDED = 1 ]; then
     say "== 3. flash: one new directory $TARGET"
-    backup_check || die "the Plugins tree changed since the preflight or your computer's backup no longer matches: nothing on the flash was changed"
+    backup_check || die "the Plugins tree changed since the preflight or its backup no longer matches: nothing on the flash was changed"
     G2OK=1; G2_MADE=0
     g2_undo() { [ $G2_MADE = 1 ] || return 0; for f in $PLUGIN_FILES; do [ -f $TARGET/$f ] && $RM $TARGET/$f; done; [ -d $TARGET ] && $RM -r $TARGET; }
     G2_UNDO=g2_undo                     # run by the trap if the script is stopped inside the window (lib.sh g2_abort)
@@ -202,7 +205,7 @@ cat <<EOF | while read l; do say "$l"; done
 - Target:      $TARGET (fs0p3, new dir + CicApps.manifest/.xml/.so); $APPS, $SSHD_DIR (HDD)
 - Class:       PERSISTENT+ (flash) / PERSISTENT (hard disk)
 - Action:      cic car install: ksh $STAGE/install.sh  (log: $LOG)
-- Backup:      on your computer: $($GREP '^# mac ' $RECEIPT | { read h m p rest; echo $p; }) (FTP GET of the whole Plugins tree; every live file's size + FNV-1a 64 equal to it right before the window)
+- Backup:      $($GREP '^# mac ' $RECEIPT | { read h m p rest; echo $p; }) (the whole Plugins tree; every live file's size + FNV-1a 64 equal to it right before the window)
 - Rollback:    cic car uninstall  (flash window: mount -uw; rm the 3 files + the dir; sync; mount -ur); if the HMI does not come up: cic car rescue
 - Verified:    ksh $STAGE/verify.sh (static now; --runtime after the reboot: HMI up, cicsup up, sshd listening)
 EOF

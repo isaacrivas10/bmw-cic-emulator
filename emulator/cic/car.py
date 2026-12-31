@@ -32,7 +32,7 @@ CODING = '/dev/eeprom/Coding/Cod_Master/HMI'   # REMOTE_HMI = byte 19, bits 3-5 
 COD_MASTER = '/dev/eeprom/Coding/Cod_Master'   # the unit's live coding store; the six Cod_Master files HmiMain reads
 CODEWRITE = os.path.join(paths.CAR, 'coding', 'codewrite')     # writes coding, on an emulated unit and on the car (car/coding)
 SMALL = 1 << 20                                # a bigger settings file (a recording) is not copied to your computer; app.sh keeps it on the unit
-LATER = ('the running HMI is the version this installer was made for', 'EFS_RO is read-only and has room; 4 MB are free on the hard disk',
+LATER = ('the running HMI is a version this installer knows', 'EFS_RO is read-only and has room; 4 MB are free on the hard disk',
          'the backup on your computer equals the live Plugins tree, again right before the flash window')
 UNCHANGED = 'Nothing was changed.'
 
@@ -912,8 +912,9 @@ def _offline(name: str, apps: list[str]) -> int:
     tree = os.path.join(paths.ROOT, prof['firmware']['efs'], 'Hmi/data/ro/Plugins')
     dirs = sorted(os.listdir(tree)) if os.path.isdir(tree) else []
     elf, own = os.path.join(paths.profile_data(name), 'HmiMain.elf'), os.path.join(d, 'coding', 'HMI')
+    hmi = st.hmimap.known(elf) if os.path.isfile(elf) else None
     rows = [(bool(dirs) and 'APP' not in dirs, 'the Plugins tree of the profile: %s' % (', '.join(dirs) or 'not there')),
-            (os.path.isfile(elf) and st.p1_windows(elf) == st.p1_windows(st.P1_REF), 'its HMI is the version this installer was made for (the same check install.sh makes on the unit)'),
+            (bool(hmi), 'its HMI is a version this installer knows%s (the same check install.sh makes on the unit)' % (': ' + hmi if hmi else '')),
             remote_hmi(_read(own)) if os.path.isfile(own) else (None, 'REMOTE_HMI coding: the profile holds no coding read from a car, so it says nothing about yours'),
             (True, 'the audits of the shim and the binaries pass'), _p4(iid, True), _sshd_built(st.SSHD_BINS + [st.SSHD_CONFIG])]
     for n in apps:

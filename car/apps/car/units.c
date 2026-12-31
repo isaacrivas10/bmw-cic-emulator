@@ -15,21 +15,23 @@
 #ifndef TRACE_PORT
 #define TRACE_PORT 7331
 #endif
-Value V[NV]; int units_gen;
+Value V[NV]; int units_gen, engine_now;
 static double mul_[NV], add_[NV];
 
 static void as(int i, const char *unit, double mul, double add, int dec, double round)
 {
-    Value *v = &V[i];
-    mul_[i] = mul; add_[i] = add; v->unit = unit; v->dec = dec; v->warn = BASE[i].warn ? BASE[i].warn * mul + add : 0;
-    v->lo = floor((BASE[i].lo * mul + add) / round + 1e-6) * round; v->hi = ceil((BASE[i].hi * mul + add) / round - 1e-6) * round;       /* a scale with round ends */
+    Value *v = &V[i]; double lo = v->lo, hi = v->hi, warn = v->warn;
+    mul_[i] = mul; add_[i] = add; v->unit = unit; v->dec = dec; v->warn = warn ? warn * mul + add : 0;
+    v->lo = floor((lo * mul + add) / round + 1e-6) * round; v->hi = ceil((hi * mul + add) / round - 1e-6) * round;       /* a scale with round ends */
 }
 void units_set(const Units *u)
 {
     int i;
     for (i = 0; i < NV; i++) {
-        const char *b = BASE[i].unit; double bar = !strcmp(b, "hPa") ? 0.001 : !strcmp(BASE[i].key, "boost") ? 1 : 0;          /* brake and rail stay in bar (user) */
+        const char *b = BASE[i].unit; double bar = !strcmp(b, "hPa") ? 0.001 : !strcmp(BASE[i].key, "boost") || !strcmp(BASE[i].key, "target") ? 1 : 0;          /* brake and rail stay in bar (user) */
+        const Read *r = &ENGINES[engine_now].r[i];
         V[i] = BASE[i]; mul_[i] = 1; add_[i] = 0;
+        if (r->hi) { V[i].lo = r->lo; V[i].hi = r->hi; V[i].warn = r->warn; }
         if (!strcmp(b, "\177C") && u->temp == 2) as(i, "\177F", 1.8, 32, BASE[i].dec, 10);
         else if (!strcmp(b, "km/h") && u->dist == 2) as(i, "mph", 0.62137119, 0, 0, 20);
         else if (bar && u->press == 1) as(i, "bar", bar, 0, 2, 0.2);
@@ -41,6 +43,8 @@ void units_set(const Units *u)
     }
     units_gen++;
 }
+int offered(int v) { return ENGINES[engine_now].r[v].did != 0; }
+unsigned long long offered_bits(void) { unsigned long long b = 0; int i; for (i = 0; i < NV; i++) if (offered(i)) b |= 1ULL << i; return b; }
 double shown(int v, double x) { return x <= NOVAL / 2 ? x : x * mul_[v] + add_[v]; }
 
 /* BMW's registry reg_hu: a block C0 3C, 32 bytes long, of eight numbers: language, date, time, temperature, distance, consumption, pressure, fuel.  Written in turn into .0 and .1 */

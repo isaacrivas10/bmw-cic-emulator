@@ -37,7 +37,8 @@ int main(int argc, char **argv)
             else if (sscanf(l, "r %llx", &a1) == 1) live_record(a1);
             else if (l[0] == 'g') {
                 static float h[HIST]; live_get(&v);
-                printf("{\"state\":%d,\"engine\":%lu,\"grouped\":%d,\"rate\":%.1f,\"rec\":%d,\"hist\":%d,\"v\":{", v.state, v.engine, v.grouped, v.rate, v.rec, live_history(0, h));
+                if (v.which >= 0 && v.which != engine_now) { Units u; memset(&u, 0, sizeof u); engine_now = v.which; units_set(&u); live_get(&v); }
+                printf("{\"which\":\"%s\",\"state\":%d,\"engine\":%lu,\"grouped\":%d,\"rate\":%.1f,\"rec\":%d,\"hist\":%d,\"v\":{", v.which < 0 ? "" : ENGINES[v.which].name, v.state, v.engine, v.grouped, v.rate, v.rec, live_history(0, h));
                 for (i = n = 0; i < NV; i++) if (v.now[i] != NOVAL) printf("%s\"%s\":%.3f", n++ ? "," : "", V[i].key, v.now[i]);
                 printf("}}\n");
             }

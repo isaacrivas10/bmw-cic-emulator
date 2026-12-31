@@ -7,11 +7,11 @@
 static const char *const TAB[TABS] = { "Live", "Faults", "Values", "Record" }, *const STYLE[] = { "Tile", "Dial", "Graph", "Dial and shift lights" };
 
 static int rpm_;                                 /* Max rpm of the page being drawn */
-double value_top(int v, int m) { return V[v].did == RPM_DID && V[v].mul == 1 && m ? (m / 1000 + 1) * 1000 : V[v].hi; }
-double value_warn(int v, int m) { return V[v].did == RPM_DID && V[v].mul == 1 && m ? m : V[v].warn; }
+double value_top(int v, int m) { return v == RPM && m ? (m / 1000 + 1) * 1000 : V[v].hi; }
+double value_warn(int v, int m) { return v == RPM && m ? m : V[v].warn; }
 #define TOP(v) value_top(v, rpm_)
 #define WARN(v) value_warn(v, rpm_)
-static int is_rpm(int v) { return V[v].did == RPM_DID; }
+static int is_rpm(int v) { return v == RPM; }
 
 void value_text(char *to, int v, double x)
 {
@@ -22,11 +22,11 @@ void value_text(char *to, int v, double x)
 }
 static int count(unsigned long long b) { int n = 0; for (; b; b &= b - 1) n++; return n; }
 int tile_value(const Pages *p, int item) { int i; for (i = 0; i < NV; i++) if (p->on >> i & 1 && item-- == 0) return i; return -1; }
-int row_value(int item) { int g, i; for (g = 0; g < 6; g++) for (i = 0; i < NV; i++) if (V[i].group == g && item-- == 0) return i; return -1; }
+int row_value(int item) { int g, i; for (g = 0; g < 6; g++) for (i = 0; i < NV; i++) if (V[i].group == g && offered(i) && item-- == 0) return i; return -1; }
 int page_items(const Pages *p)
 {
     if (p->tab == T_LIVE) return p->detail >= 0 ? 3 + is_rpm(p->detail) : count(p->on);
-    return p->tab == T_FAULTS ? p->nfault : p->tab == T_VALUES ? NV : 1;
+    return p->tab == T_FAULTS ? p->nfault : p->tab == T_VALUES ? count(offered_bits()) : 1;
 }
 const char *live_word(const Pages *p, char *b, int size)
 {
@@ -62,7 +62,7 @@ static void bar(Canvas *c, int x, int y, int w, int v, double now)
 /* ---- the live page: four columns, two rows.  A tile takes one place, a dial two on top of each other, a graph two side by side; in the order of
  * the values, each into the first free place that fits; a new page when none does, and then no way back (the knob would flip between pages) ---- */
 typedef struct { int page, col, row; } Place;
-int styles(int v) { return V[v].did == RPM_DID ? 4 : 3; }
+int styles(int v) { return v == RPM ? 4 : 3; }
 static int places(const Pages *p, Place *at)     /* -> how many pages */
 {
     unsigned char used[ON_MAX + 1]; int i, n = count(p->on), last = 0; memset(used, 0, sizeof used);
@@ -213,11 +213,11 @@ static void page_faults(Canvas *c, const Pages *p)
 }
 static void page_values(Canvas *c, const Pages *p)
 {
-    enum { ROW = 44, FIT = 9 }; int i, line = 0, g = -1, want = 0, at[NV]; char t[32];
-    for (i = 0; i < NV; i++) { int v = row_value(i); if (V[v].group != g) { g = V[v].group; line++; } at[i] = line++; }
+    enum { ROW = 44, FIT = 9 }; int i, line = 0, g = -1, want = 0, at[NV], n = page_items(p); char t[32];
+    for (i = 0; i < n; i++) { int v = row_value(i); if (V[v].group != g) { g = V[v].group; line++; } at[i] = line++; }
     want = at[p->sel] < FIT - 1 ? 0 : at[p->sel] - FIT + 2;
     if (want + FIT > line) want = line - FIT;
-    for (g = -1, i = 0; i < NV; i++) {
+    for (g = -1, i = 0; i < n; i++) {
         int v = row_value(i), y = 70 + (at[i] - want) * ROW, on = p->on >> v & 1;
         if (V[v].group != g) { g = V[v].group; if (at[i] - 1 >= want && at[i] - 1 < want + FIT) text(c, SMALL, 40, y - ROW + 8, GROUP[g], C_CREAM, 0); }
         if (at[i] < want || at[i] >= want + FIT) continue;

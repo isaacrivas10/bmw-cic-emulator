@@ -9,14 +9,14 @@ The stage's VERSION (car/platform/VERSION + installer_id = sha256 of the stage's
 the one used).  Nothing here prints: the functions return what `cic car` shows, or report through a function passed in (step(bytes, name): progress;
 say(text): output of the unit).  Keys are referred to by path, pools by count.  Local pool files and the private host key are
 deleted after a verified upload (one-use: no second copy may exist).  stdlib only."""
-import argparse, atexit, ftplib, hashlib, io, os, re, shutil, socket, struct, subprocess, sys, tempfile, time
+import argparse, atexit, ftplib, hashlib, io, os, re, shutil, socket, subprocess, sys, tempfile, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 _d = HERE
 while not os.path.isfile(os.path.join(_d, 'emulator', 'paths.py')):
     _d = os.path.dirname(_d)
 sys.path.insert(0, os.path.join(_d, 'emulator')); import paths
 sys.path.insert(0, paths.CAR_TOOLS); import cictarget
-sys.path.insert(0, paths.CAR_PLATFORM); import apppkg
+sys.path.insert(0, paths.CAR_PLATFORM); import apppkg, hmimap
 STAGE = '/mnt/hbuser/cicapps-stage'
 SSHD = '/mnt/hbuser/openssh'
 SSHD_BINS = ['sbin/sshd', 'libexec/sshd-session', 'libexec/sshd-auth', 'bin/entropy-pool']
@@ -28,8 +28,7 @@ PLUGINS = '/mnt/EFS_RO/Hmi/data/ro/Plugins'
 PLUGIN_FILES = ('CicApps.manifest', 'CicApps.xml', 'CicApps.so')
 RECEIPT = 'plugins-backup.txt'
 POOL_SIZE = 65536
-P1_REF = os.path.join(paths.LOCAL_PROFILE, 'HmiMain.elf')      # the analysed HmiMain of the profile (CIC_PROFILE, default f13-us)
-NOT_PROGRAM = ('keys/', 'entropy/', 'p1/', 'openssh/')        # user-specific or one-use: not part of the installer id
+NOT_PROGRAM = ('keys/', 'entropy/', 'openssh/')        # user-specific or one-use: not part of the installer id
 
 # ---------------------------------------------------------------- FTP
 class FTP(ftplib.FTP):
@@ -113,11 +112,6 @@ def put_files(f, files, step=lambda n, name=None: None):
     if bad: raise SystemExit('upload FAILED (sizes differ):\n  ' + '\n  '.join(bad))
 
 # ---------------------------------------------------------------- the backup of the Plugins tree
-def fnv64(data):
-    h = 0xcbf29ce484222325
-    for c in data: h = ((h ^ c) * 0x100000001b3) & 0xffffffffffffffff
-    return '%016x' % h
-
 def backup(f, d):
     """the whole Plugins tree into D/Plugins (FTP GET; the unit is only read), verified; returns (the receipt text for the stage, files, bytes)"""
     files = ls_tree(f, PLUGINS)
@@ -130,7 +124,7 @@ def backup(f, d):
         with open(os.path.join(d, 'Plugins', rel), 'rb') as fh: data = fh.read()
         total += len(data)
         if len(data) != sz: bad.append('%s: %d B on your computer, %d B listed on the unit' % (rel, len(data), sz))
-        rows.append('%s %d %s' % (fnv64(data), len(data), rel)); sums.append('%s  Plugins/%s\n' % (hashlib.sha256(data).hexdigest(), rel))
+        rows.append('%s %d %s' % (hmimap.fnv64(data), len(data), rel)); sums.append('%s  Plugins/%s\n' % (hashlib.sha256(data).hexdigest(), rel))
     if bad: raise SystemExit('backup FAILED, nothing was changed on the unit:\n  ' + '\n  '.join(bad))
     where = os.path.relpath(d, paths.ROOT)
     receipt = ('# %s -- `cic car`: your computer\'s copy of %s (FNV-1a 64, size, path), read back from your computer\'s disk\n'
@@ -142,7 +136,7 @@ def backup(f, d):
 
 # ---------------------------------------------------------------- the stage directory
 def installer_id(d):
-    """sha256 (12 hex) of the stage's program files: payload scripts, plugin, binaries, cicapps/, apps/ (not keys, pools, P1, sshd)"""
+    """sha256 (12 hex) of the stage's program files: payload scripts, plugin, binaries, cicapps/, apps/ (not keys, pools, sshd)"""
     h = hashlib.sha256()
     for r, _, fs in sorted(os.walk(d)):
         for fn in sorted(fs):
@@ -150,16 +144,6 @@ def installer_id(d):
             if rel in ('MANIFEST', 'VERSION', RECEIPT) or rel.startswith(NOT_PROGRAM): continue
             with open(os.path.join(r, fn), 'rb') as fh: h.update(rel.encode() + b'\0'); h.update(fh.read())
     return h.hexdigest()[:12]
-
-def p1_windows(elf):
-    """P1: "VADDR LEN FNV" of three 1 MiB windows of an HmiMain's text segment (start, middle, end); the unit hashes the same windows of the
-    RUNNING HmiMain via /proc/PID/as (read-only)"""
-    with open(elf, 'rb') as fh: data = fh.read()
-    phoff, = struct.unpack_from('<I', data, 28); es, n = struct.unpack_from('<HH', data, 42)
-    text = [struct.unpack_from('<8I', data, phoff + i * es) for i in range(n)]
-    text = [p for p in text if p[0] == 1 and p[6] & 1][0]          # PT_LOAD, executable
-    off, va, fsz = text[1], text[2], text[4]; W = 1 << 20
-    return ['0x%x %d %s' % (va + o, W, fnv64(data[off + o: off + o + W])) for o in (0, (fsz // 2) & ~0xfff, fsz - W)]
 
 def public_key(path):
     with open(path) as fh: k = fh.read().strip()
@@ -172,9 +156,9 @@ def new_host_key(d):
     subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'cic-host', '-f', p], check=True)
     return p
 
-def put_app(d, name, tgt):
-    """app NAME as it is installed, into D/apps/NAME"""
-    a = os.path.join(d, 'apps', name); os.makedirs(a)
+def put_app(d, name, tgt, where='apps'):
+    """app NAME as it is installed, into D/WHERE/NAME"""
+    a = os.path.join(d, where, name); os.makedirs(a)
     for dest, mode, data in apppkg.package(name, tgt):
         with open(os.path.join(a, dest), 'wb') as fh: fh.write(data)
         os.chmod(os.path.join(a, dest), mode)
@@ -188,7 +172,7 @@ def build(d, tgt):
         dst = os.path.join(d, rel); os.makedirs(os.path.dirname(dst), exist_ok=True); shutil.copyfile(src, dst); os.chmod(dst, mode)
     for x in ('CicApps.so', 'CicApps.sha256', 'cicsup', 'cicprobe'):
         if not os.path.isfile(os.path.join(B, x)): raise SystemExit('car/platform/build/%s is missing: build the platform first (sh car/platform/build.sh)' % x)
-    for s in ('install.sh', 'uninstall.sh', 'verify.sh', 'lib.sh'): put(os.path.join(P, s), s)
+    for s in ('install.sh', 'uninstall.sh', 'verify.sh', 'lib.sh', 'stick.sh'): put(os.path.join(P, s), s)
     put(os.path.join(B, 'cicprobe'), 'bin/cicprobe', 0o755)
     for s in ('CicApps.manifest', 'CicApps.xml'): put(os.path.join(PLATFORM, s), 'plugin/' + s)
     for cmd in ([sys.executable, '-I', os.path.join(PLATFORM, 'audit_helpers.py'), *(os.path.join(B, x) for x in ('CicApps.so', 'cicsup', 'cicprobe'))],
@@ -200,7 +184,8 @@ def build(d, tgt):
     put(os.path.join(B, 'cicsup'), 'cicapps/bin/cicsup', 0o755); put(os.path.join(PLATFORM, 'app.sh'), 'cicapps/bin/app.sh')
     put_app(d, 'status', tgt)                                              # the first install's only app (G2)
     os.makedirs(os.path.join(d, 'p1'))
-    with open(os.path.join(d, 'p1', 'HmiMain.text'), 'w') as fh: fh.write('\n'.join(p1_windows(P1_REF)) + '\n')
+    with open(os.path.join(d, 'p1', 'HmiMain.text'), 'w') as fh:           # P1: the versions of HmiMain the shim knows, "VADDR LEN FNV VERSION"
+        fh.write(''.join('%s %s\n' % (w, v) for v, t in hmimap.load().items() for w in t['windows']))
     iid = installer_id(d)
     with open(os.path.join(PLATFORM, 'VERSION')) as fh: ver = [l.strip() for l in fh if '=' in l and not l.startswith('#')]
     with open(os.path.join(B, 'CicApps.sha256')) as fh: ver += ['installer_id=' + iid, 'shim_sha256=' + fh.read().split()[0], 'installed_by=install.sh', 'apps=status']

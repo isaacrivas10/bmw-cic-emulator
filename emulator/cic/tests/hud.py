@@ -4,7 +4,8 @@ the display would show, and compared with the pictures of the same code built fo
 first in the order gets the display, order and on/off are set on the dashboard and kept.  BMW's own guidance wins, a killed and a
 switched-off app leave the connection up and the display empty, the rear-view camera gets the screen, and only "Disconnect" on the
 dashboard restarts the CIC.
-The gateway is a stand-in with this car's areas (fake-mtp.c hud_stand_in): what the real display does with the commands is not tested."""
+The gateway is a stand-in with the areas of an F13 (hud) or an E60 (hud-e60; fake-mtp.c hud_kind): what the real display does with the
+commands is not tested."""
 import json
 import os
 import re
@@ -20,32 +21,36 @@ from .harness import Test
 B = '/mnt/hbuser/cicapps'
 
 
+KINDS = {2: (0x011, (2, 3, 4), (5, 6)), 1: (0x102, (2, 3), (4, 5))}          # address, text areas, arrow areas (docs/hud.md, "Kinds of display")
+
+
 class Display:
-    """areas 1..6 as docs/hud.md describes them; .bad: commands outside the rules"""
-    def __init__(self):
-        self.shown, self.text, self.poly, self.bad, self.n = {}, {}, {5: [], 6: []}, [], 0
+    """the areas of the display KIND as docs/hud.md describes them; .bad: commands outside the rules"""
+    def __init__(self, kind: int):
+        self.dev, self.texts, self.arrows = KINDS[kind]
+        self.shown, self.text, self.poly, self.bad, self.n = {}, {}, {k: [] for k in self.arrows}, [], 0
         self.colour, self.colours = None, set()
 
     def take(self, b: bytes):
         self.n += 1
         ln, typ, sub, dev, fb, inst, fkt, op, fl, a = struct.unpack('>HBBHBBHBBH', b[:14])
         d = b[14:]
-        if (ln, typ, sub, dev, fb, inst, op, fl) != (len(b), 2, 1, 0x11, 0x82, 0, 6, 1) or not 1 <= a <= 6:
+        if (ln, typ, sub, dev, fb, inst, op, fl) != (len(b), 2, 1, self.dev, 0x82, 0, 6, 1) or a not in (1, *self.texts, *self.arrows):
             self.bad.append(b.hex())
         elif fkt == 0x204:
             self.shown[a] = d == b'\1'
-        elif fkt == 0x210 and a in (2, 3, 4) and d[0] == 0 and d[-2:] == b'\0\0':
+        elif fkt == 0x210 and a in self.texts and d[0] == 0 and d[-2:] == b'\0\0':
             self.text[a] = d[1:-2].decode('utf-16-be')
-        elif fkt == 0x20e and a in (5, 6) and d == bytes([0, 11 - a]):
-            self.shown[a], self.shown[11 - a] = False, True
-        elif fkt == 0x21b and a in (5, 6) and len(d) == 1 and d[0] < 16:
+        elif fkt == 0x20e and a in self.arrows and d == bytes([0, sum(self.arrows) - a]):
+            self.shown[a], self.shown[d[1]] = False, True
+        elif fkt == 0x21b and a in self.arrows and len(d) == 1 and d[0] < 16:
             self.colour = d[0]
             self.colours.add(d[0])
-        elif fkt == 0x220 and a in (5, 6) and not d:
+        elif fkt == 0x220 and a in self.arrows and not d:
             self.poly[a] = []
             if self.shown.get(1) and self.shown.get(a):
                 self.bad.append('drawing emptied while on show')
-        elif fkt == 0x21d and a in (5, 6) and d[2] == 3 and len(d) == 4 + 4 * d[3]:
+        elif fkt == 0x21d and a in self.arrows and d[2] == 3 and len(d) == 4 + 4 * d[3]:
             v = struct.unpack('>%dH' % (2 * d[3]), d[4:])
             new = [list(v[i:i + 2]) for i in range(0, len(v), 2)]
             under = [k for k, old in enumerate(self.poly[a]) if self.shown.get(a) and all(min(p[j] for p in new) <= q[j] <= max(p[j] for p in new) for q in old for j in (0, 1))]
@@ -60,8 +65,8 @@ class Display:
         """what is on show, None: nothing"""
         if not self.shown.get(1):
             return None
-        a = [k for k in (5, 6) if self.shown.get(k)]
-        return {'polys': list(self.poly[a[0]]) if len(a) == 1 else 'arrow areas on show: %s' % a, 'text': [self.text.get(k, '') if self.shown.get(k) else None for k in (2, 3, 4)]}
+        a = [k for k in self.arrows if self.shown.get(k)]
+        return {'polys': list(self.poly[a[0]]) if len(a) == 1 else 'arrow areas on show: %s' % a, 'text': [self.text.get(k, '') if self.shown.get(k) else None for k in self.texts]}
 
 
 def host():
@@ -71,33 +76,45 @@ def host():
     return test_hud
 
 
-def run(t: Test) -> int:
+def telegrams(sh) -> list[tuple[int, bytes]]:
+    """[(ms, telegram)] to the display; read again when another program's console output fell into a line (its length word tells)"""
+    for _ in range(6):
+        text = sh('/mnt/EFS_RO/opt/bin/grep " hex=............82" /dev/shmem/mtp.log', 240)
+        got = re.findall(r'^MTP in .*? hex=([0-9a-f]{12}82[0-9a-f]+).*? t=(\d+)$', text, re.M)
+        tl = [(int(ms), bytes.fromhex(x)) for x, ms in got if len(x) % 2 == 0]
+        if len(tl) == len(re.findall(r'MTP in ', text)) and all(struct.unpack('>H', b[:2])[0] == len(b) for _, b in tl):
+            break
+    # without the one the HMI itself sends at each start when the car is coded with a telephone: it subscribes (001) to the display's 0C01
+    return [(ms, b) for ms, b in tl if b.hex() != '0011020001008200000100010101000c01']
+
+
+def as_shown(p: dict, kind: int) -> dict:
+    """the picture P of the code built for your computer, as the display KIND shows it: without a unit area the unit follows the number"""
+    street, dist, unit = p['text']
+    return {'polys': p['polys'], 'text': [street, dist, unit] if kind == 2 else [street, dist + (' ' if dist and unit else '') + unit]}
+
+
+def run_e60(t: Test) -> int:
+    return run(t, 1)
+
+
+def run(t: Test, kind: int = 2) -> int:
     h = host()
-    expected = [json.loads(l) for n in range(11) for l in h.run('D /nonexistent /nonexistent /nonexistent', 'l', 'o 0', 'r %d' % (1500 * n), 'w')]
+    expected = [as_shown(json.loads(l), kind) for n in range(11) for l in h.run('D /nonexistent /nonexistent /nonexistent', 'l', 'o 0', 'r %d' % (1500 * n), 'w')]
     with t.emu(enable_apps=True) as e:
         c = e.ctl
+        c.inj('hudkind %d' % kind)
         sh = lambda cmd, secs=120: c.sh(cmd, secs).replace('\r', '')
 
-        def telegrams():
-            """[(ms, telegram)]; read again when another program's console output fell into a line (its length word tells)"""
-            for _ in range(6):
-                text = sh('/mnt/EFS_RO/opt/bin/grep " hex=............82" /dev/shmem/mtp.log', 240)
-                got = re.findall(r'^MTP in .*? hex=([0-9a-f]{12}82[0-9a-f]+).*? t=(\d+)$', text, re.M)
-                tl = [(int(ms), bytes.fromhex(x)) for x, ms in got if len(x) % 2 == 0]
-                if len(tl) == len(re.findall(r'MTP in ', text)) and all(struct.unpack('>H', b[:2])[0] == len(b) for _, b in tl):
-                    break
-            # without the one the HMI itself sends at each start when the car is coded with a telephone: it subscribes (001) to the display's 0C01
-            return [(ms, b) for ms, b in tl if b.hex() != '0011020001008200000100010101000c01']
-
         def display():
-            d = Display()
-            for _, b in telegrams():
+            d = Display(kind)
+            for _, b in telegrams(sh):
                 d.take(b)
             return d
 
         def pictures(tl):
             """what was on show at every moment without a command for 0.3 s"""
-            d, out = Display(), []
+            d, out = Display(kind), []
             for i, (ms, b) in enumerate(tl):
                 if i and ms - tl[i - 1][0] > 300 and d.picture():
                     out.append(d.picture())
@@ -126,7 +143,7 @@ def run(t: Test) -> int:
         c.wait_line('apps: scan complete', 300, 0)
         sl = e.slot('hud')
         t.C('declared, not started', ' pid=0 ' in sl, sl[:120])
-        t.C('installing alone sends nothing to the display', not telegrams())
+        t.C('installing alone sends nothing to the display', not telegrams(sh))
         def dashboard(tag):
             """the app's page, Open -> its screen's line"""
             e.to_app('hud', tag)
@@ -162,7 +179,7 @@ def run(t: Test) -> int:
         line = dashboard('page')
         e.shot('dash-empty')
         t.C('no settings on its page', ' settings=none' in e.slot('hud'), e.slot('hud')[-160:])
-        t.C('Open: the dashboard; without a source it does not connect', line and 'nothing to show | test:off | row 0' in line and not link()[0] and not telegrams(), str(line))
+        t.C('Open: the dashboard; without a source it does not connect', line and 'nothing to show | test:off | row 0' in line and not link()[0] and not telegrams(sh), str(line))
         closed()
         # ---- Android Auto runs (no phone) ----
         e.to_app('aa', 'aa')
@@ -186,9 +203,9 @@ def run(t: Test) -> int:
         octal(nav((up_ms + 4000) & 0xffffffff)[:20], '/dev/shmem/nav1')
         sh('/bin/cat /dev/shmem/nav1 /dev/shmem/nav2 > /dev/shmem/cicaa_nav')
         want = json.loads(h.run(h.ACTIVE, h.turn('Boulevard Morazán', 2, 4), h.dist(350, 350000, 1), 'a', 'p')[-1])
-        want = {'polys': want['polys'], 'text': want['text']}
-        ok = wait(lambda: want in pictures(telegrams()), 40)     # not the first picture that comes: an earlier one can still be on its way
-        t.C("the phone's guidance is on the display: arrow, street, distance", ok, '' if ok else 'wanted %s, got %s' % (want, pictures(telegrams())[-2:]))
+        want = as_shown(want, kind)
+        ok = wait(lambda: want in pictures(telegrams(sh)), 40)     # not the first picture that comes: an earlier one can still be on its way
+        t.C("the phone's guidance is on the display: arrow, street, distance", ok, '' if ok else 'wanted %s, got %s' % (want, pictures(telegrams(sh))[-2:]))
         gone = wait(lambda: display().picture() is None, 25)
         pid = link()[0]
         t.C('Android Auto silent for 5 s: taken away, the connection stays', gone and lives(pid), link()[2][-300:])
@@ -203,7 +220,7 @@ def run(t: Test) -> int:
         t.C('MENU gives the screen back', closed(), e.slot('hud')[-160:])
         t.C('the display goes on without the dashboard', shows('Test picture'))
         time.sleep(17)
-        tl = telegrams()
+        tl = telegrams(sh)
         first = next((i for i, (_, b) in enumerate(tl) if 'Test picture'.encode('utf-16-be') in b), len(tl))
         seen, wrong = set(), []
         for p in pictures(tl)[len(pictures(tl[:first])):]:
@@ -239,9 +256,9 @@ def run(t: Test) -> int:
         # ---- the page Speed and colours: at once on the display, saved when it is left ----
         dashboard('tune')
         ok = press(9, 'row 4') and press(-1, 'row 3') and press('enter', 'HUD TUNE speed 24 ms') and press('left', 'speed 40 ms') and press('left', 'speed 60 ms')
-        n = len(telegrams())
+        n = len(telegrams(sh))
         time.sleep(12)
-        tl = telegrams()[n:]
+        tl = telegrams(sh)[n:]
         gaps = sorted(b[0] - a[0] for a, b in zip(tl, tl[1:]))
         t.C('speed 2x: the commands follow each other more slowly', ok and gaps and 60 <= gaps[len(gaps) // 2] < 100 and shows('Speed'), 'median %s ms of %d' % (gaps and gaps[len(gaps) // 2], len(gaps)))
         t.C('not saved yet', 'set speed 24' in sh('/bin/cat %s/apps/hud/hud.conf' % B))
@@ -264,9 +281,9 @@ def run(t: Test) -> int:
         # ---- BMW's guidance wins ----
         c.inj('hudguide 1')
         hid = wait(lambda: display().picture() is None, 20)
-        n = len(telegrams())
+        n = len(telegrams(sh))
         time.sleep(6)
-        t.C('BMW guides: hidden, then not a word', hid and len(telegrams()) == n and link()[1] == 4, 'state %d' % link()[1])
+        t.C('BMW guides: hidden, then not a word', hid and len(telegrams(sh)) == n and link()[1] == 4, 'state %d' % link()[1])
         c.inj('hudguide 0')
         t.C('BMW done: drawn again', wait(lambda: display().picture(), 20))
         # ---- the app killed, then off ----
@@ -302,6 +319,12 @@ def run(t: Test) -> int:
         t.C('Disconnect asks first, five times; turning cancels', up and ask and not c.lines('CIC-IOC-RESET', 0) and lives(link()[0]), str(ask))
         t.save('hudlink.log', link()[2])
         t.save('hud.txt', '\n'.join(l for l in c.console_since(0).splitlines() if 'HUD ' in l))
+        # ---- a display we do not know: not a word more, and leaving still works ----
+        c.inj('hudkind 3')
+        refused = wait(lambda: link()[1] == 5, 20)
+        n = len(telegrams(sh))
+        time.sleep(5)
+        t.C('another kind of display: nothing more is sent to it', refused and len(telegrams(sh)) == n, 'state %d' % link()[1])
         ok = press(1, 'row 4') and press('enter', 'confirm?')
         t.C('pressed twice: the CIC restarts', ok and press('enter', 'CIC-IOC-RESET', 60))
         t.save('mtp-hud.txt', '\n'.join('%d %s' % (ms, b.hex()) for ms, b in tl))

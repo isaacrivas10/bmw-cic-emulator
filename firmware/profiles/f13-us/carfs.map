@@ -42,13 +42,18 @@ EFS_RO/Hmi/data/ro/stations_ja_JP.txt                          efs:Hmi/data/ro/s
 EFS_RO/Hmi/data/ro/stations_nl_NL.txt                          efs:Hmi/data/ro/stations_nl_NL.txt
 HmiMain.elf                                                    copy:carfs/hmi/HmiMain
 aa-carfs/deva-ctrl-hb_fpga.so                                   boot:lib/dll/deva-ctrl-hb_fpga.so
+aa-carfs/devb-umass                                            img:sbin/devb-umass
 aa-carfs/devu-ehci.so                                          img:lib/dll/devu-ehci.so
 aa-carfs/devu-ohci.so                                          img:lib/dll/devu-ohci.so
+aa-carfs/fs-dos.so                                             boot:usr/lib/fs-dos.so
 aa-carfs/io-audio                                              boot:sbin/io-audio
 aa-carfs/io-usb                                                img:sbin/io-usb
 aa-carfs/libasound.so.2                                        boot:lib/libasound.so.2
 aa-carfs/libdspipc.so                                          img:lib/libdspipc.so
 aa-carfs/libusbdi.so.2                                         img:lib/libusbdi.so.2
+aa-carfs/proc_scriptlauncher                                   img:usr/bin/proc_scriptlauncher
+aa-carfs/umass-enum.cfg                                        img:etc/config/umass-enum-en5-private.cfg
+aa-carfs/vdev-medialaunch                                      img:usr/bin/vdev-medialaunch
 carfs/hmi/HmiMain                                              img:usr/Hmi/bin/HmiMain trim=elf
 carfs/hmi/bin/cat                                              img:bin/cat
 carfs/hmi/bin/cp                                               boot:bin/cp

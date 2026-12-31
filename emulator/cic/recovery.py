@@ -15,7 +15,8 @@ import time
 
 import paths
 
-from . import console, control, fat
+from . import console, control
+from .features.stick import DEAF, Stick
 from .guest import Guest, Spec
 from .session import Session
 
@@ -25,7 +26,6 @@ import recovery_image
 FLASH_SIZE, SECTOR = 128 << 20, 0x40000
 FPGA, FPGA_COPY, TAG = 0x40000, 0x100000, b'.HDG'
 SYSTEMS = {'normal': 0x280000, 'recovery': 0x6dc0000}
-PLUG_WAIT = 12                          # BMW's script launcher ignores a stick for the first 10 s after its own start
 
 
 def make_flash(dump: str, out: str):
@@ -93,15 +93,16 @@ class Recovery(Guest):
 class RecoverySession(Session):
     def __init__(self, name: str, spec: Spec, console_port: int, flash: str, stick: str | None):
         super().__init__(name, spec, None, None, console_port, headless=True)       # it draws nothing here: no window
-        self.flash, self.stick, self.plugs = flash, stick, 0
+        self.flash, self.stick_dir = flash, stick
         self.wanted = threading.Event()          # `cic ctl reset`: done by serve(), like the unit's own restarts
 
     def start_guest(self):
         self.guest = Recovery(self.spec, self.console_port)
+        self.stick = Stick(self.guest, self.spec.out, None)
         self.server = control.Server(self, control.socket_path(self.name))
 
     def status(self, ready: bool) -> dict:
-        return dict(super().status(ready), recovery={'flash': self.flash, 'next_start': next_start(self.flash)[0], 'stick': self.stick if self.plugs else None})
+        return dict(super().status(ready), recovery={'flash': self.flash, 'next_start': next_start(self.flash)[0], 'stick': self.stick_dir if self.stick.inside else None})
 
     def qmp(self, cmd: str, **args) -> dict:
         r = self.guest.qmp([{'execute': cmd, 'arguments': args}])[0]
@@ -111,12 +112,10 @@ class RecoverySession(Session):
 
     def plug(self):
         """the stick into the socket; pulled first when it is in, as by hand"""
-        if self.plugs:
-            self.qmp('device_del', id='stick%d' % self.plugs)
-            time.sleep(3)
-        self.plugs += 1
-        self.qmp('device_add', driver='usb-storage', drive='stick', id='stick%d' % self.plugs, bus='usb-bus.1')
-        console.say('USB stick %s plugged in' % self.stick)
+        if self.stick.inside:
+            self.stick.again()
+        else:
+            self.stick.insert(self.stick_dir)
 
     def bring_up(self, start: int = 0):
         g = self.guest
@@ -125,8 +124,8 @@ class RecoverySession(Session):
             return self.done.set()
         self.server.ready.set()
         console.good('BMW\'s recovery system is up after %d s: telnet 127.0.0.1:%d, or the console.' % (g.boot_s, self.spec.unit.ports['telnet']))
-        if self.stick:
-            time.sleep(PLUG_WAIT)
+        if self.stick_dir:
+            time.sleep(DEAF)
             if not self.done.is_set() and not g.resetting:
                 self.plug()
 
@@ -199,14 +198,10 @@ def run(name: str, profile: str, dump: str, stick: str | None = None, wake: int 
     ifs = os.path.join(out, 'recovery.ifs')
     recovery_image.build(flash, ifs, wake)
     spec = Spec(ifs=ifs, qemu=paths.QEMU_BIN, out=out, window=False, unit=unit, snapshot='off', watchdog='off')
-    stick_img, stick_out = os.path.join(out, 'stick.img'), os.path.join(out, 'stick')
     sess = None
     try:
         ports = unit.start()
         spec.qextra += unit.recovery_args(flash) + ['-action', 'reboot=shutdown,shutdown=pause']
-        if stick:
-            fat.make(stick, stick_img)
-            spec.qextra += ['-blockdev', 'driver=raw,node-name=stick,file.driver=file,file.filename=%s' % stick_img.replace(',', ',,')]
         console.say(unit.banner())
         sess = RecoverySession(name, spec, ports['console'], flash, stick)
         sess.start_guest()
@@ -214,7 +209,4 @@ def run(name: str, profile: str, dump: str, stick: str | None = None, wake: int 
     finally:
         if sess:
             sess.finish()
-            if stick:
-                fat.extract(stick_img, stick_out)
-                console.say('the stick as the unit left it: %s' % stick_out)
         unit.stop(None)

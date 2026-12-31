@@ -1,4 +1,10 @@
-# car/usb: the USB dump stick (fallback)
+# car/usb: USB sticks the car runs
+
+**The app platform without a cable** (E-series; `docs/car-setup.md` "Without a cable"): `cic usb install` and `cic usb uninstall` encode `install.sh` and
+`uninstall.sh` as the stick's `copie_scr.sh`. These two are short, because the car keeps a copy on its flash; they unpack the installer to the hard disk and go on
+in `car/installer/payload/stick.sh`. The rest of this page is about the dump stick; the warning applies to every stick.
+
+## The dump stick (fallback)
 
 A way to get a dump of your own head unit's firmware without ssh: a USB stick with one script on it. **It is the fallback**: the main
 path is `cic car dump` over ssh (`docs/firmware.md`). Use the stick only when ssh is not possible, because of the warning below.
@@ -16,7 +22,7 @@ path is `cic car dump` over ssh (`docs/firmware.md`). Use the stick only when ss
 ## Warning: the car writes the script to its flash
 
 The script itself never writes flash. The car's USB update mechanism, which runs it, **decodes `copie_scr.sh`, stores the decoded script
-as `/mnt/HBpersistence/copie_scr.sh` (flash partition fs0p5, which also holds the FSC certificates and coding) and runs it from there**:
+as `/mnt/HBpersistence/copie_scr.sh` (flash partition fs0p5, which also holds the FSC certificates) and runs it from there**:
 
 - **proven**: in the author's dump that file is byte-identical to the decoded `history/copie_scr.as-run`, and the run's own log shows it
   executing as `/HBpersistence/copie_scr.sh`; the later raw image of fs0p5 holds the text of both stick scripts of that day;

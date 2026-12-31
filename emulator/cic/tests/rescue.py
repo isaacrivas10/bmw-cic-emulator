@@ -2,9 +2,11 @@
 where install.sh puts it; the unit restarts; telnet comes up as late as on the car (NETDELAY after the HMI's launch, cic.sh).
   rescue-crash    HmiMain dies while loading the plugin (CicAppsCrash.so): no HMI and no restart
   rescue-freeze   the real shim; HmiMain is frozen (slay -h) and the unit restarts 60-90 s later
+  ...-stick       the same with the removal stick instead of telnet (cars without Ethernet)
 Not covered, because telnet comes too late for it (accepted, CLAUDE.md P2): a crash of the shim's boot hook, right after it is loaded.
 After the removal and a restart: the HMI menu is up and stays, the plugin directory is gone, EFS_RO is read-only."""
 import argparse
+import glob
 import os
 import re
 import subprocess
@@ -13,6 +15,7 @@ import time
 
 import paths
 
+from .. import fat, usb
 from ..screen import nonblack
 from .harness import Test
 
@@ -45,7 +48,40 @@ def _put(e, shim: str):
                     '/bin/mount -ur /mnt/EFS_RO; /mnt/EFS_RO/bin/ls %s' % (APP, APP, APP))
 
 
-def _case(t: Test, shim: str) -> int:
+def _by_telnet(t: Test, c) -> tuple[bool, str]:
+    log = os.path.join(t.out, 'rescue.txt')
+    with open(log, 'w') as h:
+        try:
+            rc = subprocess.run([sys.executable, '-u', RESCUE, '-y'], stdout=h, stderr=subprocess.STDOUT, timeout=600).returncode
+        except subprocess.TimeoutExpired:
+            rc = None
+    text = open(log).read()
+    return rc == 0 and ' REMOVED (' in text, ' | '.join(l.strip() for l in text.splitlines()[-4:])
+
+
+def _by_stick(t: Test, c) -> tuple[bool, str]:
+    """the removal stick (cic usb uninstall), run by the car's own launcher"""
+    d, seen, text = os.path.join(t.out, 'removal-stick'), os.path.join(t.out, 'stick-seen'), ''
+    os.makedirs(d, exist_ok=True)
+    usb.write(d, usb.uninstall_files(), True)
+
+    def read(image: str) -> str:              # from the stick's image: with a dead HMI the console is not ours
+        fat.extract(image, seen)
+        p = [os.path.join(seen, n) for n in os.listdir(seen) if n.lower() == 'result.txt']
+        return open(p[0]).read().strip() if p else ''
+    for k in range(1, 4):                     # the unit may restart first, and a stick that is in at the start is ignored: out and in again
+        n, a = c.status()['resets'], c.send('stick ' + d, 300)
+        if a != 'ok':
+            return False, a
+        image = max(glob.glob(os.path.join(t.out, '*', 'stick*.img')), key=os.path.getmtime)
+        _until(lambda: 'REMOVED' in read(image) or c.status()['resets'] > n, 60)
+        text = read(image)
+        if text.startswith('REMOVED'):
+            return True, 'plugged in %d time(s): %s' % (k, text)
+    return False, text
+
+
+def _case(t: Test, shim: str, remove=_by_telnet) -> int:
     freeze = shim == 'CicApps.so'
     with t.emu() as e:
         c = e.ctl
@@ -56,19 +92,13 @@ def _case(t: Test, shim: str) -> int:
         t.C('the unit restarts', _until(lambda: c.status()['resets'] == 1, 240))
         if freeze:
             t.C('the HMI is up with the plugin', _until(lambda: c.status()['reboots'] and c.status()['reboots'][0]['menu_back_epoch'], 400))
-            c.wait_line('UNIT-INETD-UP', 120, c.status()['ready_mark'])
+            c.wait_line('UNIT-INETD-UP', 120, c.status()['boot_mark'])
             c.sh_nowait('/bin/slay -h HmiMain')
         t0, before, mk = time.time(), c.status()['resets'], c.console_mark()
-        log = os.path.join(t.out, 'rescue.txt')
-        with open(log, 'w') as h:
-            try:
-                rc = subprocess.run([sys.executable, '-u', RESCUE, '-y'], stdout=h, stderr=subprocess.STDOUT, timeout=600).returncode
-            except subprocess.TimeoutExpired:
-                rc = None
-        text = open(log).read()
+        ok, words = remove(t, c)
         took, loops = time.time() - t0, c.status()['resets'] - before
-        t.C('rescue.py logs in over telnet and removes the plugin', rc == 0 and ' REMOVED (' in text,
-            '%.0f s, %d more restart(s) meanwhile: %s' % (took, loops, ' | '.join(l.strip() for l in text.splitlines()[-4:])))
+        t.C('%s removes the plugin' % ('rescue.py logs in over telnet and' if remove is _by_telnet else 'the removal stick'), ok,
+            '%.0f s, %d more restart(s) meanwhile: %s' % (took, loops, words))
         c.wait_line('UNIT-TRIP EFSRO-RO', 10, mk)
         trips = re.findall(r'UNIT-TRIP EFSRO-(RW|RO) (\d+)', c.console_since(mk))
         t.C('EFS_RO was writable once and is read-only again', [x for x, _ in trips] == ['RW', 'RO'],
@@ -81,6 +111,7 @@ def _case(t: Test, shim: str) -> int:
             ok = c.send('reset', 900).strip() == 'ok'
         t.C('after a restart the HMI menu is there', ok and nonblack(e.shot('after')) > 50000)
         c.wait_line('UNIT-INETD-UP', 180, mk2)                        # its lines would break into the output of the commands below
+        _until(lambda: c.status()['hmi_ready'], 420)                  # the start before, without a HMI, is still waited for: until then the console is not ours
         n = c.status()['resets']
         t.save('console.txt', c.console_since(mk))
         t.C('it stays: no restart in %d s' % STAYS_UP, not _until(lambda: c.status()['resets'] > n, STAYS_UP) and e.alive())
@@ -94,3 +125,11 @@ def run_crash(t: Test) -> int:
 
 def run_freeze(t: Test) -> int:
     return _case(t, 'CicApps.so')
+
+
+def run_crash_stick(t: Test) -> int:
+    return _case(t, 'CicAppsCrash.so', _by_stick)
+
+
+def run_freeze_stick(t: Test) -> int:
+    return _case(t, 'CicApps.so', _by_stick)

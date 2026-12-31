@@ -71,6 +71,11 @@ add usr/bin/dev-videoctrl "$CARFS/ifs/dev-videoctrl"; add etc/videoctrl-L6.cfg "
 add usr/bin/fake-root "$GUEST_FAKES/root/build/fake-root"; add usr/bin/vctl "$GUEST_FAKES/root/build/vctl"
 # the car's USB host stack (io-usb with devu-ohci.so and devu-ehci.so), on the board's OHCI and EHCI (QEMU 0036)
 add sbin/io-usb "$AA_CARFS/io-usb"; add lib/dll/devu-ohci.so "$AA_CARFS/devu-ohci.so"; add lib/dll/devu-ehci.so "$AA_CARFS/devu-ehci.so"
+# the car's USB stick programs (the car's starter runs them with inetd; here cic/features/stick.py does when a stick is plugged in): vdev-medialaunch
+# mounts it by umass-enum.cfg, proc_scriptlauncher runs its copie_scr.sh
+for f in devb-umass fs-dos.so vdev-medialaunch proc_scriptlauncher umass-enum.cfg; do [ -f "$AA_CARFS/$f" ] || { echo "missing $AA_CARFS/$f (a profile imported before 2026-12-31: import it again)"; exit 2; }; done
+add sbin/devb-umass "$AA_CARFS/devb-umass"; add usr/lib/fs-dos.so "$AA_CARFS/fs-dos.so"; add usr/bin/vdev-medialaunch "$AA_CARFS/vdev-medialaunch"
+add usr/bin/proc_scriptlauncher "$AA_CARFS/proc_scriptlauncher"; add etc/config/umass-enum.cfg "$AA_CARFS/umass-enum.cfg"
 # the car's /dev/dspipc (dev-dspipc and the DM642 video DSP behind it): emulator stand-in, used through the car's own libdspipc.so
 add usr/bin/dev-dspipc "$GUEST_FAKES/dspipc/build/fake-dspipc"
 # the car's /lib USB, audio and video-DSP libraries (in the car's boot IFS, fs0p2): the programs of an installed native-AA app link them
@@ -97,9 +102,10 @@ for f in s['files']:
     p = f['path']
     if p.startswith(ex) or p.endswith('.so') or '.so.' in p or p.endswith('.sh'): f['mode'] = '0o555'
     if f.get('mode') == '0o555' and not p.endswith('.sh'): f['align'] = 4096    # car IFS carves must be page aligned (exec EINVAL otherwise)
-s['links'] = [l for l in s['links'] if l['path'] not in ('bin/sh', 'EFS_RO', 'tmp')] + [
+s['links'] = [l for l in s['links'] if l['path'] not in ('bin/sh', 'EFS_RO', 'HBpersistence', 'tmp')] + [
     {'path': 'bin/sh', 'target': '/bin/ksh'},
     {'path': 'EFS_RO', 'target': '/mnt/EFS_RO'},        # the car's starter runs /EFS_RO/netinit.sh (archive/analysis/boot/starter.cfg); inferred link
+    {'path': 'HBpersistence', 'target': '/mnt/HBpersistence'},      # in the car's IFS too; proc_scriptlauncher writes there
     {'path': 'tmp', 'target': '/dev/shmem'}]           # car IFS: tmp -> /dev/shmem (archive/analysis/boot/ifs-directory-listing.txt)
 json.dump(s, open(sys.argv[1], 'w'), indent=1)
 PY

@@ -38,9 +38,9 @@ def reset(guest, line: str):
 
 def _reset(guest, line: str):
     t = time.time()
+    mark = guest.boot_mark = len(guest.console)      # before the reset is counted: whoever sees the count waits for lines of the new start
     guest.resets.append(t)
     console.say('[cic] %s -> IOC reset (QMP system_reset), reset #%d at %.1f s' % (line, len(guest.resets), t - guest.t_start))
-    mark = len(guest.console)
     try:
         guest.qmp([{'execute': 'system_reset'}])
     except Exception as e:

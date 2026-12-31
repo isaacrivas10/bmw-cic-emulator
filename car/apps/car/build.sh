@@ -22,7 +22,7 @@ SYMS=$(grep -ohE "\b(gf_[a-z0-9_]+|lmgr[A-Za-z0-9_]+)\b" /doom/qnx_backend.c /do
 mk libgf.so.1 "$(echo "$SYMS" | grep "^gf_")"
 mk libproject_qnxapp_collect_srvlayermanager_client.so "$(echo "$SYMS" | grep "^lmgr")"
 S=src/src
-$X-gcc -m4 -O2 -Wall -std=gnu99 -D_QNX_SOURCE -I/w -I/plat -I/doom -I$S -Isrc/third_party/cfw-diag -o car ../car.c ../live.c ../units.c ../pages.c ../draw.c ../revband.c \
+$X-gcc -m4 -O2 -Wall -std=gnu99 -D_QNX_SOURCE -I/w -I/plat -I/doom -I$S -Isrc/third_party/cfw-diag -o car ../car.c ../live.c ../engines.c ../units.c ../pages.c ../draw.c ../revband.c \
     $S/app.c $S/catalog.c $S/proto.c $S/transport_moip.c src/third_party/cfw-diag/moip.c /doom/lmgr.c /doom/qnx_backend.c /doom/pixels.c \
     -lgcc ./libgf.so.1 ./libproject_qnxapp_collect_srvlayermanager_client.so -L$QNX_TARGET/shle/lib -lsocket -lm -lc
 $X-strip car; $X-readelf -d car | grep NEEDED; ls -l car catalog.tar.gz'

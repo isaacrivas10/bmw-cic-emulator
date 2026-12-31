@@ -10,7 +10,7 @@ import paths
 
 from . import console, control, unit as units
 from .config import cfg
-from .features import aa as aa_feature, apps as apps_feature, combox as combox_feature, shadow as shadow_feature, watchdog
+from .features import aa as aa_feature, apps as apps_feature, combox as combox_feature, shadow as shadow_feature, stick as stick_feature, watchdog
 from .guest import Guest, Spec
 from .keys import QemuKeySource
 from .qemu import free_ports
@@ -26,6 +26,7 @@ class Session:
         self.console_port = console_port
         self.guest: Guest = None
         self.server: control.Server = None
+        self.stick: stick_feature.Stick = None
 
     # ---- what the control socket reports ----
     def status(self, ready: bool) -> dict:
@@ -35,7 +36,7 @@ class Session:
                 'apps': sp.apps, 'shadow': sp.shadow_source or None, 'out': sp.out, 'watchdog': sp.watchdog, 'console_port': self.console_port,
                 'boot': {'launched': g.boot_ok, 'boot_s': g.boot_s, 'ready_s': round(g.ready_t - g.t_start, 1) if g.ready_t else None},
                 'snapshot': {'mode': s.mode, 'action': s.action, 'why': s.why, 'saved': s.saved, 'restored': s.restored, 'health': g.snap_health, 'after': g.snap_after},
-                'resets': len(g.resets), 'reboots': g.reboots, 'ready_mark': g.ready_mark,
+                'resets': len(g.resets), 'reboots': g.reboots, 'ready_mark': g.ready_mark, 'boot_mark': g.boot_mark,
                 'aa': {'overlay': self.aa.ovl, 'relay_log': self.aa.relay_log, 'vlog': self.aa.vlog} if self.aa else None}
 
     def quit(self):
@@ -55,6 +56,7 @@ class Session:
     def start_guest(self):
         self.guest = Guest(self.spec, self.console_port)
         self.guest.echo = True
+        self.stick = stick_feature.Stick(self.guest, self.spec.out, self.spec.unit)
         self.server = control.Server(self, control.socket_path(self.name))
 
     def boot_hmi(self):
@@ -76,6 +78,10 @@ class Session:
                 console.say('Shadow mode: the apps read the engine of %s.' % g.shadow.engine.source)
             if sp.apps:
                 console.say(APPS_HELP)
+            if sp.stick:
+                r = self.server.run('stick ' + sp.stick)
+                if r != 'ok':
+                    console.bad(r)
 
     def serve(self) -> int:
         g, sp = self.guest, self.spec
@@ -123,6 +129,8 @@ class Session:
             if self.server:
                 self.server.close()
             g.stop()
+            if self.stick:
+                self.stick.close()
             if self.aa:
                 self.aa.stop()
 
@@ -150,7 +158,7 @@ def start_run(out: str | None) -> str:
 
 def run(name: str = 'car', profile: str = paths.DEFAULT_PROFILE, headless: bool = False, enable_apps: bool = False, aa_conf: str | None = None,
         shadow: str = '', fresh: bool = False, snapshot_mode: str = 'auto', watchdog: str = 'car', ephemeral: bool = False,
-        out: str | None = None, image: str | None = None) -> int:
+        out: str | None = None, image: str | None = None, stick: str | None = None) -> int:
     """start a unit and serve it until it is quit; returns the exit status"""
     if aa_conf and not enable_apps:
         raise SystemExit('--aa-conf needs --enable-apps')
@@ -158,6 +166,8 @@ def run(name: str = 'car', profile: str = paths.DEFAULT_PROFILE, headless: bool 
         if not os.path.isfile(aa_conf):
             raise SystemExit('--aa-conf %s: no such file' % aa_conf)
         aa_conf = os.path.abspath(aa_conf)
+    if stick and not os.path.isdir(stick):
+        raise SystemExit('--stick %s: no such folder' % stick)
     stock = units.profile(profile)['image']
     default, hint = (stock.replace('.ifs', '-apps.ifs'), ' --enable-apps') if enable_apps else (stock, '')
     ifs = os.path.abspath(image or paths.image(default))
@@ -173,7 +183,7 @@ def run(name: str = 'car', profile: str = paths.DEFAULT_PROFILE, headless: bool 
         raise SystemExit('unit %s has not had its factory boot yet (the first boot of profile %s formats its HDD): start it once without '
                          '--enable-apps (cic run %s), quit, then with --enable-apps' % (name, unit.meta['profile'], name))
     spec = Spec(ifs=ifs, qemu=paths.QEMU_BIN, out=out, window=not headless, unit=unit, snapshot=snapshot_mode, apps=enable_apps, watchdog=watchdog,
-                aa_conf=aa_conf, shadow_source=shadow)
+                aa_conf=aa_conf, shadow_source=shadow, stick=os.path.abspath(stick) if stick else None)
     aa = combox = None
     sess = None
     try:

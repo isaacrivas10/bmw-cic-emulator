@@ -15,6 +15,8 @@ Server (inside `cic run`): a unix socket, one command per line, reply lines ende
   aa disconnect         drop the phone connection as a USB unplug would (runs started with --enable-apps)
   phone [ring NUMBER | hangup | play [FILE] | pause]    the simulated phone behind the Combox: somebody calls it, the caller hangs up, its music (FILE: a music
                         file, needs ffmpeg); replies what it has seen so far
+  stick DIR | stick out    a USB stick with a copy of the folder into the socket (the one before out of it); out: pulls it, replies the folder with the
+                        files as the unit left them
   status                JSON: readiness, unit, ports, boot timings, snapshot, resets, AA and shadow facts
   quit                  end the emulator
 Client: `Client` below, and the `cic ctl` command."""
@@ -164,12 +166,20 @@ class Server:
             return 'ERR aa disconnect (needs a run started with --enable-apps)'
         if cmd == 'phone':
             return self.s.combox.phone(arg) if self.s.combox else 'ERR there is no Combox in this run'
+        if cmd == 'stick':
+            def sh(c):
+                with self.lock:
+                    return g.gsh(c, 120)
+            try:
+                return self.s.stick.pull() if arg == 'out' else self.s.stick.plug(arg, lambda p, secs, at: not self._wait_line('%d %d %s' % (secs, at, p)).startswith('ERR'), sh)
+            except (RuntimeError, OSError) as e:
+                return 'ERR %s' % e
         if cmd == 'status':
             return json.dumps(self.s.status(self.is_ready()))
         if cmd == 'quit':
             threading.Thread(target=self.s.quit, daemon=True).start()
             return 'bye'
-        return 'ERR unknown command %r (key, hold, rot, shot, wait-quiet, sh, logs, wait-line, inj, reset, shadow, aa, phone, status, quit)' % cmd
+        return 'ERR unknown command %r (key, hold, rot, shot, wait-quiet, sh, logs, wait-line, inj, reset, shadow, aa, phone, stick, status, quit)' % cmd
 
     def _logs(self, arg: str) -> str:
         w = arg.split()

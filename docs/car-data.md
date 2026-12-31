@@ -30,12 +30,26 @@ single code, and the stored conditions of each fault are gone with it. Afterward
 
 `prepare.sh` changes the transport of [cic-bmw-diagnostics](https://github.com/josemalm32/cic-bmw-diagnostics) so that it lets through five services, whoever
 asks: `1A`, `22`, `17`, `18`, `19`; and `14` (clear) to one unit while a confirmed clearing has the connection, allowed by the owner on 2026-12-24. One more exception, allowed by the owner on 2026-12-23: the engine (address 12) keeps a temporary list of values in its RAM
-(`2C`, lists F302 and F303), which makes one answer of up to eight values. `tests/test_car.py` tries every service byte.
+(`2C`, lists F302 and F303), which makes one answer of up to eight values. For the diesels of the E-series `2C 10` with up to eight numbers goes to the engine: it is
+only read, nothing is kept there (2026-12-31). `tests/test_car.py` tries every service byte.
 
 ## Engines
 
-Live values: MSD85 of the N63 (index `0F1090`) only; `values.h`, one line per value, from BMW's own table of that control unit. Another engine is
-recognised and left alone; its faults are still read.
+The app asks the engine computer what it is and takes that engine's row. An engine without a row is left alone; its faults are still read.
+
+| Engine | Where | Asked with | State |
+|---|---|---|---|
+| MSD85, N63 (`0F1090`) | F13 650i | UDS: `22`, lists | on the car, see below |
+| DDE 6, M57 (`4C52`, `4C53`) | E60 525d to 535d; "TU2 TOP" is `4C53 0050` | KWP2000: `2C 10` | **untested on a car** |
+| DDE 5, M57; DDE 7, N47 and N57 | other E-series diesels | the same | **untested on a car** |
+
+`engines_tab.h` holds the numbers and conversions. It is made, not typed: `python3 -I car/apps/car/engines.py DIR`, DIR with the `.prg` files of ISTA's `Rheingold/Ecu`.
+BMW uses the same short names in every engine (`INMOT` engine speed, `ITOEL` oil, `IPLAD` boost), and `engines.py` maps our values to those. The N63's row made
+this way equals the one made by hand before. For the 535d every value was compared with what BMW's own job makes of the same bytes (EdiabasLib).
+Values an engine does not have are not on the lists: a diesel has rail pressure, soot in the filter and exhaust temperatures, but no fuel level or gear.
+
+Not covered: petrol engines of the E-series. BMW's tables have them (N52, N53, N54 with the N63's numbers), but they are read through a list kept in the engine
+computer (`2C F0`, `21 F0`), which `prepare.sh` does not let through.
 
 On a 2012 F13 650i, engine idling and revved without load (2026-12-23, from an emulated CIC over the OBD cable, see below): boost, oil, coolant, rpm, intake air, load, fuel,
 battery (586A; 460A is always 0 there), alternator load and temperature give plausible numbers; about 40 ms per answer, 12 rounds of eight values a second.
@@ -49,6 +63,21 @@ The engine's own calculated gear (`5881`), so a manual gearbox has it too, in th
 On the car, parked (2026-12-24, four minutes, engine off): it stayed 0 in every gear while the clutch switch (`4800`) followed the pedal. So 0 also means "not known",
 not only neutral. Whether it counts while driving is still open. **Answered by the owner on 2026-12-25, driving with the manual gearbox:** it does. With the clutch
 pressed it says N; with the clutch released and the car moving it shows the right gear after a short delay. How much of that delay is the engine's own is not measured. Reverse: the light module (`72`, `D540`) lists a switch; not read yet.
+
+## Battery sensor (IBS)
+
+| Value | F13 650i (MSD85) | E60 535d (DDE 6) and the other diesels |
+|---|---|---|
+| Battery charge, % | `22 403B`: charge / capacity, both in Ah | `22 4023`, not in `d50m57b1` and `d50m57e1` |
+| Battery current, A | `22 402B` | in the list; not in DDE 5 |
+| Battery temp. | `58AC` | in the list; not in DDE 5 |
+| Battery health, % | not there | `22 4023`; not in DDE 5, whose number has another conversion |
+| Battery, V | `586A`, from the sensor | the engine computer's own measurement |
+
+`403B`, `402B` and `4023` answer with a whole block. The app asks for each once a second beside the lists, so the other values stay as quick; a block the engine refuses is
+not asked again. Places and conversions: BMW's own jobs run on known bytes (EdiabasLib), for every diesel of the table. **Untested on a car**, both of them.
+
+**Battery health is not "100 % is new":** BMW's number runs from -50 to 50 %. What it is measured against is not known. Also not known: the sign of the current while charging.
 
 ## The car's units
 

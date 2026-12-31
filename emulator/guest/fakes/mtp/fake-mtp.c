@@ -1066,21 +1066,28 @@ static void send_most(unsigned fb, unsigned inst, unsigned fkt, const unsigned c
 }
 /* ---- the car's navigation program as car/apps/hud/hudlink.c and car/tools/hudread.c read it: 8 bytes of its code at their address, and
  * its head-up display object with this car's areas (docs/hud.md).  Commands to the display (block 0x82) are logged like every telegram.
- * Inject command `hudguide 1|0`: BMW's own guidance on / off ---- */
+ * Inject commands: `hudguide 1|0`: BMW's own guidance on / off; `hudkind 1`: an E60's display instead (no unit area, address 0x0102) ---- */
 static unsigned char *g_hud;
 static void hud_w(unsigned o, unsigned long v) { memcpy(g_hud + o, &v, 4); }
+static void hud_kind(unsigned kind)
+{
+    static const unsigned char id[2][6] = { { 1, 2, 3, 0, 4, 5 }, { 1, 2, 3, 4, 5, 6 } };      /* frame, street, distance, unit, two arrows */
+    unsigned i;
+    g_hud[2948] = kind;
+    for (i = 0; i < 6; i++) hud_w(2988 + 4 * i, id[kind != 1][i]);
+    g_hud[8192 + 16] = 0x82; g_hud[8192 + 18] = kind == 1 ? 0x02 : 0x11; g_hud[8192 + 19] = kind == 1;      /* the terminal: block, device */
+}
 static void hud_stand_in(void)
 {
     static const unsigned char code[8] = { 0x86, 0x2f, 0x53, 0x68, 0x96, 0x2f, 0x63, 0x69 };
-    unsigned i; unsigned char *c = mmap((void *)0x089cd000, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, NOFD, 0);
+    unsigned char *c = mmap((void *)0x089cd000, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, NOFD, 0);
     g_hud = mmap(0, 16384, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, NOFD, 0);
     if (c != (unsigned char *)0x089cd000 || g_hud == MAP_FAILED) { g_hud = 0; logf_("MTP err no head-up display object: %s\n", strerror(errno)); return; }
     memcpy(c + 0xa2c, code, 8);
     hud_w(0, 0x09ad6238); hud_w(24, 0x09ad63ec); hud_w(76, 0x09ad6418);
-    hud_w(2848, 1); g_hud[2948] = 2;                                       /* connected; kind 2 */
-    for (i = 0; i < 6; i++) hud_w(2988 + 4 * i, i + 1);                    /* frame, street, distance, unit, two arrows */
+    hud_w(2848, 1);                                                        /* connected */
     hud_w(2824, (unsigned long)(g_hud + 4096)); hud_w(4096 + 1932 + 172, (unsigned long)(g_hud + 8192));
-    g_hud[8192 + 16] = 0x82; g_hud[8192 + 18] = 0x11;                      /* the terminal: block, device 0x0011 */
+    hud_kind(2);
 }
 
 static void inj_cmd(char *l)
@@ -1121,6 +1128,7 @@ static void inj_cmd(char *l)
         p[2] = cnt_next(); p[3] = 0; send_most(0xE5, 1, 0xC20, p, 7); return;
     }
     if (!strcmp(w, "hudguide")) { char *t = strtok(NULL, " \t\r\n"); if (g_hud) hud_w(2852, t && *t == '1'); return; }
+    if (!strcmp(w, "hudkind")) { char *t = strtok(NULL, " \t\r\n"); if (g_hud && t) hud_kind(atoi(t)); return; }
     if (!strcmp(w, "hex")) {
         unsigned char b[MAXTEL]; unsigned n = 0; char *t;
         while ((t = strtok(NULL, " \t\r\n")) && n < sizeof b) b[n++] = (unsigned char)strtoul(t, NULL, 16);

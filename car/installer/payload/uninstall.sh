@@ -32,7 +32,7 @@ if [ -d $TARGET ]; then
         case " $PLUGIN_FILES " in *" $n "*) ;; *) die "$TARGET holds $n, which install.sh did not put there: refusing to remove it";; esac
     done
     G2_NEEDED=1
-    backup_check || die "no verified backup of $PLUGINS on your computer: nothing was changed (on your computer: cic car uninstall takes a new one)"
+    backup_check || die "no verified backup of $PLUGINS: nothing was changed (cic car uninstall takes a new one)"
     confirm "This writes to the flash: it removes the platform's directory $TARGET and our 3 files in it, nothing else.  You are at the car and want this now." "REMOVE"
     confirm "Stable power: engine running or a charger on the battery, for the whole flash step" "POWER"
 else say "no $TARGET: nothing to remove on the flash"; fi
@@ -44,7 +44,7 @@ if [ -d $APPS ]; then
 fi
 # ---- 2. G2 removal ----
 if [ $G2_NEEDED = 1 ]; then
-    backup_check || die "the Plugins tree no longer matches your computer's backup: nothing on the flash was changed"
+    backup_check || die "the Plugins tree no longer matches its backup: nothing on the flash was changed"
     G2OK=1
     g2_open || die "mount -uw $EFS failed: nothing on the flash was changed"
     for f in $PLUGIN_FILES; do [ -f $TARGET/$f ] && { act "flash: remove our file" $RM $TARGET/$f || G2OK=0; }; done
@@ -65,7 +65,7 @@ cat <<EOF | while read l; do say "$l"; done
 - Target:      $TARGET (fs0p3)$( [ $KEEP_HDD = 0 ] && echo ", $APPS (HDD)")
 - Class:       PERSISTENT+ (flash) / PERSISTENT (hard disk)
 - Action:      cic car uninstall: ksh $STAGE/uninstall.sh  (log: $LOG)
-- Backup:      on your computer: $($GREP '^# mac ' $RECEIPT | { read h m p rest; echo $p; }) (checked against the live tree right before the window)
+- Backup:      $($GREP '^# mac ' $RECEIPT | { read h m p rest; echo $p; }) (checked against the live tree right before the window)
 - Rollback:    cic car install
 - Verified:    after the reboot: HMI up, no APP in the plugin scan, no cicsup/sshd process
 EOF

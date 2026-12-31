@@ -31,6 +31,7 @@ tools use the same key. A unit's first boot (its factory boot) runs without `--e
 | `--fresh` | wipe the unit first |
 | `--snapshot auto\|off\|refresh` | use, ignore, or re-create the boot snapshot |
 | `--watchdog car\|off` | the HMI watchdog model (below) |
+| `--stick DIR` | a USB stick with a copy of DIR, plugged in once the unit is up; BMW's own launcher runs its `copie_scr.sh`. `cic ctl stick DIR` and `stick out` while it runs |
 | `--recovery DUMP` | the recovery system (below), with `--stick DIR` and `--wake-reason N` |
 
 Developer tuning (boot delays, key timing, ports, watchdog periods) is in `emulator/cic.toml`; any value can be set for one run as

@@ -1,0 +1,188 @@
+{
+ "B1107-501-1123S Build 46": {
+  "entry": "0x081f3a40",
+  "text": "0x01139924",
+  "data": "0x00178a7c",
+  "data_at": "0x0917a924",
+  "windows": [
+   "0x8040000 1048576 b4b8ff899e926919",
+   "0x88dc000 1048576 18b75717d0acd4e9",
+   "0x9079924 1048576 023c0995cc563376"
+  ],
+  "fn": {
+   "FN_BUTTON": [
+    "0x08ba10c8",
+    "0xa5abab23"
+   ],
+   "FN_BTN_VALID": [
+    "0x08d1b120",
+    "0x966f0f78"
+   ],
+   "FN_BTN_DECODE": [
+    "0x08ba1658",
+    "0xf3aac242"
+   ],
+   "FN_PU": [
+    "0x08d5c930",
+    "0x6811ad1e"
+   ],
+   "FN_ADD": [
+    "0x08d5fdac",
+    "0xa1bcb12f"
+   ],
+   "FN_CM": [
+    "0x08b9d5b8",
+    "0x4c2dfb81"
+   ],
+   "FN_BUILD": [
+    "0x08b9d710",
+    "0x8f15580c"
+   ],
+   "FN_REMOVE": [
+    "0x08b9d868",
+    "0x39bea7cc"
+   ],
+   "FN_ROLE": [
+    "0x08d6efc4",
+    "0x59ba7a44"
+   ],
+   "FN_THREAD": [
+    "0x08d6e8f4",
+    "0x95c7d288"
+   ],
+   "FN_CALL": [
+    "0x08c96244",
+    "0x427c8ff6"
+   ],
+   "FN_POPUP_ID": [
+    "0x088f43f4",
+    "0x5ed3d601"
+   ],
+   "FN_PAGE_APP": [
+    "0x0894c124",
+    "0x00975f27"
+   ],
+   "FN_PAGE_GO": [
+    "0x0894c298",
+    "0x69a31ff4"
+   ],
+   "FN_PAGE_CHANGE": [
+    "0x0896d09c",
+    "0x0277ef3e"
+   ],
+   "FN_ID_CHECK": [
+    "0x0838ffe4",
+    "0x9f30ef9a"
+   ],
+   "FN_POPUP_MGR": [
+    "0x089622bc",
+    "0x5de0e88d"
+   ]
+  },
+  "at": {
+   "SLOT_BUTTON": "0x0920d9b0",
+   "SLOT_CALL": "0x092218ec",
+   "SLOT_POPUP_ID": "0x091bc290",
+   "SLOT_PAGE_APP": "0x091e1b1c",
+   "SLOT_PAGE_GO": "0x091e1b10",
+   "VT_BUILD": "0x0920d398",
+   "VT_REMOVE": "0x0920d354",
+   "VT_TABLE": "0x0920d2cc",
+   "VT_EXEC": "0x0922da94",
+   "VT_UNIT": "0x08fe01cc"
+  }
+ },
+ "B1107-501-1121A Build 11": {
+  "entry": "0x081f3880",
+  "text": "0x01137fe0",
+  "data": "0x00178a30",
+  "data_at": "0x09178fe0",
+  "windows": [
+   "0x8040000 1048576 9869a05df711789c",
+   "0x88db000 1048576 83edff97d08a8436",
+   "0x9077fe0 1048576 08d6da8068971368"
+  ],
+  "fn": {
+   "FN_BUTTON": [
+    "0x08b9fe30",
+    "0x8accad97"
+   ],
+   "FN_BTN_VALID": [
+    "0x08d19d34",
+    "0x966f0f78"
+   ],
+   "FN_BTN_DECODE": [
+    "0x08ba03c0",
+    "0xa3a58b52"
+   ],
+   "FN_PU": [
+    "0x08d5b544",
+    "0x6811ad1e"
+   ],
+   "FN_ADD": [
+    "0x08d5e9c0",
+    "0xa1bcb12f"
+   ],
+   "FN_CM": [
+    "0x08b9c320",
+    "0x4c2dfb81"
+   ],
+   "FN_BUILD": [
+    "0x08b9c478",
+    "0xae2a92a0"
+   ],
+   "FN_REMOVE": [
+    "0x08b9c5d0",
+    "0x1666c820"
+   ],
+   "FN_ROLE": [
+    "0x08d6dbd8",
+    "0x59ba7a44"
+   ],
+   "FN_THREAD": [
+    "0x08d6d508",
+    "0x95c7d288"
+   ],
+   "FN_CALL": [
+    "0x08c94fac",
+    "0x427c8ff6"
+   ],
+   "FN_POPUP_ID": [
+    "0x088f3468",
+    "0x5ed3d601"
+   ],
+   "FN_PAGE_APP": [
+    "0x0894af88",
+    "0xcc4cd913"
+   ],
+   "FN_PAGE_GO": [
+    "0x0894b0fc",
+    "0x69a31ff4"
+   ],
+   "FN_PAGE_CHANGE": [
+    "0x0896bf00",
+    "0x0277ef3e"
+   ],
+   "FN_ID_CHECK": [
+    "0x0838fe08",
+    "0x9f30ef9a"
+   ],
+   "FN_POPUP_MGR": [
+    "0x08961120",
+    "0x5de0e88d"
+   ]
+  },
+  "at": {
+   "SLOT_BUTTON": "0x0920c068",
+   "SLOT_CALL": "0x0921ffa4",
+   "SLOT_POPUP_ID": "0x091ba948",
+   "SLOT_PAGE_APP": "0x091e01d4",
+   "SLOT_PAGE_GO": "0x091e01c8",
+   "VT_BUILD": "0x0920ba50",
+   "VT_REMOVE": "0x0920ba0c",
+   "VT_TABLE": "0x0920b984",
+   "VT_EXEC": "0x0922c14c",
+   "VT_UNIT": "0x08fde96c"
+  }
+ }
+}

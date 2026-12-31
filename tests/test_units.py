@@ -34,7 +34,7 @@ class Units(unittest.TestCase):
         cls.srv = socket.create_server(('127.0.0.1', 0))
         cls.exe = os.path.join(cls.d, 't')
         subprocess.run(['cc', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-DTRACE_PORT=%d' % cls.srv.getsockname()[1], '-I', APP, '-x', 'c', '-', os.path.join(APP, 'units.c'),
-                        os.path.join(APP, 'pages.c'), os.path.join(APP, 'draw.c'), '-lm', '-o', cls.exe], input=MAIN, text=True, check=True)
+                        os.path.join(APP, 'engines.c'), os.path.join(APP, 'pages.c'), os.path.join(APP, 'draw.c'), '-lm', '-o', cls.exe], input=MAIN, text=True, check=True)
 
     @classmethod
     def tearDownClass(cls):

@@ -30,7 +30,7 @@ image_app = typer.Typer(help='Boot images for the emulator.', no_args_is_help=Tr
 qemu_app = typer.Typer(help='The patched QEMU the emulator runs on.', no_args_is_help=True)
 snap_app = typer.Typer(help='Boot snapshots: save the HMI-ready state, restore it in seconds.', no_args_is_help=True)
 shadow_app = typer.Typer(help='Shadow mode sessions (cic run --shadow records them).', no_args_is_help=True)
-usb_app = typer.Typer(help='The USB dump stick, the FALLBACK when ssh (cic car dump) is not possible: the car stores and runs the stick script from /mnt/HBpersistence (a flash write by the car).', no_args_is_help=True)
+usb_app = typer.Typer(help='USB sticks the car runs: the app platform for a car without Ethernet at the OBD port (install, uninstall), and the dump when `cic car dump` is not possible.  The car stores the stick\'s script in /mnt/HBpersistence (a flash write by the car).', no_args_is_help=True)
 fw_app = typer.Typer(help='Firmware: profiles made from a dump of your car.', no_args_is_help=True)
 car_app = typer.Typer(help='A REAL car: install the app platform and apps, ssh, dump, rescue.  These commands talk to the connected CIC and can change it.', no_args_is_help=True)
 car_coding_app = typer.Typer()
@@ -69,7 +69,7 @@ def run(
     snapshot: Annotated[SnapMode, typer.Option(help='boot snapshot: auto, off or refresh')] = SnapMode.auto,
     watchdog: Annotated[Watchdog, typer.Option(help='HMI watchdog model: car (a dead or hung HmiMain resets the unit) or off (never resets; the car\'s own NO_HMI_WATCHDOG flag is modelled by creating /dev/shmem/NO_HMI_WATCHDOG in the guest)')] = Watchdog.car,
     recovery: Annotated[Optional[str], typer.Option(metavar='DUMP', help="start BMW's recovery (programming) system instead, on a copy of this dump of the whole flash (a folder with fs0p0.img .. fs0p7.img, or one 128 MiB file)")] = None,
-    stick: Annotated[Optional[str], typer.Option(metavar='DIR', help='with --recovery: a USB stick with a copy of this folder, plugged in once the system is up')] = None,
+    stick: Annotated[Optional[str], typer.Option(metavar='DIR', help='a USB stick with a copy of this folder, plugged in once the system is up; the car\'s own launcher runs its copie_scr.sh')] = None,
     wake_reason: Annotated[Optional[int], typer.Option(help='with --recovery: the wake-up reason the IOC reports (default 10); for 5, 10 and 42 BMW\'s code puts a cleared FPGA tag back at once')] = None,
     ephemeral: Annotated[bool, typer.Option('--ephemeral', hidden=True)] = False,
     out: Annotated[Optional[str], typer.Option('--out', hidden=True)] = None,
@@ -86,9 +86,9 @@ def run(
             raise typer.BadParameter('--recovery goes with --stick, --wake-reason, --fresh and --profile only')
         from . import recovery as rec
         raise typer.Exit(rec.run(unit, profile, recovery, stick, rec.recovery_image.WAKE if wake_reason is None else wake_reason, fresh, ephemeral, out))
-    if stick or wake_reason is not None:
-        raise typer.BadParameter('--stick and --wake-reason need --recovery')
-    code = session.run(unit, profile, headless, enable_apps, aa_conf, shadow, fresh, snapshot.value, watchdog.value, ephemeral, out, image)
+    if wake_reason is not None:
+        raise typer.BadParameter('--wake-reason needs --recovery')
+    code = session.run(unit, profile, headless, enable_apps, aa_conf, shadow, fresh, snapshot.value, watchdog.value, ephemeral, out, image, stick)
     raise typer.Exit(code)
 
 
@@ -172,6 +172,12 @@ def button(ctx: typer.Context, name: Annotated[str, typer.Argument(help='voice, 
 def inj(ctx: typer.Context, line: Annotated[list[str], typer.Argument(help="fake-mtp inject line, e.g. 'rot 1', 'click', 'hex 00 0D ...'")]):
     """Inject one fake-mtp line (a MOST telegram) into the HMI."""
     _ctl(ctx, 'inj ' + ' '.join(line))
+
+
+@ctl_app.command()
+def stick(ctx: typer.Context, what: Annotated[str, typer.Argument(metavar='DIR|out', help='a folder: a USB stick with a copy of it goes in; out: pull it and show where its files are')]):
+    """Plug a USB stick in, or pull it out."""
+    _ctl(ctx, 'stick ' + (what if what == 'out' else os.path.abspath(os.path.expanduser(what))))
 
 
 @ctl_app.command()
@@ -286,6 +292,27 @@ def usb_zip(out: Annotated[str, typer.Argument(help='zip file to write')], accep
     from . import usb
     usb.require_ack(accept)
     usb.zip_to(out)
+
+
+@usb_app.command('install')
+def usb_install(out: Annotated[str, typer.Argument(metavar='STICK|FILE.zip', help='the stick (a FAT32 volume), or a zip to unpack onto one')],
+                apps: Annotated[Optional[list[str]], typer.Argument(help='apps it brings after the restart, such as car hud')] = None,
+                force_dir: Annotated[bool, typer.Option('--force-dir', help='write to any directory, not only a mounted volume')] = False,
+                accept: Annotated[bool, ACCEPT] = False):
+    """A stick that installs the app platform and APPS, for a car without Ethernet at the OBD port (E-series).  Make the removal stick too."""
+    from . import usb
+    usb.require_ack(accept)
+    usb.write_install(out, apps or [], force_dir)
+
+
+@usb_app.command('uninstall')
+def usb_uninstall(out: Annotated[str, typer.Argument(metavar='STICK|FILE.zip', help='the stick (a FAT32 volume), or a zip to unpack onto one')],
+                  force_dir: Annotated[bool, typer.Option('--force-dir', help='write to any directory, not only a mounted volume')] = False,
+                  accept: Annotated[bool, ACCEPT] = False):
+    """A stick that removes the app platform; also the rescue when the HMI does not come up with it."""
+    from . import usb
+    usb.require_ack(accept)
+    usb.write_uninstall(out, force_dir)
 
 
 # ---- cic car ----

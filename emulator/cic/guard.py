@@ -11,7 +11,8 @@ Verdicts (CLAUDE.md H1-H3, gate G2):
   ALLOWED    EFS_RO units changed while a mount -uw window was open, and the Plugins listing after the window differs from the one
              before only by entries inside ONE directory that did not exist before (a G2 install) or by the removal of such a whole
              directory (the G2 undo of our own install)
-  FORBIDDEN  any change of equalizing / HBpersistence / logistics; EFS_RO changes with no window open or that touch existing entries;
+  ALLOWED    also HBpersistence units in a session with a USB stick (features/stick.py): BMW's launcher stores the stick's script there
+  FORBIDDEN  any other change of equalizing / HBpersistence / logistics; EFS_RO changes with no window open or that touch existing entries;
              any write to the coding store
   NOISE      units devf rewrites by itself at mount (reported, listed separately; measured on a clean boot)
 """
@@ -121,6 +122,7 @@ def report(u, console_text, monitor=None):
     for w, k in ch:
         hit = next((p for p in pr if p[0] == w and p[2] <= k * us < p[3]), (w, '?', 0, 0)); mp = hit[1]; unit_in = k - hit[2] // us
         if mp == '/mnt/EFS_RO' and win: v, why = 'ALLOWED*', 'EFS_RO unit changed in a session with %d mount -uw window(s); see the window verdicts' % len(win)
+        elif mp == '/mnt/HBpersistence' and getattr(u, 'stick', False): v, why = 'ALLOWED', 'a USB stick was in: BMW\'s launcher stores its script there'
         elif (mp, unit_in) in noise: v, why = 'NOISE', 'devf metadata rewrite seen on a clean boot'
         else: v, why = 'FORBIDDEN', ('no mount -uw window was open' if mp == '/mnt/EFS_RO' else 'CLAUDE.md %s' % ('H3' if 'HBpersistence' in mp else 'PERSISTENT+ flash'))
         rows.append({'partition': mp, 'unit': unit_in, 'window': w, 'nv_offset': '0x%x' % (k * us), 'first_seen_s': first.get((w, k)), 'verdict': v, 'why': why})

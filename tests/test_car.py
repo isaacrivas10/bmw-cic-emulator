@@ -12,6 +12,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
 import car_sim  # noqa: E402
 
+APP = os.path.join(ROOT, 'car/apps/car')
+
 with open(os.path.join(ROOT, 'car/apps/car/values.h')) as _f:
     KEYS = re.findall(r'^    \{ "(\w+)"', _f.read(), re.M)
 SRC, CAT = (os.path.join(ROOT, 'third_party', x) for x in ('cic-bmw-diagnostics', 'cic-komplett'))
@@ -25,7 +27,7 @@ class CarApp(unittest.TestCase):
         subprocess.run(['sh', os.path.join(ROOT, 'car/apps/car/prepare.sh'), SRC, cls.d], check=True)
         s, c = os.path.join(cls.d, 'src/src'), os.path.join(cls.d, 'src/third_party/cfw-diag')
         cls.exe = os.path.join(cls.d, 't')
-        subprocess.run(['cc', '-g', '-w', '-DLINGER_MS=1500', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-I', s, '-I', c, '-o', cls.exe, os.path.join(ROOT, 'tests/car_test.c'), '-I', os.path.join(ROOT, 'car/apps/car'), os.path.join(ROOT, 'car/apps/car/live.c'), os.path.join(ROOT, 'car/apps/car/units.c')]
+        subprocess.run(['cc', '-g', '-w', '-DLINGER_MS=1500', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-I', s, '-I', c, '-o', cls.exe, os.path.join(ROOT, 'tests/car_test.c'), '-I', os.path.join(ROOT, 'car/apps/car'), os.path.join(ROOT, 'car/apps/car/live.c'), os.path.join(ROOT, 'car/apps/car/units.c'), os.path.join(APP, 'engines.c')]
                        + [os.path.join(s, f) for f in ('app.c', 'catalog.c', 'proto.c', 'transport_moip.c')] + [os.path.join(c, 'moip.c'), '-lpthread', '-lm'], check=True)
 
     def allowed(self, *asks) -> list[bool]:
@@ -37,7 +39,9 @@ class CarApp(unittest.TestCase):
         """every service byte with every length and several fillings, to the engine and to another unit: only the five read services"""
         asks = [(t, bytes([b]) + f * (n - 1)) for t in (0x12, 0x40) for b in range(256) for n in range(1, 129) for f in (b'\0', b'\1', b'\2', b'\x10', b'\xff')]
         ok = self.allowed(*asks)
-        self.assertEqual({q[0] for (_, q), y in zip(asks, ok) if y}, set(car_sim.READS))
+        diesel = {(t, q[1]) for (t, q), y in zip(asks, ok) if y and q[0] == 0x2C}
+        self.assertEqual({q[0] for (_, q), y in zip(asks, ok) if y and q[0] != 0x2C}, set(car_sim.READS))
+        self.assertEqual(diesel, {(0x12, 0x10)})                           # reading several values of a diesel (engines.h)
 
     def test_only_the_engines_two_lists(self):
         fill, clear = bytes.fromhex('2c01f30342020102'), bytes.fromhex('2c03f303')
@@ -45,8 +49,80 @@ class CarApp(unittest.TestCase):
         self.assertEqual(self.allowed(*good), [True] * 4)
         bad = [(0x40, clear), (0x40, fill), (0x12, b'\x2c\x03\xf3\x01'), (0x12, b'\x2c\x03\xf2\x03'), (0x12, b'\x2c\x03'), (0x12, clear + b'\0'), (0x12, b'\x2c\x02' + fill[2:]),
                (0x12, fill[:-1]), (0x12, fill + b'\x44'), (0x12, fill + bytes.fromhex('44020102') * 8), (0x12, bytes.fromhex('2c01f30342020002')),
-               (0x12, bytes.fromhex('2c01f30342020105')), (0x12, bytes.fromhex('2c01f303f1900111')), (0x12, bytes.fromhex('2c01f30310100102')), (0x12, bytes.fromhex('2c100091'))]
+               (0x12, bytes.fromhex('2c01f30342020105')), (0x12, bytes.fromhex('2c01f303f1900111')), (0x12, bytes.fromhex('2c01f30310100102'))]
         self.assertEqual(self.allowed(*bad), [False] * len(bad))
+
+    def test_only_a_reading_of_a_diesel(self):
+        one = bytes.fromhex('2c10009e')
+        self.assertEqual(self.allowed((0x12, one), (0x12, one + b'\x00\x91' * 7)), [True, True])
+        bad = [(0x40, one), (0xDF, one), (0x12, one[:2]), (0x12, one[:3]), (0x12, one + b'\0'), (0x12, one + b'\x00\x91' * 8), (0x12, b'\x2c\xf0\x04'), (0x12, bytes.fromhex('2cf00201024807010203024402')), (0x12, b'\x21\xf0')]
+        self.assertEqual(self.allowed(*bad), [False] * len(bad))
+
+    def test_a_diesel_of_the_e_series(self):
+        """every value of an E60 535d's engine computer as BMW's own job reads it"""
+        want = {k: v for k, v in car_sim.BMW_SAYS.items()}
+        want = {'boost': (want['IPLAD'] - want['IPUMG']) / 1000, 'target': (want['SPLAD'] - want['IPUMG']) / 1000, 'power': want['IMOAK'] * want['INMOT'] / 7023.5,
+                **{k: want[n] for k, n in {'oil': 'ITOEL', 'coolant': 'ITKUM', 'battery': 'IUBAT', 'rpm': 'INMOT', 'intake': 'ITANS', 'speed': 'IVKMH', 'pedal': 'IFPWG', 'torque': 'IMOAK',
+                   'outside': 'ITUMG', 'manifold': 'IPLAD', 'ambient': 'IPUMG', 'altload': 'IGENL', 'charge': 'ITLAL', 'air': 'ILMKG', 'rail': 'IPRDR', 'fueltemp': 'ITKRS', 'inject': 'IMEIA',
+                   'exhaust': 'ITAVP1', 'catalyst': 'ITAVO', 'soot': 'IMRUP', 'filter': 'IPDIP',
+                   'batcur': 'IIBAT', 'battemp': 'ITBAT', 'soc': 'LADUNGSZUSTAND', 'health': 'SOH'}.items()}}
+        for lists in (True, False):
+            got, asked = {}, []
+            for part in (KEYS[:24], KEYS[24:]):
+                sim = car_sim.Car(10200, car_sim.E60)
+                sim.allow_lists = lists
+                (a,), _, out = self.live(sim, ['n %x 0 1' % sum(1 << KEYS.index(k) for k in part), 't 6500', 'g'])
+                self.assertEqual((a['which'], a['state'], a['grouped']), ('d60m57a0', 5, int(lists)), out)
+                got.update(a['v'])
+                asked += sim.sent
+                sim.close()
+            self.assertEqual(set(got), set(want))
+            for k, x in want.items():
+                self.assertAlmostEqual(got[k], x, delta=0.0006 + abs(x) * 1e-5, msg=k)
+            self.assertEqual({q[:2] for t, q in asked if t == 0x12 and q[0] not in (0x22, 0x1A)}, {b'\x2c\x10'})
+
+    def test_the_battery_sensor(self):
+        """charge and current out of BMW's blocks: about once a second each, the lists as quick as without them; a block the engine refuses, or never answers, is given up"""
+        bits = lambda *k: sum(1 << KEYS.index(x) for x in k)
+        old, rate = dict(car_sim.BLOCKS), {}
+        self.addCleanup(car_sim.BLOCKS.update, old)
+        for want in (bits('rpm', 'boost'), bits('rpm', 'boost', 'soc', 'batcur', 'battemp')):
+            sim = car_sim.Car(10200)
+            sim.delay = 0.04
+            (a, b), _, _ = self.live(sim, ['n %x 0 1' % want, 't 5000', 'g', 't 4000', 'g'])
+            rate[want] = b['rate']
+            asked = [q.hex() for _, q in sim.sent if q[0] == 0x22]
+            sim.close()
+        self.assertEqual([round(b['v'][k], 1) for k in ('soc', 'batcur', 'battemp')], [80.0, -9.6, -5.0])
+        self.assertTrue(all(6 <= asked.count(x) <= 10 for x in ('22402b', '22403b')), (asked.count('22402b'), asked.count('22403b')))
+        self.assertGreater(min(rate.values()), 0.8 * max(rate.values()), rate)
+        car_sim.BLOCKS.clear()
+        sim = car_sim.Car(10200)
+        (a,), _, out = self.live(sim, ['n %x 0 1' % bits('rpm', 'soc', 'batcur'), 't 6500', 'g'])
+        self.assertEqual((a['v'], a['state']), ({'rpm': 2140}, 5))
+        self.assertEqual([sum(q == bytes.fromhex(x) for _, q in sim.sent) for x in ('22402b', '22403b')], [1, 1])
+        self.assertIn('the engine has no 403B', out)
+        sim.close()
+        car_sim.BLOCKS.update({**old, 0x403B: bytes(8) + b'\x11' * 36})          # no capacity known: no charge, never a division by 0
+        sim = car_sim.Car(10200)
+        (a,), _, _ = self.live(sim, ['n %x 0 1' % bits('rpm', 'soc', 'batcur'), 't 6500', 'g'])
+        self.assertEqual((set(a['v']), a['state']), ({'rpm', 'batcur'}, 5))
+
+    def test_the_diesels_hud_values_come_more_often(self):
+        hud = 1 << KEYS.index('rpm') | 1 << KEYS.index('boost')
+        sim = car_sim.Car(10200, car_sim.E60)
+        sim.delay = 0.04
+        (a, b), _, _ = self.live(sim, ['n %x %x 1' % (sum(1 << KEYS.index(k) for k in ('oil', 'coolant', 'battery', 'intake', 'charge', 'rail', 'torque', 'speed')) | hud, hud), 't 6000', 'g', 't 2000', 'g'])
+        asked = [q for _, q in sim.sent if q[:2] == b'\x2c\x10'][-40:]
+        print('\ndiesel, 40 ms an answer: %.1f readings a second' % b['rate'], file=sys.stderr)
+        self.assertGreater(b['rate'], 14)
+        self.assertTrue(28 <= sum(q[2:4] == b'\x00\x9e' for q in asked) <= 32, [q.hex() for q in asked[-8:]])
+
+    def test_an_unknown_diesel_is_left_alone(self):
+        sim = car_sim.Car(10200, {0x12: ((0x4C99, 0x0010), ())})
+        (a,), _, _ = self.live(sim, ['n ff 0 1', 't 6500', 'g'])
+        self.assertEqual((a['state'], a['engine'], a['v']), (4, 0x4C990010, {}))
+        self.assertEqual({q[0] for _, q in sim.sent} - {0x22, 0x1A}, set())
 
     def live(self, sim, script):
         """[the state at each g]"""
@@ -215,6 +291,27 @@ class CarApp(unittest.TestCase):
         page = press(press(page, 'Clear faults of this unit'), 'Yes, clear')
         self.assertTrue(any('could not be saved' in r for r in page), page)
         self.assertEqual(cleared(), [0x12, 0x40])
+
+    def test_clear_on_a_diesel(self):
+        """the engine speed of an E60's diesel counts too"""
+        car, d = car_sim.Car(10200, car_sim.E60), tempfile.mkdtemp(prefix='carclear')
+        self.addCleanup(car.close)
+        p = subprocess.Popen([self.exe, CAT if os.path.isdir(CAT) else SRC, d], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+        self.addCleanup(lambda: (p.stdin.close(), p.wait(20), p.stdout.close()))
+
+        def do(*cmd):
+            p.stdin.write('\n'.join(cmd) + '\np\n')
+            return list(iter(lambda: p.stdout.readline().rstrip('\n'), '--'))
+        press = lambda rows, text: do('s %d' % next(i for i, r in enumerate(rows) if text in r), 'w')
+        cleared = lambda: [(t, q) for t, q in car.sent if q[0] == 0x14]
+        do()
+        page = press(do('s 0', 'w'), 'M57')
+        page = press(press(page, 'Clear faults of this unit'), 'Yes, clear')
+        self.assertTrue(any('engine is running' in r for r in page), page)
+        self.assertEqual(cleared(), [])
+        car.engine_off = True
+        press(press(page, 'Clear faults of this unit'), 'Yes, clear')
+        self.assertEqual(cleared(), [(0x12, b'\x14\xff\xff')])
 
     def test_whole_diagnosis(self):
         car = car_sim.Car(10200)

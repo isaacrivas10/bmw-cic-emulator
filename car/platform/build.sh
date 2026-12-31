@@ -3,6 +3,7 @@
 #   build/CicApps.so           the shim (shim.cpp): the ONLY file of ours HmiMain loads (goes to flash once, G2); car build
 #   build/CicApps-emu.so       the same + the RAM log /dev/shmem/cicapps-shim.log (emulator images and tests only)
 #   build/CicAppsCrash.so      NULL write in create() / build/CicAppsCrashHook.so NULL write in the boot hook: fault injection only
+#   build/hmi_map.h            the versions of HmiMain the shim knows (hmimap.py, hmi_versions.json)
 #   build/cicsup               the supervisor (cicsup.c)
 #   build/cicprobe             read-only helper of the installer and app scripts (cicprobe.c)
 #   build/CicApps.{imports,exports,dis,strings,relplt,dynamic,sections,sha256}  audit inputs (car/platform/audit_shim.py), from the unstripped car build
@@ -14,6 +15,7 @@ set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/../../emulator/paths.sh"
 mkdir -p "$HERE/build"
+python3 -I "$HERE/hmimap.py" --header > "$HERE/build/hmi_map.h"
 docker run --rm --platform linux/386 --entrypoint sh -v "$SDK:/sdk:ro" -v "$HERE:/w" bmw-cic-sh4-sdk:qnx632 -c '
 set -eu
 sh /usr/local/bin/setup-sdk.sh >/dev/null 2>&1

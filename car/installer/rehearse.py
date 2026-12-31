@@ -2,7 +2,7 @@
 """Installer rehearsal on an emulated car unit, exactly as on the car (car/installer/README.md, docs/research/INSTALLER-WORKLOG.md).
 EMULATOR ONLY: every connection goes to 127.0.0.1 forwards of the unit; the car is never on 127.0.0.1.
 
-  rehearse.py full [--tag R1] [--out DIR]    the test a flash write needs (CLAUDE.md P4), about 3 minutes: two fresh units at the same time, each
+  rehearse.py full [--tag R1] [--out DIR]    the test a flash write needs (CLAUDE.md P4), about 6 minutes: three fresh units, two at a time, each
      with its own guard report.  Only what a flash write can break; apps, their settings and hard disk updates have tests of their own.
      Everything the user does on the car is done with the user's own commands, `cic car ... --target emu:<unit>`:
      faults   `cic car install` not confirmed: nothing changed -> install.sh in a telnet shell without a backup receipt / with one that does not
@@ -11,8 +11,10 @@ EMULATOR ONLY: every connection goes to 127.0.0.1 forwards of the unit; the car 
      install  `cic car install --dry-run` writes nothing -> `cic car install` (INSTALL and POWER typed) -> again: nothing to do -> restart
               (`cic ctl reset`): the HMI, the supervisor and telnet are up -> uninstall.sh refuses with a backup from before the install ->
               `cic car uninstall` (REMOVE and POWER typed): the Plugins tree is as it was before the install
+     stick    the same without a cable, with the sticks of `cic usb install car hud` and `cic usb uninstall`: a damaged one, install, again before the
+              restart, again after it (the apps), removal
 Drives the emulator only through its public interfaces: the `cic run` process, the control socket (cic.control.Client), the forwarded
-ftp/telnet/ssh ports from the unit's target.env, `cic car`.  The units are deleted at the end.  After a pass of both on the
+ftp/telnet/ssh ports from the unit's target.env, `cic car`.  The units are deleted at the end.  After a pass of all on the
 same installer id, <tag>.json and car/installer/tested.txt carry that id: `cic car install` asks for it before a flash write.
 Results: <out>/<tag>.json + <tag>-*.txt (default out: var/runs/installer).
 """
@@ -45,13 +47,13 @@ class Rehearsal:
         cmd = [PY, '-m', 'cic', 'run', s.unit, '--headless', '--out', s.out] + (['--fresh'] if fresh else [])
         wait_for_slot()
         s.plog = open(os.path.join(s.out, '%s-cic-run.txt' % s.tag), 'a')
-        s.p = subprocess.Popen(cmd, stdout=s.plog, stderr=subprocess.STDOUT, env=dict(os.environ, CIC_BOOT_NETDELAY='20'))      # telnet up sooner
+        s.p = subprocess.Popen(cmd, stdout=s.plog, stderr=subprocess.STDOUT, env=dict(os.environ, CIC_BOOT_NETDELAY='20', CIC_COMBOX_START='0'))      # telnet up sooner; no second emulator
         end = time.time() + 5400
         while time.time() < end and s.p.poll() is None:
             time.sleep(1)
             try: st = json.loads(s.ctl('status'))
             except Exception: continue
-            if st.get('hmi_ready'): s.cfg = cictarget.config(); return True
+            if st.get('hmi_ready'): s.cfg = cictarget.config(); s.profile = cicunit.info(s.unit)['profile']; return True
         return False
     def ctl(s, line, timeout=600):
         """one control command (the same text `cic ctl` sends) -> its reply"""
@@ -234,7 +236,7 @@ def install(r):
     r.C('cic car install, INSTALL and POWER typed: preflight, HDD part, G2 window, verify, all shown on your computer', rc == 0 and 'flash verified' in o and 'ABORT' not in o and 'Restart the CIC yourself' in o,
         'rc %d, ' % rc + ' | '.join(l.strip() for l in o.splitlines() if 'window' in l or 'HMI version:' in l or 'REMOTE_HMI' in l)[:400])
     r.C('install: your computer\'s backup matched the live tree right before the window; the status app installed with the platform',
-        o.count('Plugins backup on your computer matches the live tree') == 2 and 'INFO  app status' in o, ' | '.join(l.strip() for l in o.splitlines() if 'backup on your computer' in l or 'app      ' in l)[:300])
+        o.count('Plugins backup matches the live tree') == 2 and 'INFO  app status' in o, ' | '.join(l.strip() for l in o.splitlines() if 'Plugins backup' in l or 'app      ' in l)[:300])
     rep = re.search(r'Report: (\S+)', o); rep = open(os.path.join(paths.ROOT, rep.group(1))).read() if rep else ''
     r.C('the report holds the entry for CIC-CHANGES.md, dated', re.search(r'==== entry for CIC-CHANGES.md ====\n## \d{4}-\d\d-\d\d \d\d:\d\d - ', rep) and '- Rollback:' in rep, rep[-160:].replace('\n', ' | '))
     rc, o = r.car('install-again', 'install', '--yes')
@@ -267,7 +269,57 @@ def files(rows):
     """the rows without the directories' own sizes (a directory may keep its grown size)"""
     return [x for x in rows if not x.startswith('d')] + [x.split()[0] + ' ' + x.split()[-1] for x in rows if x.startswith('d')]
 
-PARTS = {'faults': faults, 'install': install}
+STICK_APPS = ['car', 'hud']
+
+def result(r, secs=90):
+    """RESULT.TXT of the stick that is in, once the script has ended"""
+    end = time.time() + secs; o = ''
+    while time.time() < end:
+        o = r.sh('/bin/cat /mnt/umass*/RESULT.TXT 2>/dev/null').strip()
+        if o and 'eave the stick in' not in o: break
+        time.sleep(1)
+    return o
+
+def stick(r):
+    """the platform without a cable (payload/stick.sh): real FAT sticks, run by the car's own script launcher"""
+    from cic import usb
+    base = begin(r); hbp = r.sh('/mnt/EFS_RO/bin/ls -lR /mnt/HBpersistence')
+    made = os.path.join(r.out, 'made'); r.iid, files_ = usb.install_files(STICK_APPS, 'unit')
+    tar = 'CICAPPS/stage.tar'; bad = bytearray(files_[tar]); bad[len(bad) // 2] ^= 1
+    for name, fs in (('install', files_), ('damaged', {**files_, tar: bytes(bad)}), ('uninstall', usb.uninstall_files())):
+        os.makedirs(os.path.join(made, name), exist_ok=True); usb.write(os.path.join(made, name), fs, True)
+    def plug(name):
+        t = time.time(); a = r.ctl('stick ' + os.path.join(made, name)).strip()
+        o = result(r) if a == 'ok' else a; r.P('stick %s: %.0f s: %s' % (name, time.time() - t, o)); return o
+    def pull(name):
+        d = r.ctl('stick out').strip(); r.save(name, open(os.path.join(d, 'CICAPPS', 'LOG.TXT'), errors='replace').read() if os.path.isfile(os.path.join(d, 'CICAPPS', 'LOG.TXT')) else d); return d
+    o = plug('damaged'); ls = r.sh(NEW); pull('stick-damaged')
+    r.C('damaged stick: refused, nothing on the unit', 'NOT INSTALLED' in o and 'damaged' in o and ls.count('No such file') == 3, o[:160])
+    if 'NOT INSTALLED' not in o: return            # the launcher or the script does not work: the rest would only wait
+    o = plug('install'); d = pull('stick-install'); log = open(os.path.join(r.out, '%s-stick-install.txt' % r.tag)).read()
+    r.C('install stick: the platform is installed, step 1 of 2', 'STEP 1 OF 2 DONE' in o and 'flash verified' in log and 'ABORT' not in log, o[:200])
+    orig = os.path.join(paths.ROOT, cicunit.profile(r.profile)['firmware']['efs'], 'Hmi/data/ro/Plugins'); b = os.path.join(d, 'CICAPPS', 'BACKUP-1', 'Plugins')
+    tree = lambda t: {os.path.relpath(os.path.join(w, f), t).lower(): open(os.path.join(w, f), 'rb').read() for w, _, fs in os.walk(t) for f in fs}
+    r.C('before the flash the Plugins tree went to the stick, equal to the unit\'s, and matched right before the window', tree(b) == tree(orig) and len(tree(b)) > 0
+        and log.count('Plugins backup matches the live tree') == 2, '%d files' % len(tree(b)))
+    o = plug('install'); pull('stick-again'); ls = r.sh('cd /mnt/hbuser/cicapps/apps; /bin/echo *')
+    r.C('the stick again without a restart: no second flash write, no app yet', 'STEP 1 OF 2 DONE' in o and ls.split() == ['status'], '%s | %s' % (o[:80], ls.strip()))
+    r.C('restart: HMI menu back', r.ctl('reset', 300).strip() == 'ok')
+    r.C('the plugin started the supervisor', r.wait_sup('apps: scan complete', 120))
+    o = plug('install'); pull('stick-apps'); ap = r.sh('/mnt/hbuser/cicapps/bin/cicprobe apps')
+    r.C('the stick again after the restart: %s installed and declared' % ' '.join(STICK_APPS), o.startswith('DONE') and all('name="%s"' % n in ap for n in STICK_APPS + ['status']), o[:160])
+    r.C('no app starts at boot by itself (that is switched on only on the CIC)', 'No such file' in r.sh('/mnt/EFS_RO/bin/ls /mnt/hbuser/cicapps/apps/*/BOOT 2>&1'))
+    o = plug('uninstall'); pull('stick-uninstall'); ul = r.plugins(); ls = r.sh(NEW)
+    norm = lambda t: [l.split()[0] + ' ' + l.split()[4] + ' ' + l.split()[-1] if len(l.split()) > 5 else l.strip() for l in t.splitlines() if l.strip() and not l.startswith('total')]
+    r.C('removal stick: the Plugins tree is as before, nothing of ours on the hard disk', o.startswith('REMOVED') and files(norm(ul)) == files(norm(base)) and ls.count('No such file') == 3, o[:160])
+    names = lambda t: {l.split()[-1]: l.split()[4:] for l in t.splitlines() if l.startswith('-')}
+    a, b = names(hbp), names(r.sh('/mnt/EFS_RO/bin/ls -lR /mnt/HBpersistence'))
+    r.C('HBpersistence: only the launcher\'s copy of the stick\'s script changed', {k for k in {*a, *b} if a.get(k) != b.get(k)} == {'copie_scr.sh'}, str(sorted(k for k in {*a, *b} if a.get(k) != b.get(k))))
+    r.power_off(); g, gp = r.guard()
+    r.C('guard report: no FORBIDDEN write; two EFS_RO windows (install, removal), both ALLOWED', g['FORBIDDEN_TOTAL'] == 0 and len(g['efs_ro_windows']) == 2
+        and all(w['verdict'] == 'ALLOWED' for w in g['efs_ro_windows']), '%s windows %s' % (gp, [(w['verdict'], w['duration_ms'], w['detail']) for w in g['efs_ro_windows']]))
+
+PARTS = {'faults': faults, 'install': install, 'stick': stick}
 
 def run_part(a):
     r = Rehearsal(a)
@@ -282,6 +334,7 @@ def run_full(a):
     out = os.path.abspath(a.out) if a.out else os.path.join(paths.RUNS, 'installer'); os.makedirs(out, exist_ok=True)
     t0 = time.time(); ps = {}
     for c in PARTS:
+        while sum(p.poll() is None for p in ps.values()) >= 2: time.sleep(1)      # two at a time
         ps[c] = subprocess.Popen([PY, os.path.abspath(__file__), c, '--tag', '%s-%s' % (a.tag, c), '--out', os.path.join(out, c)])
     try: bad = [c for c, p in ps.items() if p.wait()]
     finally:
@@ -298,6 +351,8 @@ def run_full(a):
     if ok == n:                                  # the result that ships with the project (cic car install reads it)
         p = os.path.join(HERE, 'tested.txt')
         if iid not in open(p).read(): open(p, 'a').write('%s %s %d\n' % (iid, time.strftime('%Y-%m-%d'), n))
+        import stage
+        print(stage.apppkg.pack_prebuilt())
     print('%s full: %d/%d in %d s' % (a.tag, ok, n, time.time() - t0)); return 0 if ok == n else 1
 
 def main():

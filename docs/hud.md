@@ -51,8 +51,22 @@ We use **frame 1**, because only it has the street slot. BMW starts its own guid
 - **Text cannot be moved.** Each text area has its fixed place.
 - **Drawings can go anywhere on their canvas**, 126 x 126 points, x to the right, y down (proven: middle and four corners).
 - The canvas may overlap the texts around it (reported by m-zeb for an F11; not measured here). BMW keeps its arrows within 31 to 94.
-- These numbers are **this car's**, and other cars differ (an E60 has a single frame, and no unit area). They were the same before and
-  after one restart. Read them from the car, never hard-code them.
+- These numbers are **this car's**. They were the same before and after one restart. Read them from the car, never hard-code them.
+
+### Kinds of display
+
+BMW's navigation knows two kinds, chosen by the CIC's coding `GUIDING_KOMBI_HUD` (byte at +2948 of the renderer). Read from its code, which
+is the same in `1121A` and `1123S` (**proven** in the code; `createHUDInstancesForNavi` 0x089c8c98, the parts of the frame 0x089ccb60, the texts 0x089cbf9c):
+
+| | 2, "L6 Kombi HUD" | 1, "Rueko mit HUD" |
+|---|---|---|
+| Car | F13 (tested) | E60 (its owner's numbers from Pedro98XX: address `0x0102`; areas frame 1, street 2, distance 3, arrows 4 and 5) |
+| Unit | an area of its own | none, its number stays 0: BMW sends the distance and the unit as one text |
+| Frame 2 and 3 | yes | none, their numbers stay 0 |
+| Arrow | two areas in turn | the same, drawn by the same code |
+
+`car/apps/hud/hudlink.c` has a table with these two (`DISPLAYS`) and sends nothing to any other kind. Address and area numbers come from the car.
+Kind 1 is tested in the emulator only (`cic test hud-e60`), **not on a car**; which colour numbers it shows, and how, is not known.
 
 ## Commands
 
@@ -109,7 +123,7 @@ Breaking one of these restarts the CIC (screen and sound go, back within about a
 3. **Never open `mtp00-out`.** It hands out the messages meant for HmiMain; taking one means HmiMain misses it.
 4. **Put a time limit on every send**, and after one failure never send again: stay connected and idle.
 5. **Stay away while BMW is guiding.** The areas are shared. `hudread` shows whether a route is active.
-6. **Only the functions above, only areas 1 to 6.**
+6. **Only the functions above, only the areas of frame 1.**
 
 The HUD's replies do not seem to be a problem: the emulated HmiMain survived the four kinds we tried, and none showed up in the car's
 HmiMain trace.
@@ -129,7 +143,7 @@ HmiMain trace.
 
 `hudread` looks in the navigation app's memory for BMW's renderer object: 3684 bytes, recognised by three table addresses at +0, +24 and
 +76. It first checks a few bytes of the app's code, so another program or version is refused. The offsets are in `hudread_decode.py`. They
-were published for `1123B` and are proven here on `1123S`; any other version has to be checked first.
+were published for `1123B` and are proven here on `1123S`. `1121A` (E60) has the same code at the same addresses; any other version has to be checked first.
 
 ## Running a test on the car
 

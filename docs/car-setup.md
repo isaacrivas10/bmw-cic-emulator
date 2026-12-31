@@ -158,6 +158,34 @@ Each boot consumes one entropy pool (the unit has no random source). `cic car ss
 (`car/tools/SSH-HANDOFF.md`, proven on the car 2026-12-16; this command itself is untested on a car). No flash write, no boot hook: after a restart sshd is gone, run it again. Files that are
 there already are kept.
 
+## Without a cable: E-series
+
+E-series cars have only D-CAN at the OBD port, no Ethernet: no FTP, no telnet, so `cic car` does not reach them. There the CIC runs the
+installer from a USB stick. A clone is enough, no SDK and no Docker: the compiled files ship in `car/prebuilt.tar.gz`.
+
+```sh
+git clone https://github.com/isaacrivas10/bmw-cic-emulator && cd bmw-cic-emulator
+python3 -m venv .venv && .venv/bin/pip install -e .
+.venv/bin/cic usb uninstall /Volumes/STICK2 --accept-fs0p5-write           # first the way back: the removal stick
+.venv/bin/cic usb install /Volumes/STICK1 car hud --accept-fs0p5-write     # the platform, then the Car and HUD apps
+```
+
+Both take a FAT32 stick or a file name ending in `.zip`. `README.txt` on each stick says what to do in the car: put it into the USB port in the glovebox
+once the CIC has been running for a minute, wait, read `RESULT.TXT`. The install takes two rounds: the platform with the status app, a restart by you, then the
+same stick again for the other apps, which it installs only when the platform came up. `install.sh` and its checks are the same as over the cable.
+
+What is different from the cable:
+
+- **Backup:** the `Plugins/` tree goes to the stick (`CICAPPS/BACKUP-1`), compared file by file, and must match the unit right before the flash is written.
+- **Go-ahead:** there is no keyboard. Plugging the stick in is the go-ahead.
+- **Flash:** besides our three files, the car itself stores each stick's script in `/mnt/HBpersistence/copie_scr.sh` (`car/usb/README.md`).
+- **Rescue:** the removal stick instead of `cic car rescue`. BMW's launcher starts with telnet (one second before it in the log of 2026-12-22) and ignores a stick in its
+  first 10 s. It does not need the HMI: in the emulator the plugin goes with a dead and with a frozen HMI (`cic test rescue-crash-stick rescue-freeze-stick`).
+  If the CIC restarts before that time at every start, neither telnet nor a stick helps.
+- **No sshd**, and no apps that hold a private key (Android Auto).
+
+Proven in the emulator with BMW's own launcher and a FAT stick, on the software of an F13 and of an E60; untested on a car.
+
 ## Uninstall
 
 `cic car uninstall` (first with `--dry-run`) takes a fresh snapshot, then runs `uninstall.sh`, which checks the backup, sets the kill switch, removes the `APP`

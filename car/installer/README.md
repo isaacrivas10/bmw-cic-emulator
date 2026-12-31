@@ -55,6 +55,7 @@ hard disk needs none.
 | `payload/install.sh` | on the unit: preflight (P1 identity check of the running HmiMain, read-only; `REMOTE_HMI`; free space; your computer's backup matches the live `Plugins/` tree), the HDD part (platform, `etc/version`, the staged apps), the backup check again, the G2 window, verify, the `CIC-CHANGES.md` entry to paste |
 | `payload/uninstall.sh` | the backup check, kill switch, the G2 removal of `Plugins/APP` (one window), the HDD tree (`--keep-hdd`, `--remove-sshd`) |
 | `payload/verify.sh` | the installed state (`--static` without the runtime checks) |
+| `payload/stick.sh` | the same install and removal from a USB stick, for cars without Ethernet at the OBD port (`docs/car-setup.md` "Without a cable"): the backup goes to the stick, the other apps follow after the restart |
 | `payload/lib.sh` | shared helpers: fixed paths, `act` (every change goes through it, so `--dry-run` prints exactly what would run), the G2 window |
 | `build.sh`, `build-sshd.sh`, `sshd_config` | the platform build (SDK container) and the sshd bundle |
 | `rescue.py` | on your computer (`cic car rescue`): removes the plugin over telnet when the HMI dies or keeps restarting because of it; `--check` only measures (`cic test rescue-crash rescue-freeze`) |
@@ -73,7 +74,7 @@ ksh /mnt/hbuser/cicapps-stage/verify.sh                 # after your reboot
 ```
 
 Options of `install.sh`: `--dry-run`, `--no-flash` (HDD part only), `--no-sshd`, `--replace-authorized-keys`. `-y` pre-answers the two
-confirmations; it exists for emulated units only (`cic car install --yes` refuses the car). `car/tools/connect.py` refuses to send `install.sh`/`uninstall.sh` other than
+confirmations: for emulated units (`cic car install --yes` refuses the car) and for `stick.sh`, where there is no keyboard. `car/tools/connect.py` refuses to send `install.sh`/`uninstall.sh` other than
 with `--dry-run`; `cic car` sends these two as fixed text past the guard, and on the car only from a terminal where you answer.
 
 ## The G2 window

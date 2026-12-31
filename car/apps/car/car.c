@@ -51,6 +51,7 @@ static void conf_load(void)
     while (f && fgets(l, sizeof l, f)) {
         if (sscanf(l, "%7s %15s", what, key) != 2 || l[0] == '#') continue;
         if (!strcmp(what, "units")) { Units h, k; memset(&h, 0, sizeof h); memset(&k, 0, sizeof k); if (sscanf(l, "%*s %d %d %d %d %d %d %d %d", &h.temp, &h.dist, &h.press, &h.power, &h.torque, &k.temp, &k.dist, &k.press) == 8) { U_heard = h; U_file = k; } continue; }
+        if (!strcmp(what, "engine")) { for (i = 0; i < NENGINES; i++) if (!strcmp(ENGINES[i].name, key)) engine_now = i; continue; }
         if (!strcmp(what, "band")) { P.band = atoi(key) == 1; continue; }
         if (!strcmp(what, "maxrpm")) { i = atoi(key); if (i >= RPM_LOW && i <= RPM_HIGH) P.rpm_max = i; continue; }
         for (i = 0; i < NV && strcmp(V[i].key, key); i++) ;
@@ -61,10 +62,10 @@ static void conf_load(void)
     }
     if (f) fclose(f);
     units_start();
-    if (!P.rpm_max) for (i = 0; i < NV; i++) if (V[i].did == RPM_DID) P.rpm_max = (int)V[i].warn;
+    if (!P.rpm_max) P.rpm_max = (int)V[RPM].warn;
     if (!seen) P.on = 0xff;                      /* the first eight */
-    if (!styled) for (i = 0; i < NV; i++) P.style[i] = V[i].did == RPM_DID ? S_LIGHTS : !strcmp(V[i].key, "boost") ? S_DIAL : S_TILE;
-    P.hud &= P.on;
+    if (!styled) for (i = 0; i < NV; i++) P.style[i] = i == RPM ? S_LIGHTS : !strcmp(V[i].key, "boost") ? S_DIAL : S_TILE;
+    P.on &= offered_bits(); P.hud &= P.on;
 }
 static void conf_save(void)
 {
@@ -72,7 +73,7 @@ static void conf_save(void)
     for (pass = 0; pass < 2; pass++) {           /* a new file, then its name; in place where rename is missing (emulator) */
         if (!(f = fopen(pass ? CONF : CONF ".tmp", "w"))) break;
         fprintf(f, "# written by the Car app: ticked values, which of them the head-up display shows, and how each is shown (as: 0 tile, 1 dial, 2 graph, 3 dial and shift lights)\n");
-        fprintf(f, "maxrpm %d\nband %d\n", P.rpm_max, P.band);
+        fprintf(f, "engine %s\nmaxrpm %d\nband %d\n", ENGINES[engine_now].name, P.rpm_max, P.band);
         if (U_heard.temp) fprintf(f, "units %d %d %d %d %d %d %d %d\n", U_heard.temp, U_heard.dist, U_heard.press, U_heard.power, U_heard.torque, U_file.temp, U_file.dist, U_file.press);
         for (i = 0; i < NV; i++) { if (P.on >> i & 1) fprintf(f, "on %s\n", V[i].key); if (P.hud >> i & 1) fprintf(f, "hud %s\n", V[i].key); fprintf(f, "as %s %d\n", V[i].key, P.style[i]); }
         if (fclose(f)) break;
@@ -173,7 +174,7 @@ static void hud(HudFeed *f, const Shown *p)
     HudScene s; char t[40], n[16]; int i, a = -1, b = -1, w;
     memset(&s, 0, sizeof s);
     for (i = 0; i < NV; i++) if (p->hud >> i & 1) { if (a < 0) a = i; else if (b < 0) b = i; }
-    for (i = 0; p->band && i < NV; i++) if (V[i].did == RPM_DID && p->hud >> i & 1 && i != a) { b = a; a = i; }      /* the band is the picture, the other one the line above */
+    for (i = 0; p->band && i < NV; i++) if (i == RPM && p->hud >> i & 1 && i != a) { b = a; a = i; }      /* the band is the picture, the other one the line above */
     if (a >= 0 && p->live.now[a] != NOVAL) {
         double k = (p->live.now[a] - V[a].lo) / (value_top(a, p->rpm_max) - V[a].lo);
         s.visible = 1; k = k < 0 ? 0 : k > 1 ? 1 : k;
@@ -181,7 +182,7 @@ static void hud(HudFeed *f, const Shown *p)
         hud_text(s.unit, 6, V[a].unit[0] == 127 ? (V[a].unit[1] == 'F' ? "\xc2\xb0" "F" : V[a].unit[1] ? "\xc2\xb0" "C" : "\xc2\xb0") : V[a].unit);
         if (b >= 0 && p->live.now[b] != NOVAL) { value_text(n, b, p->live.now[b]); snprintf(t, sizeof t, "%s %s%s", V[b].name, n, V[b].unit[0] == 127 ? "\xc2\xb0" : ""); hud_text(s.street, 22, t); }
         else hud_text(s.street, 22, V[a].name);
-        if (p->band && V[a].did == RPM_DID) { for (i = 0; i < NV && strcmp(V[i].key, "gear"); i++) ;
+        if (p->band && a == RPM) { for (i = 0; i < NV && strcmp(V[i].key, "gear"); i++) ;
             revband(&s, p->live.now[a], p->rpm_max, value_top(a, p->rpm_max), i < NV && p->live.now[i] != NOVAL ? (int)p->live.now[i] : -1); hudfeed_put(f, &s); return; }
         w = (int)(k * 16 + 0.5) * 4;             /* sixteen steps */
         { static const unsigned char base[8] = { 31, 84, 95, 84, 95, 88, 31, 88 }; s.poly[0].n = 4; memcpy(s.poly[0].xy, base, 8); s.npoly = 1; }
@@ -205,9 +206,16 @@ static void *feeder(void *arg)
 /* the rev band shows the gear, ticked or not */
 static unsigned long long with_band(void)
 {
-    int i; unsigned long long b = 0, rpm = 0;
-    for (i = 0; i < NV; i++) { if (V[i].did == RPM_DID) rpm = 1ULL << i; if (!strcmp(V[i].key, "gear")) b = 1ULL << i; }
-    return P.band && P.hud & rpm ? b : 0;
+    int i; unsigned long long b = 0;
+    for (i = 0; i < NV; i++) if (!strcmp(V[i].key, "gear")) b = 1ULL << i;
+    return P.band && P.hud >> RPM & 1 ? b & offered_bits() : 0;
+}
+/* another engine computer than the last time: its values, its scales.  What was ticked and it has too stays */
+static void engine_new(int e)
+{
+    pthread_mutex_lock(&shown_mu); engine_now = e; units_set(&U); pthread_mutex_unlock(&shown_mu);
+    P.on &= offered_bits(); P.hud &= P.on; P.rpm_max = (int)V[RPM].warn; P.edit = 0; P.detail = -1; P.sel = 0;
+    printf("CAR ENGINE %s on=%llx\n", ENGINES[e].name, P.on); conf_save(); g_fresh = 1; memset(&D, 0xff, sizeof D);
 }
 static int plain(void) { int i; for (i = 0; i < NV; i++) if (P.on >> i & 1 && P.style[i] != S_TILE) return 0; return 1; }
 static void press(BdApp *app)
@@ -216,12 +224,12 @@ static void press(BdApp *app)
     if (P.tab == T_LIVE && P.detail >= 0) {
         v = P.detail;
         if (P.sel == 0) {                         /* engine speed: off, bar, rev band */
-            if (V[v].did != RPM_DID) P.hud ^= 1ULL << v;
+            if (v != RPM) P.hud ^= 1ULL << v;
             else if (!(P.hud >> v & 1)) { P.hud |= 1ULL << v; P.band = 0; } else if (!P.band) P.band = 1; else { P.hud ^= 1ULL << v; P.band = 0; }
             conf_save();
         }
         else if (P.sel == 1) { P.style[v] = (unsigned char)((P.style[v] + 1) % styles(v)); conf_save(); printf("CAR STYLE %s %d\n", V[v].key, P.style[v]); }
-        else if (V[v].did == RPM_DID && P.sel == ROW_RPM) { static int before; if (!P.edit) before = P.rpm_max; else if (before != P.rpm_max) conf_save(); P.edit = !P.edit; printf("CAR MAX RPM %d %s\n", P.rpm_max, P.edit ? "turn" : "kept"); }
+        else if (v == RPM && P.sel == ROW_RPM) { static int before; if (!P.edit) before = P.rpm_max; else if (before != P.rpm_max) conf_save(); P.edit = !P.edit; printf("CAR MAX RPM %d %s\n", P.rpm_max, P.edit ? "turn" : "kept"); }
         else live_reset(v);
     } else if (P.tab == T_LIVE) { if ((v = tile_value(&P, P.sel)) >= 0) { P.detail = v; P.sel = 0; } }
     else if (P.tab == T_FAULTS) { if (app && P.sel < P.nfault) { printf("CAR PRESS %s\n", P.fault[P.sel]); bd_select(app, P.sel); P.sel = 0; } }
@@ -254,6 +262,7 @@ int main(void)
         live_need(P.on, P.hud | with_band(), S->focus);        /* on every page: only a reading of the faults needs the line for itself (live_yield) */
         if (units_poll(&U)) { U_heard = U; pthread_mutex_lock(&shown_mu); units_set(&U); pthread_mutex_unlock(&shown_mu); units_log("changed"); conf_save(); g_fresh = 1; memset(&D, 0xff, sizeof D); }
         live_get(&P.live);
+        if (P.live.which >= 0 && P.live.which != engine_now) engine_new(P.live.which);
         if (Q.hud != P.hud || Q.band != P.band || Q.rpm_max != P.rpm_max) { pthread_mutex_lock(&shown_mu); Q.hud = P.hud; Q.band = P.band; Q.rpm_max = P.rpm_max; pthread_mutex_unlock(&shown_mu); }
         { char b[48]; const char *t = live_word(&P, b, sizeof b); status(P.live.rec ? "recording" : app && !bd_idle(app) ? "reading faults" : *t ? t : "ready"); }
         if (S->focus != was) { was = S->focus; noscreen = 0; g_fresh = 1; memset(&D, 0xff, sizeof D); printf("CAR focus %u\n", was); if (!was && P.edit) { P.edit = 0; conf_save(); } }

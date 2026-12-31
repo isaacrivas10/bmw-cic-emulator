@@ -14,7 +14,8 @@ HmiMain) against its rules (car/platform/README.md, CLAUDE.md G2 and G2b):
   4. strings: no flash / persistence / boot-configuration word; no /dev path at all; /mnt only in the fixed launcher and PATH
   5. source: the car build has no RAM log (no open/write); every loop in a handler is bounded by a constant (CICAPPS_MAX,
      APPSET_MAX, NCMP, 16) or a size argument; no while/goto outside the emulator-only RAM log; the fault-injection writes only
-     under SHIM_CRASH / SHIM_CRASH_HOOK
+     under SHIM_CRASH / SHIM_CRASH_HOOK; no address of HmiMain but its start: all others come from the table of versions (hmimap.py),
+     and build/hmi_map.h is that table
   6. CicApps.xml and CicApps.manifest agree with the shim's ids and the plugin directory
 Inputs written by car/platform/build.sh: build/CicApps.{imports,exports,dis,strings,relplt,dynamic,sections,sha256}.  Read-only.  Exit 0 = PASS."""
 import os, re, sys
@@ -189,6 +190,9 @@ C('every for loop is bounded by a constant or a size argument', fors and not bad
 tk = re.search(r'#define TICK_MS (\d+)', code)
 C('the tick runs at most once a second', tk and int(tk.group(1)) >= 1000 and len(re.findall(r'&tick, TICK_MS', car)) == len(re.findall(r'&tick\b', car)) == 2)
 C('fault-injection writes only under SHIM_CRASH / SHIM_CRASH_HOOK', len(re.findall(r'\*\(volatile int\*\)0 = 1', code)) == 2 and '*(volatile int*)0' not in car)
+C('no address of HmiMain in the source but its start (0x08040000)', set(re.findall(r'0x0[89][0-9a-fA-F]{6}\b', car)) == {'0x08040000'})
+import hmimap
+C('build/hmi_map.h is the table hmi_versions.json (%s)' % ', '.join(hmimap.load()), open(os.path.join(B, 'hmi_map.h')).read() == hmimap.header() + '\n')
 C('no property is ever set on an Open button (the first component, where the HMI puts the focus)', not re.search(r'props?\(app, *(p|P10|P30)\.cmp_open', car))
 C('no open()/write() in the car build source (the RAM log is emulator-only)', not re.search(r'\b(open|write)\s*\(', car))
 

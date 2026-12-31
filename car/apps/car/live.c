@@ -1,5 +1,7 @@
-/* live.c -- see live.h.  Requests: 22 (read), and 2C 03 / 2C 01 for the temporary list (prepare.sh, the only ones let through).
- * Each value is read alone once: one the engine does not have never spoils a list.  Lists of eight in F303 and F302; refused: one by one.
+/* live.c -- see live.h.  Requests: 22 (read), and 2C 03 / 2C 01 for the temporary list, or 2C 10 (read) on a KWP engine (engines.h; prepare.sh lets only
+ * these through).
+ * Each value is read alone once: one the engine does not have never spoils a list.  Lists of eight in F303 and F302; refused: one by one.  A KWP engine needs no lists.
+ * Values out of a block (engines.h, `at`): the block is asked alone, once a second, whatever the lists do.
  * When all do not fit into one list and the head-up display shows something, its values are the first list, read QUICK times as often as the rest. */
 #include <pthread.h>
 #include <stdio.h>
@@ -19,6 +21,7 @@
 #define LINGER_MS 30000u                         /* nobody looking any more: the line stays open this long, a new call takes seconds */
 #endif
 #define REC_MAX_KB 30000
+#define BLOCK_MS 1000                            /* a block of the battery sensor: from one reading to the next */
 typedef unsigned long long Bits;
 
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER, bus = PTHREAD_MUTEX_INITIALIZER;
@@ -26,7 +29,8 @@ static pthread_t th; static volatile int quit, yield_; static int held;
 static Live L; static Bits need_shown, need_hud, rec_want, rec_what; static int page_; static volatile unsigned count_;
 static float hist[NV][HIST]; static int hist_n, hist_at; static unsigned hist_t;
 static CicFwMoip M; static unsigned route; static int is_open;
-static signed char have[NV];                     /* 0 not tried in this session, 1 the engine has it, -1 not */
+static int eng; static const Read *R;             /* the engine on the line: ENGINES[eng], its values */
+#define KWP (ENGINES[eng].how == 'K')
 static FILE *rec; static unsigned rec_t0, rec_flushed;
 
 static unsigned ms(void) { return cicfw_clock_ms(); }
@@ -55,18 +59,22 @@ static int nap(unsigned n) { unsigned t = ms(); while (!quit && !yield_ && ms() 
 
 static int connect_(void)                        /* 1: the engine we know answers */
 {
-    static const unsigned char who[3] = { 0x22, 0xf1, 0x50 }; char note[300]; unsigned char a[512]; unsigned n = 0; unsigned long id; int r;
+    static const unsigned char who[3] = { 0x22, 0xf1, 0x50 }, who_kwp[2] = { 0x1a, 0x80 }; char note[300], how = 'U'; unsigned char a[512]; unsigned n = 0; unsigned long id = 0; int r;
     pthread_mutex_lock(&bus); held = 1;
     if (yield_ || quit) { disconnect(); return 0; }
     set_state(L_CONNECTING);
     r = cicfw_moip_open_auto(&M, 0, &route, 4000, note, sizeof note);       /* the CIC says hello within 10 ms, or not at all (car, 2026-12-23): then a new try is quicker than waiting */
     printf("CAR LIVE open %d %s\n", r, note);
     if (r) { held = 0; pthread_mutex_unlock(&bus); set_state(L_NO_SERVICE); return 0; }
-    is_open = 1; memset(have, 0, sizeof have);
+    is_open = 1;
     r = ask(who, 3, a, &n, 1500);
-    if (r || n < 6) { disconnect(); set_state(L_NO_ENGINE); return 0; }
-    id = (unsigned long)a[3] << 16 | a[4] << 8 | a[5];
-    if (id != ENGINE_INDEX) { pthread_mutex_lock(&mu); L.engine = id; pthread_mutex_unlock(&mu); disconnect(); set_state(L_OTHER_ENGINE); return 0; }
+    if (!r && n >= 6) id = (unsigned long)a[3] << 16 | a[4] << 8 | a[5];
+    else if (r >= 0) { how = 'K'; r = ask(who_kwp, 2, a, &n, 1500); if (!r && !engine_kwp_id(a, n, &id)) r = 1; }      /* the E-series does not know that question */
+    if (r || !id) { disconnect(); set_state(L_NO_ENGINE); return 0; }
+    if ((r = engine_find(how, id)) >= 0) {
+        eng = r; R = ENGINES[eng].r; pthread_mutex_lock(&mu); L.which = eng; pthread_mutex_unlock(&mu);
+        printf("CAR LIVE engine %s (%lX)\n", ENGINES[eng].name, id);
+    } else { pthread_mutex_lock(&mu); L.engine = id; pthread_mutex_unlock(&mu); disconnect(); set_state(L_OTHER_ENGINE); return 0; }
     return 1;
 }
 static double number(const unsigned char *p, int bytes)
@@ -82,21 +90,20 @@ typedef struct { unsigned did; int bytes, ok; double v; } Item;
 static Item it[2 * NV + 1]; static int ni, nquick, listed;             /* the first nquick are the head-up display's */
 static struct { int from, n; } rq[2 * NV + 1]; static int nrq, nfast, turn, next_;     /* the requests of a whole round; the first nfast hold the quick ones */
 static signed char grouped = 1;
-static int size_of(unsigned did) { int i; for (i = 0; i < NV; i++) if (BASE[i].did == did || BASE[i].diff == did) return abs(BASE[i].bytes); return 2; }
+static int size_of(unsigned did) { int i; for (i = 0; i < NV; i++) if (R[i].did == did || R[i].diff == did) return abs(R[i].bytes); return 2; }
 static void item(unsigned did, int bytes) { int i; for (i = 0; i < ni; i++) if (it[i].did == did) return; it[ni].did = did; it[ni].bytes = bytes; it[ni].ok = 0; ni++; }
 static int find(unsigned did) { int i; for (i = 0; i < ni; i++) if (it[i].did == did) return i; return -1; }
 static int single(int i)
 {
-    unsigned char q[3], a[512]; unsigned n = 0; int r;
-    q[0] = 0x22; q[1] = it[i].did >> 8; q[2] = it[i].did;
-    r = ask(q, 3, a, &n, 700);
-    if (!r && (int)n >= 3 + it[i].bytes) { it[i].v = number(a + 3, it[i].bytes); it[i].ok = 1; } else it[i].ok = r == 1 || !r ? -1 : 0;
+    unsigned char q[8], a[512]; unsigned n = 0; int r, at, k = engine_ask(eng, &it[i].did, 1, q, &at);
+    r = ask(q, k, a, &n, 700);
+    if (!r && (int)n >= at + it[i].bytes) { it[i].v = number(a + at, it[i].bytes); it[i].ok = 1; } else it[i].ok = r == 1 || !r ? -1 : 0;
     return r < 0 ? -1 : 0;
 }
 static void items(Bits b)
 {
     int i;
-    for (i = 0; i < NV; i++) if (b >> i & 1) { item(BASE[i].did, abs(BASE[i].bytes)); if (BASE[i].diff) item(BASE[i].diff, size_of(BASE[i].diff)); if (BASE[i].times) item(BASE[i].times, size_of(BASE[i].times)); }
+    for (i = 0; i < NV; i++) if (b >> i & 1 && R[i].did && !R[i].at) { item(R[i].did, abs(R[i].bytes)); if (R[i].diff) item(R[i].diff, size_of(R[i].diff)); if (R[i].times) item(R[i].times, size_of(R[i].times)); }
 }
 /* it[] -> rq[]: the first list holds the quick ones, and of the others only what the second has no room for */
 static void requests(void)
@@ -104,7 +111,7 @@ static void requests(void)
     int i, first = !nquick || ni <= 8 ? 8 : nquick > ni - 8 ? nquick : ni - 8;
     if (first > 8) first = 8;
     for (i = nrq = 0; i < ni; i += rq[nrq++].n) {
-        int most = grouped <= 0 || nrq > 1 ? 1 : nrq ? 8 : first;
+        int most = grouped <= 0 || (nrq > 1 && !KWP) ? 1 : nrq ? 8 : first;
         rq[nrq].from = i; rq[nrq].n = ni - i < most ? ni - i : most;
     }
     for (nfast = 0; nfast < nrq && rq[nfast].from < nquick; nfast++) ;
@@ -115,7 +122,7 @@ static int plan(Bits want, Bits quick)
 {
     static signed char known[2 * NV + 1]; static unsigned kdid[2 * NV + 1]; static int nk; int i, k, j, r; unsigned n; unsigned char q[36], a[512];
     if (!listed) nk = 0;                          /* a new connection */
-    ni = 0; item(RPM_DID, 2); items(quick); nquick = quick ? ni : 0; items(want);
+    ni = 0; item(R[RPM].did, 2); items(quick); nquick = quick ? ni : 0; items(want);
     for (i = 0; i < ni; i++) {
         for (k = 0; k < nk && kdid[k] != it[i].did; k++) ;
         if (k == nk) { if (single(i)) return -1; if (!it[i].ok) return 1; kdid[nk] = it[i].did; known[nk++] = it[i].ok; if (it[i].ok < 0) printf("CAR LIVE the engine has no %04X\n", it[i].did); }
@@ -124,7 +131,7 @@ static int plan(Bits want, Bits quick)
     for (i = j = r = 0; i < ni; i++) if (it[i].ok > 0) { r += i < nquick; it[j++] = it[i]; }
     ni = j; nquick = r; listed = 1;
     requests();
-    for (j = 0; grouped > 0 && j < nrq && j < 2; j++) {
+    for (j = 0; grouped > 0 && !KWP && j < nrq && j < 2; j++) {
         i = rq[j].from; q[0] = 0x2c; q[1] = 3; q[2] = 0xf3; q[3] = j ? 2 : 3;
         if ((r = ask(q, 4, a, &n, 700)) < 0) return -1;
         q[1] = 1;
@@ -138,6 +145,14 @@ static int plan(Bits want, Bits quick)
 static int fetch(int j)                          /* 0 fine, 1 make the plan again, -1 lost */
 {
     unsigned char q[3], a[512]; unsigned n = 0, at = 3; int i = rq[j].from, k, r;
+    if (grouped > 0 && KWP) {
+        unsigned did[KWP_AT_ONCE]; unsigned char w[2 + 2 * KWP_AT_ONCE]; int first;
+        for (k = 0; k < rq[j].n; k++) did[k] = it[i + k].did;
+        k = engine_ask(eng, did, rq[j].n, w, &first); at = first;
+        if ((r = ask(w, k, a, &n, 700)) != 0) { if (r == 1 && rq[j].n > 1) { grouped = -1; printf("CAR LIVE refuses several at once: one by one\n"); } return r < 0 ? -1 : 1; }
+        for (k = 0; k < rq[j].n; k++) { if (at + it[i + k].bytes > n) return 1; it[i + k].v = number(a + at, it[i + k].bytes); at += it[i + k].bytes; }
+        return 0;
+    }
     if (grouped <= 0 || j > 1) return single(i);
     q[0] = 0x22; q[1] = 0xf3; q[2] = j ? 2 : 3;
     if ((r = ask(q, 3, a, &n, 700)) != 0) return r < 0 ? -1 : 1;
@@ -152,6 +167,35 @@ static int round_(int whole, int *all)
     *all = !some;
     if (some && ++turn >= QUICK) { turn = 0; if ((r = fetch(next_))) return r; if (++next_ >= nrq) { next_ = nfast; *all = 1; } }
     return 0;
+}
+
+/* ---- blocks: 22 number, many values in one answer ---- */
+static struct { unsigned did, asked; int n, bad; unsigned char a[64]; } bl[4]; static int nbl;       /* n: bytes of the answer, 0 none yet; bad: refused, or silent three times: not asked again */
+static int block_of(unsigned did) { int i; for (i = 0; i < nbl; i++) if (bl[i].did == did) return i; return -1; }
+/* at most one a round: the one that is due longest.  -1 lost */
+static int blocks(Bits want)
+{
+    unsigned t = ms(), n = 0; int i, k, r, best = -1; unsigned char q[3], a[512];
+    for (i = 0; i < NV; i++) if (want >> i & 1 && R[i].at) {
+        if ((k = block_of(R[i].did)) < 0) { if (nbl == (int)(sizeof bl / sizeof bl[0])) continue; k = nbl++; memset(&bl[k], 0, sizeof bl[k]); bl[k].did = R[i].did; bl[k].asked = t - BLOCK_MS; }
+        if (bl[k].bad < 3 && t - bl[k].asked >= BLOCK_MS && (best < 0 || (int)(bl[k].asked - bl[best].asked) < 0)) best = k;
+    }
+    if (best < 0) return 0;
+    q[0] = 0x22; q[1] = bl[best].did >> 8; q[2] = bl[best].did;
+    r = ask(q, 3, a, &n, 700); bl[best].asked = t; bl[best].n = 0;
+    if (r < 0) return -1;
+    if (r && (bl[best].bad += r == 1 ? 3 : 1) >= 3) printf("CAR LIVE the engine has no %04X\n", bl[best].did);
+    if (!r) { bl[best].bad = 0; bl[best].n = n < sizeof bl[best].a ? (int)n : (int)sizeof bl[best].a; memcpy(bl[best].a, a, bl[best].n); }
+    return 0;
+}
+static double of_block(const Read *r)
+{
+    int k = block_of(r->did); double v;
+    if (k < 0 || bl[k].n < r->at + abs(r->bytes) || bl[k].n <= r->of) return NOVAL;
+    v = number(bl[k].a + r->at, r->bytes);
+    if (r->sign && v >= 128) v = 128 - v;
+    if (r->of) { if (!bl[k].a[r->of]) return NOVAL; v /= bl[k].a[r->of]; }
+    return v * r->mul + r->add;
 }
 
 /* ---- recording ---- */
@@ -189,14 +233,15 @@ static void take_round(Bits want, int all)
     double v[NV]; unsigned t = ms(); int i, a, b;
     for (i = 0; i < NV; i++) {
         v[i] = NOVAL;
-        if (!(want >> i & 1) || (a = find(BASE[i].did)) < 0 || it[a].ok <= 0) continue;
+        if (want >> i & 1 && R[i].at) { v[i] = of_block(&R[i]); continue; }
+        if (!(want >> i & 1) || !R[i].did || (a = find(R[i].did)) < 0 || it[a].ok <= 0) continue;
         /* power: torque of the slow list times an engine speed read later would be wrong: it waits until both are read again */
-        if (!all && BASE[i].times && a >= rq[nfast - 1].from + rq[nfast - 1].n) { v[i] = L.now[i]; continue; }
+        if (!all && R[i].times && a >= rq[nfast - 1].from + rq[nfast - 1].n) { v[i] = L.now[i]; continue; }
         v[i] = it[a].v;
-        if (BASE[i].bytes < 0 && v[i] >= (double)(1UL << (8 * -BASE[i].bytes - 1))) v[i] -= (double)(1UL << (8 * -BASE[i].bytes));
-        if (BASE[i].diff) { if ((b = find(BASE[i].diff)) < 0 || it[b].ok <= 0) { v[i] = NOVAL; continue; } v[i] -= it[b].v; }
-        if (BASE[i].times) { if ((b = find(BASE[i].times)) < 0 || it[b].ok <= 0) { v[i] = NOVAL; continue; } v[i] *= it[b].v; }
-        v[i] = v[i] * BASE[i].mul + BASE[i].add;
+        if (R[i].bytes < 0 && v[i] >= (double)(1UL << (8 * -R[i].bytes - 1))) v[i] -= (double)(1UL << (8 * -R[i].bytes));
+        v[i] = v[i] * R[i].mul + R[i].add;
+        if (R[i].diff) { if ((b = find(R[i].diff)) < 0 || it[b].ok <= 0) { v[i] = NOVAL; continue; } v[i] -= it[b].v * R[i].dmul; }
+        if (R[i].times) { if ((b = find(R[i].times)) < 0 || it[b].ok <= 0) { v[i] = NOVAL; continue; } v[i] *= it[b].v * R[RPM].mul; }
     }
     pthread_mutex_lock(&mu);
     for (i = 0; i < NV; i++) {
@@ -233,14 +278,15 @@ static void *run(void *arg)
         if (!is_open) {
             if (!connect_()) { forget(); nap(L.state == L_OTHER_ENGINE ? 30000 : L.state == L_NO_SERVICE && misses++ < 5 ? 500 : 5000); continue; }
             misses = 0;
-            fresh = 0; listed = 0; silent = 0; grouped = 1; rounds = 0; t_rate = ms();
+            fresh = 0; listed = 0; nbl = 0; silent = 0; grouped = 1; rounds = 0; t_rate = ms();
         }
         t = ms(); r = 0;
         { int new_ = !fresh || want != planned || quick != planned_q;
           if (new_) { r = plan(want, quick); planned = want; planned_q = quick; fresh = r == 0; }
-          if (!r) r = round_(new_ || rec, &all); }       /* a recording has every value of a line from the same round */
+          if (!r) r = round_(new_ || rec, &all);          /* a recording has every value of a line from the same round, but those of a block */
+          if (!r) r = blocks(want); }
         if (!r) {
-            int k = find(RPM_DID);
+            int k = find(R[RPM].did);
             silent = 0; set_state(L_READING); take_round(want, all);
             if (k >= 0 && it[k].ok > 0 && it[k].v > 0) used = ms();
             rounds++;
@@ -257,7 +303,7 @@ static void *run(void *arg)
     return 0;
 }
 
-int live_start(void) { int i; memset(&L, 0, sizeof L); for (i = 0; i < NV; i++) L.now[i] = L.hi[i] = L.lo[i] = NOVAL; return pthread_create(&th, 0, run, 0); }
+int live_start(void) { int i; memset(&L, 0, sizeof L); L.which = -1; R = ENGINES[0].r; for (i = 0; i < NV; i++) L.now[i] = L.hi[i] = L.lo[i] = NOVAL; return pthread_create(&th, 0, run, 0); }
 void live_stop(void) { quit = 1; pthread_join(th, 0); }
 void live_need(Bits s, Bits h, int p) { pthread_mutex_lock(&mu); need_shown = s; need_hud = h; page_ = p; pthread_mutex_unlock(&mu); }
 void live_yield(int on)

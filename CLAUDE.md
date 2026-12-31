@@ -28,6 +28,8 @@
 
 **Revised 2026-12-30, at the user's instruction:** correction — `fs0p4` is not "reserved / blank" (§4): it holds BMW's recovery system. No rule changes; H1 covers it as before. Evidence: `docs/research/BOOT-CHAIN.md`, addition of 2026-12-30.
 
+**Revised 2026-12-31, at the user's instruction:** G2 may also be done with a USB stick ("G2 by stick" in §1a), for cars without Ethernet at the OBD port (E-series), where telnet, FTP and a backup on the Mac are not possible.
+
 **Revised 2026-12-22, at the user's instruction:** §6 item 3 also allows them to be installed on the user's own CIC, in the AA app's directory, exactly as in the emulator.
 
 ---
@@ -93,6 +95,19 @@ A gate is **not** standing permission. Every use needs: the user present, an exp
 - **Boot-loop risk:** a plugin is loaded at every boot. If it crashes HmiMain, the inferred path is `HMI_DIED` → system reset → the same crash again. Recovery is `car/installer/rescue.py` (P2): it waits for telnet and removes the directory (`mount -uw`, remove, `mount -ur`). **Not covered:** whether telnet comes up at all when HmiMain dies before it reports ready (unknown, `docs/research/BOOT-CHAIN.md` §5); then only the serial port inside the unit is left. **The time window inside such a loop is untested.** At the first install, measure and record the time from power-on to the telnet login and to plugin load.
 - **After:** a `CIC-CHANGES.md` entry (§9) for every install and uninstall.
 
+#### G2 by stick (added 2026-12-31)
+
+For a car without Ethernet at the OBD port (E-series). Everything in G2 holds; only these points are replaced:
+
+- **Tool:** the stick made by `cic usb install`, and nothing else. It runs the same `install.sh` with the same checks (P1 included) and refuses an installer version that did not pass P4; the rehearsal includes the stick.
+- **Backup:** on the stick instead of the Mac. The script copies the whole `Plugins/` tree there, compares every file, and refuses to continue if that fails.
+- **P2:** the removal stick instead of telnet. It is made **beforehand** with `cic usb uninstall`, on a second stick that is at the car before the install starts. Its emulator tests: `cic test rescue-crash-stick rescue-freeze-stick`. **Untested on a car.** Not covered: a unit that restarts within about its first minute at every start.
+- **Two steps:** the first run installs only the shim with the status app. The other apps come with the second run of the same stick, after a restart, and only when the platform is running.
+- **Restart by hand:** the user restarts the CIC. The stick's script never does.
+- **Go-ahead:** there is no keyboard at the unit. The person at the car plugs the stick in, after reading its `README.txt`; an agent only makes the stick.
+- **Known side effect:** the car itself stores the stick's script as `/mnt/HBpersistence/copie_scr.sh` on every run (`car/usb/README.md`). That write is BMW's launcher's; H3 stands for everything we run. It is not a boot hook: the launcher runs a script only when a stick is plugged in.
+- **Record:** `RESULT.TXT` and `CICAPPS/LOG.TXT` on the stick; for the user's own car also the `CIC-CHANGES.md` entry (§9).
+
 ### G2b — the G2 plugin may start the HDD supervisor at boot (added 2026-12-20)
 
 - **Prerequisites:** G2's prerequisites, and the shim being installed is the reviewed platform shim (`car/platform`, `car/platform/audit_shim.py` PASS).
@@ -105,7 +120,7 @@ A gate is **not** standing permission. Every use needs: the user present, an exp
   5. kill switch: `/mnt/hbuser/cicapps/DISABLE` makes the launcher and the supervisor do nothing; it can be created over ssh, telnet, FTP or from the status app;
   6. the supervisor never writes outside `/mnt/hbuser/cicapps`, `/mnt/hbuser/openssh` and `/dev/shmem`, never touches `/dev/fs0*`, `/mnt/HBpersistence` (one exception, user decision 2026-12-24: the Car app may open `Hmi/data/rw/reg_hu.efs.ffs.*` for reading), `/mnt/EFS_RO`, starter/inetd configuration or a system process; apps run at a priority ≤ 10 (HmiMain: 11); an app may run in the background from boot only if its `app.conf` says so (`start=boot`; default: it starts when the user opens it) and the user has switched its start at boot on in the status app on the CIC (off after every first install; an installer never switches it on); taking the screen or the controls needs the user to open the app, or an app whose `app.conf` allows it to open itself (`can_open_itself=yes`), never while the rear-view camera uses the video input; an app that keeps dying in the background is restarted with growing pauses and then left off until the next boot; after an app's non-clean death it runs that app's restore hooks and gives the screen back to the HMI; each app has its own kill switch;
   7. sshd runs only with a fresh one-use entropy pool; no pool = no sshd, telnet/FTP unchanged.
-- **Rollback, in order:** (a) the kill switch (no flash write); (b) `uninstall.sh` (the G2 removal of `Plugins/APP`); (c) if the HMI does not come up or keeps restarting: `car/installer/rescue.py` (P2).
+- **Rollback, in order:** (a) the kill switch (no flash write); (b) `uninstall.sh` (the G2 removal of `Plugins/APP`); (c) if the HMI does not come up or keeps restarting: `car/installer/rescue.py` (P2); without Ethernet the removal stick ("G2 by stick").
 - **Still halt-and-ask:** any change to the shim binary (a new G2 install), any other boot hook, any supervisor feature that writes outside the paths in condition 6, any app that writes outside its own directory without its own review.
 
 ### G3 — write coding (added 2026-12-27)
@@ -240,7 +255,7 @@ If the backup fails or cannot be verified: **abort — change nothing.**
 
 ## 10. If something goes wrong
 
-1. **Power cycle the unit.** Do not attempt to "repair" anything. The one sanctioned repair is undoing our own G2 install (remove the plugin directory we added) from a telnet or serial shell, with the user present.
+1. **Power cycle the unit.** Do not attempt to "repair" anything. The one sanctioned repair is undoing our own G2 install (remove the plugin directory we added) from a telnet or serial shell or with the removal stick ("G2 by stick", §1a), with the user present.
 2. **Do not run `flashit`.** Do not write any backup image back.
 3. Record what was running, what was observed, and the exact commands issued *before* the event.
 4. Escalate to the user. The recovery path is a joint decision, not an agent's.

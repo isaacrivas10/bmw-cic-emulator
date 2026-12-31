@@ -38,6 +38,7 @@ class Spec:
     shadow_source: str = ''                # --shadow car|SOURCES
     shadow: object = None                  # features.shadow session
     watchdog: str = 'car'                  # car | off
+    stick: str | None = None               # --stick DIR
     qextra: list = field(default_factory=list)
 
 
@@ -109,6 +110,7 @@ class Guest(Qemu):
         self.boot_ok = None
         self.launch_t = self.boot_s = self.ready_t = None
         self.ready_mark = None
+        self.boot_mark = 0                            # where the console of the present start begins
         self.snap_health: dict = {}
         self.snap_after: dict = {}
         self.nm_prepared = False
