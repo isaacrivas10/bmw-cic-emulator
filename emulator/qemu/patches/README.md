@@ -390,3 +390,11 @@ start from it; notes `emu/play-notes/snapshots.md`). A plain `diff -u` against t
   0xd0000000-0xdfffffff keeps its upper bits, every other address stays a 29-bit one. The registers stay at 0x13e00000.
 - Guest side: `drivers/qsm501.conf`, `devg-qsm501.c`, `fakes/dspipc` (PCI BAR 2). QEMU and images belong together: build both. The car's memory
   zones are not modelled.
+
+## 0043 - macOS does not slow the emulator down (2026-12-31)
+
+`ui/cocoa.m`. Plain `diff -u`; apply with `patch -p1`.
+- macOS takes the processor away from a program whose window is covered ("App Nap": priority 4 instead of 46). With a phone on Wi-Fi the unit
+  then got 347 KB in a minute instead of 4762 KB, the stick's Wi-Fi took 215 s to start instead of 25 to 63 s, and Android Auto dropped out.
+- QEMU now tells macOS that it is doing something the user waits for. The Mac may still go to sleep by itself. Without a window (`--headless`)
+  nothing changes.
