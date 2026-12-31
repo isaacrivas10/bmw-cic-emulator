@@ -42,10 +42,20 @@ What a service is, after its name (`title=` last, it takes the rest of the line)
     attr=0302-2800              any other property, in hex as the standard writes it
     title=My service            the name a phone may show
 
-**Optional: `bluetooth.conf` in the app's directory.** A device asks what we offer once, when it is paired, and remembers the answer. A service that
-a program offers while it runs is only seen by a device that asks in that time. An app that wants to be seen always, also when it is not running
-at the moment of pairing, writes the same properties into this file, one per line, each service begun with `service=NAME`; the program then says only
-`serve NAME`. Changes are noticed within 5 s; what is wrong is said in the log, and only that service left out.
+**A device that is already paired needs no new pairing for a new app**, and no new connection: all programs share the one there is, each with its own
+channel in it. Two ways, both without the user:
+
+- The app calls the device (`call`): that is how a car gets at a phone's calls, music and contacts.
+- The device comes to the app: a program on the phone that wants a certain service asks for it when it connects. An Android phone did so at each of
+  12 later connections with one pairing (2026-12-31).
+
+What a phone does remember from the pairing is the list its own system goes by, for the usual kinds (headset, loudspeaker): it does not come by itself to
+one that was not there then. For these the app calls first; `car/apps/aa/aabt.c` does it for its headset. That a phone paired **before** such a service
+existed then goes on by itself is not tested yet.
+
+**Optional: `bluetooth.conf` in the app's directory**, for an app that wants to be in the list always, also while it does not run: the same properties, one
+per line, each service begun with `service=NAME`; the program then says only `serve NAME`. Changes are noticed within 5 s; what is wrong is said in the
+log, and only that service left out.
 
 At most 16 services and 16 sockets together, 4 devices connected at once.
 

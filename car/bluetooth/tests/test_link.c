@@ -322,6 +322,17 @@ int main(int argc, char **argv)
       { uint8_t f[2] = { 0xff, 0x03 }; OK(client_from(&B, p, f, 2) == -1 && ended[p]); }                           /* longer than the device takes */
     }
 
+    CASE("a new app and a phone that was paired long before: no new pairing, no new connection; several programs share the one there is");
+    { unsigned p[4], k, c1, h; const uint8_t *q; ready(); calls(1); connected(1, 0x0b); encrypted(0x0b); sent(0x0b, 200); OK(B.svc_n == 0); h = count[0x0405] + count[0x0406];      /* the app does not exist yet; the phone is here */
+      p[0] = prog("serve new-app uuid=4de17a00-52cb-11e6-bdf4-0800200c9a77 type=serial number=12\n"); OK(told(p[0], "ok\n"));
+      { uint8_t w[40], o[1100]; c1 = open_chan(0x0b, 1, 0x50, 672, 1000); memcpy(w, "\x06\x00\x01\x00\x1d\x35\x11\x1c\x4d\xe1\x7a\x00\x52\xcb\x11\xe6\xbd\xf4\x08\x00\x20\x0c\x9a\x77\xff\xff\x35\x05\x0a\x00\x00\xff\xff\x00", 34); k = ask(0x0b, c1, w, 34, o, 1000); OK(k > 40 && sdp_serial_channel(o + 7, k - 8) == 12); }        /* it asks for that service now: there it is */
+      cid = open_chan(0x0b, 3, 0x70, 672, 1000); sf(0x0b, cid, 0x03, 0x3f, 0, NULL, 0); sf(0x0b, cid, 12 << 3 | 3, 0x3f, 0, NULL, 0); OK(!strncmp(got[p[0]], "connected 1 ", 12));
+      nair = 0; p[1] = prog("call 1 channel 25\n"); k = take_chan(0x0b, 25, 0x62); OK(!strncmp(got[p[1]], "connected 1 ", 12));          /* and two that call the phone, over the same connection */
+      nair = 0; p[2] = prog("call 1 serial 3\n"); run(100); q = data_to(0x70); OK(q && q[3] == 0x83 && q[5] == (3 << 1 | 1)); { uint8_t pn[10] = { 0x81, 0x11, 7, 0xe0, 7, 0, 0x7f, 0, 0, 7 }; sf(0x0b, cid, 0x03, 0xef, 0, pn, 10); sf(0x0b, cid, 7 << 2 | 1, 0x73, 0, NULL, 0); } OK(!strncmp(got[p[2]], "connected 1 ", 12));
+      for (i = 0; i < 3; i++) gotn[p[i]] = 0;
+      tx(0x0b, k, (const uint8_t *)"music", 5, 1000); sf(0x0b, cid, 12 << 3 | 3, 0xef, 0, "one", 3); sf(0x0b, cid, 7 << 2 | 3, 0xef, 0, "two", 3); OK(gotn[p[1]] == 7 && gotn[p[0]] == 3 && !memcmp(got[p[0]], "one", 3) && gotn[p[2]] == 3 && !memcmp(got[p[2]], "two", 3));
+      bye(p[2]); OK(!ended[p[0]] && !ended[p[1]] && B.link[0].state == LK_UP); OK(count[0x0405] + count[0x0406] == h && !B.pair.on && phones() == 1); }
+
     CASE("who comes and goes; no more programs than there is room for; one that has forgotten the socket");
     { unsigned p, e[BT_CLIENTS]; ready(); offers(); p = prog("events\n"); OK(!strncmp(got[p], "known 1 ", 8) && strstr(got[p], "\nready\n") && !strstr(got[p], "here")); gotn[p] = 0;
       calls(1); connected(1, 0x0b); OK(gotn[p] == 0); encrypted(0x0b); OK(!strncmp(got[p], "here 1 ", 7)); gotn[p] = 0; encrypted(0x0b); OK(gotn[p] == 0); left(0x0b); OK(told(p, "gone 1\n"));
