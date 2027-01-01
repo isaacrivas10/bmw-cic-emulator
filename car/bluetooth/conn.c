@@ -146,7 +146,7 @@ void conn_event(struct bt *b, unsigned code, const uint8_t *e, unsigned len)
         h = (e[1] | e[2] << 8) & 0xfff;
         for (i = 0, n = 0; i < BT_LINKS; i++) n |= b->link[i].sco;
         l = by_addr(b, e + 3);
-        if (n || !l || !clients_sound_wanted(b, l)) { p[0] = h; p[1] = h >> 8; p[2] = 0x13; bt_cmd(b, HANGUP, p, 3); break; }     /* nobody's */
+        if (!h || n || !l || !clients_sound_wanted(b, l)) { p[0] = h; p[1] = h >> 8; p[2] = 0x13; bt_cmd(b, HANGUP, p, 3); break; }     /* nobody's */
         l->sco = h;
         clients_sound_up(b, l);
         break;
