@@ -133,6 +133,23 @@ static void say_where(unsigned ch)
     OK(sigrsp(6) != NULL);
 }
 
+/* what a program that speaks for itself needs: our address, and the attribute 0008 (how free the service is) */
+static void apps_cases(void)
+{
+    unsigned p, i, at8 = 0, at9 = 0; struct bt_service *s;
+    CASE("our own address");
+    ready(); for (i = 0; i < 6; i++) B.addr[i] = 6 - i;
+    p = prog("address\n"); OK(told(p, "address 01:02:03:04:05:06\n") && ended[p]); bye(p);
+    B.state = 0; OK(told(prog("address\n"), "failed off\n"));
+    CASE("a service with attribute 0008");
+    ready(); bt_services_begin(&B); logs[0] = 0;
+    bt_services_add(&B, "x", "service=a\nuuid=1101\ntype=serial\nprofile=1101-0100\nattr=0008 08ff\nattr=0301 0800\n", 0);
+    OK(B.svc_n == 1 && !*logs); s = &B.svc[0];
+    for (i = 0; i + 3 <= s->rec_len; i++) { if (!memcmp(s->rec + i, "\x09\x00\x08\x08\xff", 5)) at8 = i; if (!memcmp(s->rec + i, "\x09\x00\x09\x35", 4)) at9 = i; }
+    OK(at8 && at9 && at8 < at9);                                        /* the standard wants rising numbers */
+    logs[0] = 0; bt_services_add(&B, "x", "service=b\nuuid=1101\ntype=serial\nattr=0008 08ff\nattr=0008 08ff\n", 0); OK(B.svc_n == 1 && strstr(logs, "attr="));
+}
+
 int main(int argc, char **argv)
 {
     { FILE *cf = argc > 1 ? fopen(argv[1], "r") : NULL; if (!cf) { printf("test_link FILE: the Android Auto app's bluetooth.conf\n"); return 2; } CONF[fread(CONF, 1, sizeof CONF - 1, cf)] = 0; fclose(cf); }
@@ -391,6 +408,7 @@ int main(int argc, char **argv)
         if (B.state != BT_READY) ready();
         OK(phones() == 1 && B.acl_free <= 8 && B.out_n <= BT_OUT && B.qn <= BT_QUEUE);
     }
+    apps_cases();
     printf(bad ? "FAILED: %u of %u checks\n" : "Bluetooth connections: all %2$u checks ok\n", bad, checks);
     return bad != 0;
 }

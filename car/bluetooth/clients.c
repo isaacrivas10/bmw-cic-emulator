@@ -192,6 +192,10 @@ static void command(struct bt *b, struct bt_client *c, char *t)
         }
         i = last_of(b, w[1]); dev = i < BT_SERVICES ? b->last[i].dev : 0;
         line(b, c, dev ? "last %u %s" : "last 0", dev, dev ? b->phone[dev - 1].name : ""); if (cl(b, nr)) end(b, c);
+    } else if (n == 1 && !strcmp(w[0], "address")) {
+        unsigned nr = nr_of(b, c);
+        if (b->state != BT_READY) { failed(b, c, "off"); return; }
+        line(b, c, "address %02X:%02X:%02X:%02X:%02X:%02X", b->addr[5], b->addr[4], b->addr[3], b->addr[2], b->addr[1], b->addr[0]); if (cl(b, nr)) end(b, c);
     } else if (n == 1 && !strcmp(w[0], "events")) {
         c->state = CL_EVENTS;
         for (i = 0; i < BT_PHONES; i++) if (b->phone[i].used) line(b, c, "known %u %s", i + 1, b->phone[i].name);

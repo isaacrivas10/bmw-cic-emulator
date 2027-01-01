@@ -26,6 +26,7 @@ Nothing is asked of an app that does not use Bluetooth, and one that does needs 
 | `call DEVICE serial UUID` (or its number) | `connected DEVICE NAME`, or `failed` and why; a device that is not here is called over the air |
 | `call DEVICE channel PSM` | the same for a channel with packets |
 | `events` | `known DEVICE NAME`, `ready`, `off`, `here DEVICE NAME`, `gone DEVICE` |
+| `address` | `address AA:BB:CC:DD:EE:FF`, this CIC's own, or `failed off` |
 
 DEVICE is 1 to 8. After `connected` the socket **is** the connection: a serial one carries plain bytes, a channel packets, each with its length
 before it (2 bytes, low one first). Closing the socket closes the connection, and the other way round. One socket is one connection: to serve
@@ -39,7 +40,7 @@ What a service is, after its name (`title=` last, it takes the rest of the line)
     type=serial                 serial (RFCOMM) or channel (packets, L2CAP)
     number=12                   serial 1 to 30, left out: the next free one; channel: its PSM
     profile=1108-0102           if the standard asks for it
-    attr=0302-2800              any other property, in hex as the standard writes it
+    attr=0302-2800              any other property, in hex as the standard writes it; numbers 0008, or 0101 on
     title=My service            the name a phone may show
 
 **A device that is already paired needs no new pairing for a new app**, and no new connection: all programs share the one there is, each with its own

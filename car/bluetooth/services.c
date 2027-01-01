@@ -53,10 +53,15 @@ static const char *finish(struct bt *b, struct draft *d, int live, int boot)    
     if (d->kind == BT_SERIAL) { static const uint8_t p[] = { 0x35, 12, 0x35, 3, 0x19, 1, 0, 0x35, 5, 0x19, 0, 3, 8 }; memcpy(o + k, p, 13); k += 13; o[k++] = d->nr; }
     else { static const uint8_t p[] = { 0x35, 8, 0x35, 6, 0x19, 1, 0, 9 }; memcpy(o + k, p, 8); k += 8; o[k++] = d->nr >> 8; o[k++] = d->nr; }
     k += head(o + k, 0x0005); memcpy(o + k, "\x35\x03\x19\x10\x02", 5); k += 5;
+    for (i = 0, m = 0; i < d->na; i++) if (d->at[i].id == 8) {          /* 0008 has its place before the profile */
+        if (m++) return "attr=: 0008 once";
+        k += head(o + k, 8); memcpy(o + k, d->at[i].v, d->at[i].n); k += d->at[i].n;
+    }
     if (d->puuid) { k += head(o + k, 0x0009); memcpy(o + k, "\x35\x08\x35\x06\x19", 5); k += 5; o[k++] = d->puuid >> 8; o[k++] = d->puuid; o[k++] = 9; o[k++] = d->pver >> 8; o[k++] = d->pver; }
     if (*d->title) { m = strlen(d->title); k += head(o + k, 0x0100); o[k++] = 0x25; o[k++] = m; memcpy(o + k, d->title, m); k += m; }
     for (i = 0; i < d->na; i++) {
-        if (d->at[i].id <= last) return "attr=: numbers from 0101 on, in rising order";
+        if (d->at[i].id == 8) continue;
+        if (d->at[i].id <= last) return "attr=: 0008, and numbers from 0101 on in rising order";
         last = d->at[i].id;
         if (k + 3 + d->at[i].n > sizeof s->rec) return "too long";
         k += head(o + k, d->at[i].id); memcpy(o + k, d->at[i].v, d->at[i].n); k += d->at[i].n;
