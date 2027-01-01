@@ -1,13 +1,13 @@
 #!/bin/sh
-# tests/emu.sh SSHPORT RADIOPORT -- cicwlan end to end in a running emulator unit (never a car), without a stick:
+# tests/emu.sh SSHPORT RADIOPORT [ipv6] -- cicwlan end to end in a running emulator unit (never a car), without a stick:
 # cicwlan-test (a TCP connection in place of the radio) behind the real module, the CIC's real network stack, and
-# tests/stations.py as the phones.  About three minutes.  The last line says PASS or FAIL.
+# tests/stations.py as the phones.  About three minutes; with "ipv6" only that part, about one.  The last line says PASS or FAIL.
 #   SSHPORT    the unit's ssh on this computer;  key: var/emu-keys/client_ed25519 or CIC_EMU_KEY
 #   RADIOPORT  a port of this computer forwarded to the unit's 7446 (QMP: hostfwd_add tcp:127.0.0.1:52178-169.254.199.99:7446)
 # Needs: sh ../build.sh and sh build.sh done (CIC_AA_SOURCES for Mbed TLS), python3 with the `cryptography` package.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); . "$HERE/../../../../../emulator/paths.sh"
-SP=$1; RP=$2; B=$HERE/../build; NB=$HERE/../../build; DD=/mnt/hbuser/cicwlan-test; D=$DD/wifi; KEY=${CIC_EMU_KEY:-$VAR/emu-keys/client_ed25519}
+SP=$1; RP=$2; ONLY=${3:-}; B=$HERE/../build; NB=$HERE/../../build; DD=/mnt/hbuser/cicwlan-test; D=$DD/wifi; KEY=${CIC_EMU_KEY:-$VAR/emu-keys/client_ed25519}
 T=$(mktemp -d "${TMPDIR:-/tmp}/cicwlan-emu.XXXXXX"); trap 'rm -rf "$T"' EXIT
 O="-i $KEY -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
 PRE="export LD_LIBRARY_PATH=/lib:/usr/lib:/proc/boot; export PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:/mnt/EFS_RO/bin:/mnt/EFS_RO/opt/bin; cd $D 2>/dev/null
@@ -26,7 +26,7 @@ import os, secrets, string
 open('$T/wifi.conf','w').write('name=cicwlan-emu-%s\npassword=%s\nchannel=36\n' % (secrets.token_hex(2), ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(16))))
 open('$T/seed','wb').write(os.urandom(32))"
 ssh -p "$SP" $O root@127.0.0.1 "mkdir $DD; mkdir $D; mkdir $DD/anapp; echo port=20080 > $DD/anapp/network.conf" 2>/dev/null
-put "$NB/devn-cicnet.so" "$NB/cnsock" "$B/cicwlan-test" "$T/wifi.conf" "$T/seed" || { echo "no ssh to the unit on port $SP"; exit 1; }
+put "$NB/devn-cicnet.so" "$NB/cnsock" "$B/cicwlan-test" "$B/six" "$T/wifi.conf" "$T/seed" || { echo "no ssh to the unit on port $SP"; exit 1; }
 scp -q -P "$SP" $O "$B/rtw8821c_fw.bin" root@127.0.0.1:$D/ || exit 1
 BEFORE=$(u "stop_wl; alive"); echo "$BEFORE"
 OUT=$(u "[ -e /dev/cicnet ] || mount -T io-net $D/devn-cicnet.so; cat /dev/cicnet")
@@ -34,6 +34,7 @@ IF=$(printf '%s' "$OUT" | grep -o '^en[0-9]*'); echo "interface: $IF"
 t "the module is loaded" '[ -n "$IF" ]'
 u "ifconfig $IF 192.168.50.1 netmask 255.255.255.0 up" >/dev/null
 
+if [ "$ONLY" != ipv6 ]; then
 echo "== settings and files it refuses to start with"
 OUT=$(u "mv seed seed.away; ./cicwlan-test $D; echo rc=\$?; mv seed.away seed" 2>&1); t "no seed file: does not start" 'has "rc=1" && has "not starting"'
 OUT=$(u "echo short > seed.s; mv seed seed.away; mv seed.s seed; ./cicwlan-test $D; echo rc=\$?; mv seed.away seed" 2>&1); t "a seed shorter than 32 bytes: does not start" 'has "rc=1"'
@@ -68,7 +69,34 @@ t "150 reads of the counters during it came back" 'grep -q readers-done "$T/read
 OUT=$(u "cat /dev/shmem/cicwlan.status; cat /dev/cicnet; alive"); printf '%s\n' "$OUT" | grep "^radio"
 t "io-net and the cable network alive after it" 'has "cable=1"'
 
+u "stop_wl"
+fi
+
+echo "== IPv6: a program that has asked for it, and two phones"
+u "start_wl; (./cnsock tcpsink 20080 > /dev/shmem/cicwlan-sink.log 2>&1 &)"
+OUT=$(u "ls -l $D | grep -c six; cat /dev/shmem/cicwlan-test.log")
+N6=${FLOOD6:-2000}; python3 -B "$HERE/stations.py" "$RP" "$T/wifi.conf" ipv6 $N6 > "$T/six" 2>&1 &
+ST=$!
+when() { i=0; while [ $i -lt 240 ] && kill -0 $ST 2>/dev/null && ! grep -q "$1" "$T/six"; do sleep 0.25; i=$((i+1)); done; grep -q "$1" "$T/six"; }
+when PROGRAM-NOW && u "(./six 7000 7002 5353 22 23 0 -7002 > s1 2>&1 &); sleep 3; ./six 1 > s2 2>&1; cat s1 s2" > "$T/six.1"
+when PROGRAM-ENDS && u "cat s1; kill -9 \$(pid six)" > "$T/six.2"
+when FLOOD-NOW && u "(./six flood $N6 7000 > s1 2>&1 &)" 
+when SEND-NOW && u "echo load; pidin -p cicwlan-test times 2>/dev/null | grep cicwlan" > "$T/load"
+when STOP-NOW && u "kill -STOP \$(pid six)"
+wait $ST; STRC=$?
+grep -v -- "-NOW$\|-ENDS$\|^SENT$" "$T/six"
+t "every IPv6 case of stations.py" '[ $STRC = 0 ]'
+OUT=$(cat "$T/six.1"); t "ports: 7000, 7002 and mDNS open; ssh, telnet and 0 refused; a second program is refused" 'has "^ok .* fe80::" && has "port 7000: open" && has "port 5353: open" && has "port 22: refused" && has "port 23: refused" && has "port 0: refused" && has "failed another program has IPv6"'
+OUT=$(cat "$T/six.2"); [ -n "${SHOW:-}" ] && cat "$T/six.1" "$T/six.2"; t "the program hears who joined, finds a device's hardware address and its ping is answered" 'has "^here 02:bb:00:00:00:01" && has "who has fe80:.*: answered, 02:bb:00:00:00:01" && has "ping to fe80:.*: answered"'
+t "it never saw a question for an address, a closed port or another group" '! has "another kind" && ! has "bad frame" && ! has "to 7001" && ! has "to 7002" && ! has "to 22," && ! has "7000 of the group"'
+OUT=$(u "cat s1; kill -9 \$(pid six); sleep 1; ./six bad; ./six 7000 > s2 & sleep 2; cat s2; kill \$(pid six); sleep 2; cat /dev/shmem/cicwlan-test.log; cat /dev/shmem/cicwlan.status; alive; rm -f s1 s2"); printf '%s\n' "$OUT" | grep "flood:\|received:\|IPv6\|ipv6="
+t "what a device sends as fast as it can arrives; the log says what is open and that the program is gone; io-net and the cable network alive" 'has "IPv6: a program has it; open to devices: nothing" && has "open to devices: 7000, 5353$" && has "IPv6: the program is gone: off" && has "ipv6=0" && has "received: $N6 packets" && has "off; [1-9][0-9]* frames were too many" && has "cable=1"'
+t "a program that writes nonsense is let go, and the next one is welcome" 'has "^the driver has closed it" && has "IPv6: a record that is not understood" && [ "$(printf "%s" "$OUT" | grep -c "^port 7000: open")" = 2 ]'
+u "stop_wl" > /dev/null
+
+if [ "$ONLY" != ipv6 ]; then
 echo "== the driver process dies in the middle, and ends cleanly"
+u "start_wl" > /dev/null
 python3 -B "$HERE/stations.py" "$RP" "$T/wifi.conf" hold 3 8 > "$T/hold" 2>&1 &
 ST=$!
 i=0; while [ $i -lt 60 ] && kill -0 $ST 2>/dev/null && ! grep -q joined "$T/hold"; do sleep 0.5; i=$((i+1)); done
@@ -81,7 +109,8 @@ OUT=$(python3 -B "$HERE/stations.py" "$RP" "$T/wifi.conf" hold 3 3 2>&1); echo "
 t "after the restart the devices join again and ping" 'has "joined" && ! has "back 0,"'
 OUT=$(u "p=\$(pid cicwlan-test); kill -TERM \$p; sleep 2; echo left=\$(pid cicwlan-test); cat /dev/shmem/cicwlan-test.log; cat /dev/shmem/cicwlan.status; cat /dev/cicnet")
 t "SIGTERM: ends by itself, radio off, link down" 'has "left=0" && has "ending: radio off" && has "radio=0" && has "driver=0 link=0"'
-AFTER=$(u "p=\$(pid cnsock); [ \$p != 0 ] && kill \$p; umount /dev/io-net/$IF; echo umount=\$?; alive; rm -f cicwlan-test cnsock devn-cicnet.so wifi.conf seed rtw8821c_fw.bin"); echo "$AFTER"
+fi
+AFTER=$(u "p=\$(pid cnsock); [ \$p != 0 ] && kill \$p; umount /dev/io-net/$IF; echo umount=\$?; alive; rm -f cicwlan-test cnsock six devn-cicnet.so wifi.conf seed rtw8821c_fw.bin"); echo "$AFTER"
 t "module unloaded; the same io-net process, HmiMain running, cable network answering" 'printf %s "$AFTER" | grep -q "umount=0" && [ "$(printf %s "$AFTER" | grep -o "io-net=[0-9]*")" = "$(printf %s "$BEFORE" | grep -o "io-net=[0-9]*")" ] && printf %s "$AFTER" | grep -q "cable=1" && ! printf %s "$AFTER" | grep -q "hmi=0"'
 [ $FAIL = 0 ] && echo "PASS" || echo "FAIL"
 exit $FAIL

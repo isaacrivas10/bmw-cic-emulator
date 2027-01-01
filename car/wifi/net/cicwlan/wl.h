@@ -19,6 +19,8 @@
 #define WL_TIM_MS      5000         /* "something waits for you" stays in the beacon this long after it was needed last */
 #define WL_BEACON      50           /* a beacon every so many units of 1.024 ms: a dozing phone looks only then whether something waits for it */
 #define WL_NFLOW       64           /* connections the CIC opened, remembered */
+#define WL_NPORT6      32           /* IPv6 ports of the program that has IPv6 */
+#define WL_NIP6        2            /* IPv6 addresses of one device, remembered */
 
 #define WL_JOIN_MS     10000        /* a device that has not finished joining after this gives its place back */
 #define WL_M_RETRY_MS  1000         /* handshake message again after this, */
@@ -42,6 +44,7 @@ struct wl_sta {
     uint64_t rx_pn[17];                                    /* highest packet number accepted, per traffic class (16 = none) */
     uint8_t  hw;                                           /* the chip has its key */
     uint8_t  has_ip;                                       /* it asked for its address (DHCP) */
+    struct { uint8_t used, id[8]; uint32_t t; } ip6[WL_NIP6];                              /* fe80::ID, as the device uses it (gate6.c) */
     uint16_t psq_len[WL_PSQ];
     uint8_t  psq[WL_PSQ][WL_ETH_MAX];
 };
@@ -53,6 +56,7 @@ struct wl_ops {
     void (*air)(struct wl *w, const uint8_t *frame, unsigned len, int seal);        /* one 802.11 frame to send (no checksum at the end); seal: the
                                                                         * chip is to encrypt it: the 8 bytes with the packet number are there, the check value is not */
     void (*up)(struct wl *w, const uint8_t *eth, unsigned len);        /* one Ethernet frame for the CIC */
+    void (*up6)(struct wl *w, const uint8_t *eth, unsigned len);       /* one with IPv6, for the program that has it; may be missing: no IPv6 */
     void (*beacon)(struct wl *w, const uint8_t *frame, unsigned len);  /* the beacon changed (first time, and the sleepers' map) */
     void (*rng)(struct wl *w, uint8_t *out, unsigned len);             /* random bytes */
     int  (*key)(struct wl *w, unsigned nr, const uint8_t *mac, const uint8_t *tk);    /* the chip encrypts and opens this device's frames from now on: 0;
@@ -66,6 +70,7 @@ struct wl_stats {
     unsigned air_rx, air_tx, probes_answered, naps;
     unsigned wait_n, wait_ms, wait_max;                    /* how long frames waited for a sleeping device; the reader sets them back to 0 */
     unsigned up_bytes, down_bytes;                         /* of the packets that passed the gate */
+    unsigned up6, down6, drop6_up, drop6_down, nd_answered;                    /* IPv6, while a program has it (before: gate_up_drop) */
 };
 
 struct wl {
@@ -79,12 +84,14 @@ struct wl {
     uint8_t  pmk[32];
     uint8_t  gtk[16];
     uint16_t ports[WL_NPORT]; uint8_t nports;              /* TCP and UDP ports of the CIC a device may reach */
+    uint8_t  six;                                          /* a program has IPv6; nobody: every IPv6 frame is dropped */
+    uint16_t ports6[WL_NPORT6]; uint8_t nports6;           /* its ports: with IPv6 only these, and with IPv4 none of these */
     uint16_t seq;
     uint8_t  tim;                                          /* bit n: the device with number n has frames waiting */
     uint8_t  tim_used;                                     /* somebody needed it since the last tick */
     uint32_t t_tim;                                        /* when it was needed last */
     struct wl_sta sta[WL_NSTA];
-    struct wl_flow flow[WL_NFLOW];
+    struct wl_flow flow[WL_NFLOW], flow6[WL_NFLOW];
     struct wl_stats st;
 };
 
@@ -101,6 +108,12 @@ void wl_tick(struct wl *w, uint32_t now);                                     /*
 int  wl_psk(const char *password, const char *ssid, uint8_t pmk[32]);         /* slow: 4096 rounds; -1 = password or name not allowed */
 int  wl_channel_ok(unsigned ch);                                              /* 36-48 and 149-161 only: no radar channels */
 int  wl_port_ok(unsigned port);                                               /* never telnet or FTP */
+void wl_six(struct wl *w, int on);                                            /* gate6.c: a program has IPv6, or no longer; it starts with no port open */
+int  wl_six_port_ok(unsigned port);                                           /* never ssh either */
+int  wl_six_open(struct wl *w, unsigned port);                                /* 0, or -1: never open, or too many */
+void wl_six_close(struct wl *w, unsigned port);
+void wl_six_down(struct wl *w, const uint8_t *eth, unsigned len, uint32_t now);           /* a frame from that program */
+void wl_six_addr(const uint8_t mac[6], uint8_t ip[16]);                       /* its address, and the only one: fe80:: and the CIC's hardware address */
 unsigned wl_keyed(const struct wl *w);
 
 /* mlme.c */
@@ -134,6 +147,12 @@ int  ccmp_decrypt(const uint8_t tk[16], uint8_t *frame, unsigned hdr, unsigned l
 void gate_up(struct wl *w, struct wl_sta *s, uint8_t *eth, unsigned len, uint32_t now);
 void gate_down(struct wl *w, const uint8_t *eth, unsigned len, uint32_t now);
 uint32_t gate_ip(const struct wl *w, const struct wl_sta *s);          /* 192.168.50.2 + its place, host byte order */
+struct wl_flow *flow_find(struct wl_flow *t, unsigned sta, unsigned proto, unsigned cic_port, unsigned sta_port);
+void flow_note(struct wl_flow *t, unsigned sta, unsigned proto, unsigned cic_port, unsigned sta_port, uint32_t now);
+
+/* gate6.c */
+void gate6_up(struct wl *w, struct wl_sta *s, uint8_t *eth, unsigned len, uint32_t now);
+void gate6_left(struct wl *w, unsigned sta);                           /* the device of this place is gone */
 #define WL_CIC_IP 0xc0a83201u                                          /* 192.168.50.1 */
 #define WL_CABLE_IP 0xa9fec763u                                        /* 169.254.199.99: where the CIC's sshd listens */
 

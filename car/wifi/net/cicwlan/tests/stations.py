@@ -7,6 +7,7 @@ The phone's side of the handshake and of the encryption is written here a second
 the `cryptography` package, so a mistake in our C would have to be made twice in the same way to go unnoticed.
 
     stations.py PORT CONF check        every case, one line each, PASS or FAIL at the end
+    stations.py PORT CONF ipv6 [N]     the IPv6 cases; tests/emu.sh starts and ends the program they talk to (tests/six.c)
     stations.py PORT CONF hold N S     N devices join and ping for S seconds (for the kill test); prints what they saw
 
 PORT: a port of this computer forwarded to the unit's 7446.  CONF: the wifi.conf the unit runs with (name, password).
@@ -300,6 +301,123 @@ class Sta:
         return got[0]
 
 
+    # IPv6: written here a second time
+    def ip6(self, n=1):
+        return b'\xfe\x80' + bytes(6) + bytes([0x1c, n, 0, 0, 0, 0x77, 0x10 + n, self.mac[5]])
+
+    def v6(self, nxt, payload, dst, src=None, at=None, hops=255):
+        src = src or self.ip6()
+        if at is not None:                  # its check sum goes there
+            payload = payload[:at] + b'\0\0' + payload[at + 2:]
+            payload = payload[:at] + struct.pack('>H', csum(src + dst + struct.pack('>II', len(payload), nxt) + payload)) + payload[at + 2:]
+        dmac = b'\x33\x33' + dst[12:] if dst[0] == 0xff else self.bssid
+        return dmac + self.mac + b'\x86\xdd' + struct.pack('>IHBB', 0x60000000, len(payload), nxt, hops) + src + dst + payload
+
+    def got6(self, n, pred, timeout=2):
+        """the first IPv6 frame after number N for which PRED(next header, what follows it, from, to) holds"""
+        hit = []
+
+        def look():
+            for e in self.eth[n:]:
+                if e[12:14] == b'\x86\xdd' and pred(e[20], e[54:54 + struct.unpack('>H', e[18:20])[0]], e[22:38], e[38:54]):
+                    hit.append(e)
+                    return True
+            return False
+        self.air.wait(look, timeout)
+        return hit[0] if hit else None
+
+    def who_has(self, ip, src=None, timeout=2):
+        n = len(self.eth)
+        opt = b'' if src == bytes(16) else b'\x01\x01' + self.mac
+        self.send_eth(self.v6(58, b'\x87\0\0\0\0\0\0\0' + ip + opt, b'\xff\x02' + bytes(9) + b'\x01\xff' + ip[13:], src=src, at=2))
+        e = self.got6(n, lambda nx, p, f, t: nx == 58 and p[0] == 136 and p[8:24] == ip, timeout)
+        return e and e[54 + 26:54 + 32]
+
+    def ping6(self, seq, dst, size=32, timeout=2, src=None):
+        n = len(self.eth)
+        self.send_eth(self.v6(58, b'\x80\0\0\0' + struct.pack('>HH', 0x4242, seq) + bytes(size), dst, src=src, at=2))
+        return self.got6(n, lambda nx, p, f, t: nx == 58 and p[0] == 129 and p[4:8] == struct.pack('>HH', 0x4242, seq) and len(p) == 8 + size and f == dst, timeout) is not None
+
+    def udp6(self, sport, port, dst, text=b'hello', timeout=1.5, src=None, nxt=17, pre=b''):
+        """what comes back from there, or None"""
+        n = len(self.eth)
+        u = struct.pack('>HHHH', sport, port, 8 + len(text), 0) + text
+        self.send_eth(self.v6(nxt, pre + u, dst, src=src, at=6 if not pre else None))
+        e = self.got6(n, lambda nx, p, f, t: nx == 17 and p[:4] == struct.pack('>HH', port, sport), timeout)
+        return e and e[62:]
+
+    def syn6(self, port, dst, timeout=1.5):
+        n = len(self.eth)
+        sport = 30000 + int(time.time() * 1000) % 20000
+        self.send_eth(self.v6(6, struct.pack('>HHIIBBHHH', sport, port, 1000, 0, 0x50, 2, 8192, 0, 0), dst, at=16))
+        e = self.got6(n, lambda nx, p, f, t: nx == 6 and p[:4] == struct.pack('>HH', port, sport), timeout)
+        return e is not None and e[54 + 13] == 0x12 and e[54 + 8:54 + 12] == struct.pack('>I', 1001)
+
+
+def ipv6(t, new, bssid, flood):
+    """the IPv6 cases; emu.sh starts tests/six.c when it reads PROGRAM-NOW, ends it at PROGRAM-ENDS and starts the next at FLOOD-NOW"""
+    cic = b'\xfe\x80' + bytes(6) + bytes([bssid[0] ^ 2]) + bssid[1:3] + b'\xff\xfe' + bssid[3:]
+    mdns = b'\xff\x02' + bytes(13) + b'\xfb'
+    a, b = new(1), new(2)
+
+    def until(what, f, secs=12):            # emu.sh needs a moment to start or end the program
+        print(what, flush=True)
+        end = time.time() + secs
+        while time.time() < end:
+            if f():
+                return True
+        return False
+    r = a.join() or a.dhcp() or a.arp() or b.join() or b.dhcp()
+    t('two devices join', r == '', r)
+    a.who_has(a.ip6(), src=bytes(16), timeout=0.3)          # as a phone does when it joins: "does anybody have this address?"
+    t('no program has asked for IPv6: no answer to "who has the CIC\'s address", ping, UDP, TCP', a.who_has(cic, timeout=1) is None and not a.ping6(1, cic, timeout=1) and a.udp6(5000, 7000, cic, timeout=1) is None and not a.syn6(7000, cic, timeout=1))
+    t('the program starts: "who has the CIC\'s address" is answered with the CIC\'s hardware address', until('PROGRAM-NOW', lambda: a.who_has(cic, timeout=0.5) == bssid))
+    a.ping6(2, cic)                         # now the program knows an address, and asks back
+    e = a.got6(0, lambda nx, p, f, to: nx == 58 and p[0] == 128 and f == cic)
+    if e:
+        a.send_eth(a.v6(58, b'\x81' + e[55:54 + struct.unpack('>H', e[18:20])[0]], cic, at=2))
+    t('the program pings the device', e is not None)
+    t('ping, small and with 1400 bytes', a.ping6(2, cic) and a.ping6(3, cic, size=1400))
+    t('UDP and TCP to an open port (7000): answered', a.udp6(5000, 7000, cic) == b'hello' and a.syn6(7000, cic))
+    t('a port nobody opened (7001), one closed again (7002), ssh, telnet, FTP: nothing comes back', all(a.udp6(5000, p, cic, timeout=0.5) is None and not a.syn6(p, cic, timeout=0.5) for p in (7001, 7002, 22, 23, 21)))
+    t('7000 is not open for IPv4, and 20080 (open for IPv4) not for IPv6', a.syn(7000) is None and not a.syn6(20080, cic))
+    n = len(b.eth)
+    t('mDNS to the group: the answer to the group reaches both devices, each with its own key', a.udp6(5353, 5353, mdns, b'who?') == b'who?' and b.got6(n, lambda nx, p, f, to: nx == 17 and to == mdns) is not None)
+    n = len(b.eth)
+    t('another port of the group, all devices\' group, another device: nothing comes back, nothing reaches the other one',
+      a.udp6(5353, 7000, mdns, timeout=0.5) is None and not a.ping6(4, b'\xff\x02' + bytes(13) + b'\1', timeout=0.5) and not a.ping6(5, b.ip6(), timeout=0.5) and a.who_has(b.ip6(), timeout=0.5) is None
+      and b.got6(n, lambda *x: True, 0.3) is None)
+    t('a piece of a packet, a header in between: nothing comes back', a.udp6(5000, 7000, cic, timeout=0.5, nxt=44, pre=b'\x11\0\0\0\0\0\0\1') is None and a.udp6(5000, 7000, cic, timeout=0.5, nxt=0, pre=b'\x11\0\1\4\0\0\0\0') is None)
+    t('device 2 with its own address: answered; with device 1\'s: not, and device 1 still is', b.ping6(6, cic) and not b.ping6(7, cic, src=a.ip6(), timeout=0.7) and a.ping6(8, cic))
+    n = len(a.eth)
+    a.send_eth(a.v6(58, b'\x86' + bytes(15), b'\xff\x02' + bytes(13) + b'\1', at=2))       # "I am a router"
+    a.send_eth(a.v6(58, b'\x85' + bytes(7), b'\xff\x02' + bytes(13) + b'\2', at=2))        # "is there a router?"
+    t('routers: no answer', a.got6(n, lambda *x: True, 0.7) is None)
+    t('IPv4 beside it: ping', a.ping(9) is not None)
+    t('the program is killed: nothing is answered any more', until('PROGRAM-ENDS', lambda: not a.ping6(10, cic, timeout=0.5) and not a.ping6(11, cic, timeout=0.5)) and a.who_has(cic, timeout=1) is None and a.ping(12) is not None)
+    if flood:
+        n0, t0 = len(a.eth), 0
+        until('FLOOD-NOW', lambda: a.ping6(13, cic, timeout=0.5) or len(a.eth) > n0 + 50)
+        last, t0, tl = len(a.eth), time.time(), time.time()
+        base = last
+        while time.time() - tl < 2 and time.time() - t0 < 25:
+            time.sleep(0.1)
+            if len(a.eth) != last:
+                last, tl = len(a.eth), time.time()
+        got, secs = last - base, max(tl - t0, 0.1)
+        t('the program sends as fast as it can: every frame arrives and opens', last - n0 >= flood and a.bad == 0, '%d of %d frames; %.2f Mbit/s' % (last - n0, flood, got * 1462 * 8 / secs / 1e6))
+        print('SEND-NOW', flush=True)
+        pkt = a.v6(17, struct.pack('>HHHH', 9, 7000, 1408, 0) + bytes(1400), cic, at=6)
+        for _ in range(flood):
+            a.send_eth(pkt)
+        t('the device sends as fast as it can: the program still answers', until('SENT', lambda: a.ping6(14, cic, timeout=1), 30) and a.ping(15) is not None)
+        t('the program hangs and reads nothing', until('STOP-NOW', lambda: not a.ping6(16, cic, timeout=0.5) and not a.ping6(17, cic, timeout=0.5)))
+        for _ in range(300):
+            a.send_eth(pkt)
+        t('much is sent to it all the same: the driver goes on, IPv4 and the other device work', a.ping(18, timeout=8) is not None and b.ping(19, timeout=8) is not None)      # 300 packets are in front of it: 0.6 to 1.8 s, with a program that reads as with this one
+    t('no frame failed to open or came with a packet number that went back', a.bad == 0 and b.bad == 0)
+
+
 def conf(path):
     c = {}
     for line in open(path):
@@ -343,6 +461,11 @@ def main():
                 back += s.ping(k & 0xffff, timeout=0.3) is not None
         print('pings %d, back %d, connection to cicwlan-test %s' % (k, back, 'lost' if air.dead else 'still there'))
         sys.exit(0)
+
+    if what == 'ipv6':
+        ipv6(t, new, bssid, int(sys.argv[4]) if len(sys.argv) > 4 else 0)
+        print('PASS' if not fails else 'FAIL: %d' % len(fails))
+        sys.exit(1 if fails else 0)
 
     ssid_len = b[37]
     t('beacon: our name, WPA2 with CCMP and one password, nothing else', b[0] == 0x80 and b[38:38 + ssid_len].decode() == cf['name'] and b[-22:] == RSN and b[34] == 0x11)

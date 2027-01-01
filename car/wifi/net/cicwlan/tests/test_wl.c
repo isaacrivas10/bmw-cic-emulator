@@ -35,7 +35,9 @@ static void op_air2(struct wl *w, const uint8_t *f, unsigned len, int seal)
     r = ccmp_encrypt(CAM[k].tk, q[0] | (uint64_t)q[1] << 8 | (uint64_t)q[4] << 16 | (uint64_t)q[5] << 24 | (uint64_t)q[6] << 32 | (uint64_t)q[7] << 40, b, 24, len - 8, sizeof b);
     OK(r == (int)len + 8 && !memcmp(b, f, 32)); op_air(w, b, r);
 }
-static const struct wl_ops OPS = { op_air2, op_up, op_bcn, op_rng, op_key };
+static uint8_t up6[256][WL_ETH_MAX]; static unsigned up6len[256], nup6;
+static void op_up6(struct wl *w, const uint8_t *f, unsigned len) { (void)w; OK(len >= 14 && len <= WL_ETH_MAX); if (nup6 < 256 && len <= WL_ETH_MAX) { memcpy(up6[nup6], f, len); up6len[nup6++] = len; } }
+static const struct wl_ops OPS = { op_air2, op_up, op_up6, op_bcn, op_rng, op_key };
 static void sim_rx(struct wl *w, const uint8_t *f, unsigned len, uint32_t now)
 {
     uint8_t b[WL_AIR_MAX]; unsigned hdr = 24; int k, r; uint64_t pn;
@@ -51,7 +53,7 @@ static void sim_rx(struct wl *w, const uint8_t *f, unsigned len, uint32_t now)
     wl_rx(w, f, len, now);
 }
 #define wl_rx sim_rx
-static void clr(void) { nair = nup = 0; }
+static void clr(void) { nair = nup = nup6 = 0; }
 static void tick_to(uint32_t t) { while (T < t) { T += 100; wl_tick(&W, T); } }
 
 static const uint8_t BSSID[6] = { 0x02, 0x43, 0x49, 0x43, 0x00, 0x01 }, BC[6] = { 255, 255, 255, 255, 255, 255 };
@@ -248,6 +250,206 @@ static unsigned mk_dhcp(struct phone *p, uint8_t *e, unsigned type, uint32_t wan
     return mk_ip(e, BC, p->mac, 0, 0xffffffffu, 17, u, sizeof u);
 }
 
+/* ---- IPv6: written here a second time, from the standards ---- */
+static const uint8_t CIC6[16] = { 0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0x00, 0x43, 0x49, 0xff, 0xfe, 0x43, 0x00, 0x01 }, ANY6[16], LINK6[8] = { 0xfe, 0x80 }, ALL6[16] = { 0xff, 2, [15] = 1 }, MDNS6[16] = { 0xff, 2, [15] = 0xfb };
+static void addr6(struct phone *p, unsigned which, uint8_t *ip) { memset(ip, 0, 16); ip[0] = 0xfe; ip[1] = 0x80; ip[8] = 0x1c; ip[9] = which; ip[13] = 0x77; ip[14] = 0x10 + which; ip[15] = p->mac[5]; }
+static void who6(const uint8_t *ip, uint8_t *g) { memset(g, 0, 16); g[0] = 0xff; g[1] = 2; g[11] = 1; g[12] = 0xff; memcpy(g + 13, ip + 13, 3); }
+static void sum_set6(uint8_t *e, unsigned at)
+{
+    unsigned n = e[18] << 8 | e[19], i; uint32_t s = n + e[20];
+    e[54 + at] = e[55 + at] = 0;
+    for (i = 22; i < 54; i++) s += i & 1 ? e[i] : e[i] << 8;
+    for (i = 0; i < n; i++) s += i & 1 ? e[54 + i] : e[54 + i] << 8;
+    while (s >> 16) s = (s & 0xffff) + (s >> 16);
+    e[54 + at] = ~s >> 8; e[55 + at] = ~s;
+}
+static unsigned mk_ip6(uint8_t *e, const uint8_t *smac, const uint8_t *src, const uint8_t *dst, unsigned next, const uint8_t *l4, unsigned n)   /* to the access point, or to the group's hardware address */
+{
+    memcpy(e, BSSID, 6); if (dst[0] == 0xff) { e[0] = e[1] = 0x33; memcpy(e + 2, dst + 12, 4); }
+    memcpy(e + 6, smac, 6); e[12] = 0x86; e[13] = 0xdd;
+    memset(e + 14, 0, 8); e[14] = 0x60; e[18] = n >> 8; e[19] = n; e[20] = next; e[21] = 255;
+    memcpy(e + 22, src, 16); memcpy(e + 38, dst, 16); memmove(e + 54, l4, n);
+    if (next == 58 && n >= 4) sum_set6(e, 2);
+    return 54 + n;
+}
+static unsigned mk_nd(uint8_t *e, const uint8_t *smac, const uint8_t *src, const uint8_t *dst, unsigned type, const uint8_t *about, const uint8_t *mac)
+{
+    uint8_t q[32]; memset(q, 0, sizeof q); q[0] = type; if (type == 136) q[4] = 0x20; memcpy(q + 8, about, 16);
+    if (mac) { q[24] = type == 135 ? 1 : 2; q[25] = 1; memcpy(q + 26, mac, 6); }
+    return mk_ip6(e, smac, src, dst, 58, q, mac ? 32 : 24);
+}
+static int up6_l4(struct phone *p, const uint8_t *src, const uint8_t *dst, unsigned proto, unsigned sp, unsigned dp)
+{
+    uint8_t e[120], t[40]; unsigned k = nup6, v4 = nup, n = mk_ip6(e, p->mac, src, dst, proto, t, proto == 6 ? mk_tcp(t, sp, dp) : mk_udp(t, sp, dp, 6));
+    ph_eth(p, e, n); OK(nup == v4 && nup6 <= k + 1);    /* never into the CIC's own network */
+    return nup6 == k + 1 && up6len[k] == n && !memcmp(up6[k], e, n);
+}
+static int down6_l4(struct phone *p, const uint8_t *dst, unsigned proto, unsigned sp, unsigned dp)        /* from the program: does this phone, and only this one, get it? */
+{
+    uint8_t e[120], t[40], g[WL_ETH_MAX]; unsigned n = mk_ip6(e, BSSID, CIC6, dst, proto, t, proto == 6 ? mk_tcp(t, sp, dp) : mk_udp(t, sp, dp, 6));
+    nair = 0; memcpy(e, p->mac, 6); wl_six_down(&W, e, n, T);
+    if (nair != 1) return 0;
+    return ph_open(p, 0, g) == n && !memcmp(g + 6, e + 6, n - 6);
+}
+static void flip_all(struct phone *p, const uint8_t *e, unsigned n, unsigned from)      /* each bit changed once, each length once: nothing may crash, nothing may pass that is not for the CIC */
+{
+    uint8_t t[WL_ETH_MAX]; unsigned i, k;
+    for (i = from * 8; i < n * 8; i++) {
+        memcpy(t, e, n); t[i / 8] ^= 1 << (i % 8); k = nup6 = 0; if (p) ph_eth(p, t, n); else { nair = 0; wl_six_down(&W, t, n, T); }
+        for (k = 0; k < nup6; k++) OK(!memcmp(up6[k] + 6, p ? p->mac : up6[k] + 6, 6) && up6[k][12] == 0x86 && up6[k][13] == 0xdd && (!memcmp(up6[k] + 38, CIC6, 16) || !memcmp(up6[k] + 38, MDNS6, 16)));
+    }
+    for (i = 14; i < n; i++) { nup6 = nair = 0; if (p) ph_eth(p, e, i); else wl_six_down(&W, e, i, T); OK(nup6 == 0 && nair == 0); }
+}
+
+static void fresh6(void) { fresh(); wl_tick(&W, T); }      /* the next tick: joining is answered again */
+static void six(void)
+{
+    struct phone ph[3], *a = &ph[0], *b = &ph[1], *c = &ph[2];
+    uint8_t A[16], A2[16], A3[16], B[16], g[16], x[16], e[WL_ETH_MAX + 64], t[1600], f[WL_ETH_MAX + 64];
+    unsigned i, k, n, d;
+
+    CASE("IPv6: nobody has asked for it: nothing passes, nothing is answered, in both directions");
+    fresh6(); for (i = 0; i < 3; i++) ph_init(&ph[i], i + 1);
+    OK(ph_join(a) && ph_join(b)); addr6(a, 1, A); addr6(a, 2, A2); addr6(a, 3, A3); addr6(b, 1, B);
+    wl_six_addr(BSSID, x); OK(!memcmp(x, CIC6, 16));
+    OK(wl_six_open(&W, 7000) == 0);                     /* a port alone is not enough */
+    clr(); d = W.st.gate_up_drop;
+    OK(!up6_l4(a, A, CIC6, 6, 50000, 7000) && !up6_l4(a, A, CIC6, 17, 50000, 7000) && W.st.gate_up_drop == d + 2);
+    who6(CIC6, g); ph_eth(a, e, mk_nd(e, a->mac, A, g, 135, CIC6, a->mac)); OK(nair == 0 && nup == 0 && nup6 == 0);
+    OK(!down6_l4(a, A, 6, 7000, 50000) && W.st.down6 == 0);
+    { struct wl_ops o = OPS; o.up6 = NULL; OK(wl_init(&W, &o, "test net", PMK, BSSID, 36, PORTS, 2) == 0); wl_six(&W, 1); OK(!W.six); }
+
+    CASE("IPv6: a device says its address when it joins, also before a program is there; who has the CIC's is answered here");
+    fresh6(); ph_init(a, 1); ph_init(b, 2); OK(ph_join(a) && ph_join(b)); clr();
+    who6(A, g); ph_eth(a, e, mk_nd(e, a->mac, ANY6, g, 135, A, NULL)); OK(nair == 0 && nup == 0 && nup6 == 0 && W.sta[a->idx].ip6[0].used && !W.sta[b->idx].ip6[0].used);
+    wl_six(&W, 1); OK(W.six && W.nports6 == 0);
+    OK(down6_l4(a, A, 17, 6000, 6001));                 /* known from what it said before */
+    clr(); who6(CIC6, g); n = mk_nd(e, a->mac, A, g, 135, CIC6, a->mac); ph_eth(a, e, n);
+    k = ph_recv(a, t); OK(nup == 0 && nup6 == 0 && nair == 1 && k == 86);
+    OK(!memcmp(t, a->mac, 6) && !memcmp(t + 6, BSSID, 6) && t[20] == 58 && t[21] == 255 && !memcmp(t + 22, CIC6, 16) && !memcmp(t + 38, A, 16) && t[54] == 136 && t[58] == 0x60 && !memcmp(t + 62, CIC6, 16) && t[78] == 2 && t[79] == 1 && !memcmp(t + 80, BSSID, 6));
+    memcpy(f, t, 86); sum_set6(f, 2); OK(!memcmp(f, t, 86));                            /* its check sum is right */
+    clr(); ph_eth(a, e, mk_nd(e, a->mac, A, CIC6, 135, CIC6, NULL)); OK(nair == 1 && nup6 == 0);              /* asked directly: "are you still there?" */
+    clr(); d = W.st.drop6_up;
+    ph_eth(a, e, mk_nd(e, a->mac, A, g, 135, CIC6, b->mac)); OK(nair == 0);             /* with another's hardware address */
+    ph_eth(a, e, mk_nd(e, a->mac, A, g, 135, B, a->mac)); OK(nair == 0);                /* who has another device's: no answer, not passed on */
+    who6(B, x); ph_eth(a, e, mk_nd(e, a->mac, A, x, 135, B, a->mac)); OK(nair == 0);
+    n = mk_nd(e, a->mac, A, g, 135, CIC6, a->mac); e[21] = 254; ph_eth(a, e, n); OK(nair == 0);               /* passed on by somebody */
+    n = mk_nd(e, a->mac, A, g, 135, CIC6, a->mac); e[56] ^= 1; ph_eth(a, e, n); OK(nair == 0);                /* wrong check sum */
+    n = mk_nd(e, a->mac, A, g, 135, CIC6, a->mac); e[79] = 0; sum_set6(e, 2); ph_eth(a, e, n); OK(nair == 0);                 /* an option of length 0 */
+    n = mk_nd(e, a->mac, A, g, 135, CIC6, a->mac); e[79] = 2; sum_set6(e, 2); ph_eth(a, e, n); OK(nair == 0);                 /* longer than the packet */
+    n = mk_nd(e, a->mac, A, g, 135, CIC6, a->mac); e[78] = 14; e[79] = 2; sum_set6(e, 2); ph_eth(a, e, n); OK(nair == 0);     /* also one we do not use */
+    mk_nd(e, a->mac, A, g, 135, CIC6, a->mac); e[19] = 28; e[78] = 14; sum_set6(e, 2); ph_eth(a, e, 82); OK(nair == 0);        /* one cut in the middle */
+    n = mk_nd(e, a->mac, A, g, 135, CIC6, a->mac); e[78] = 14; sum_set6(e, 2); ph_eth(a, e, n); OK(nair == 1); clr();          /* one we do not use, whole: fine */
+    ph_eth(a, e, mk_nd(e, a->mac, ANY6, g, 135, CIC6, NULL)); OK(nair == 0 && W.st.drop6_up == d + 10);        /* it wants the CIC's address */
+    OK(nup == 0 && nup6 == 0);
+
+    CASE("IPv6, device to program: every row");
+    clr(); wl_six_open(&W, 7000);
+    OK(up6_l4(a, A, CIC6, 6, 50000, 7000) && up6_l4(a, A, CIC6, 17, 50000, 7000));
+    OK(!up6_l4(a, A, CIC6, 6, 50000, 7001) && !up6_l4(a, A, CIC6, 17, 50000, 7001) && !up6_l4(a, A, CIC6, 6, 50000, 0));
+    OK(!up6_l4(a, A, CIC6, 6, 50000, 22) && !up6_l4(a, A, CIC6, 6, 50000, 20080));      /* open for IPv4 only */
+    OK(!up_tcp(a, IP(a), WL_CIC_IP, 40000, 7000) && up_tcp(a, IP(a), WL_CIC_IP, 40000, 20080));               /* and the other way round */
+    OK(wl_six_open(&W, 22) == -1 && wl_six_open(&W, 23) == -1 && wl_six_open(&W, 21) == -1 && wl_six_open(&W, 20) == -1 && wl_six_open(&W, 0) == -1 && wl_six_open(&W, 65536) == -1 && W.nports6 == 1);
+    OK(!up6_l4(a, B, CIC6, 6, 50000, 7000) || W.sta[b->idx].ip6[0].used == 0);          /* B is nobody's yet; see the next case */
+    memcpy(x, CIC6, 16); x[15] ^= 2; OK(!up6_l4(a, A, x, 6, 50000, 7000));              /* another address */
+    OK(!up6_l4(a, A, B, 6, 50000, 7000) && !up6_l4(a, A, ALL6, 17, 50000, 7000) && !up6_l4(a, A, ANY6, 6, 50000, 7000));
+    OK(!up6_l4(a, CIC6, CIC6, 6, 50000, 7000) && !up6_l4(a, ANY6, CIC6, 6, 50000, 7000));
+    memcpy(x, A, 16); x[1] = 0xc0; OK(!up6_l4(a, x, CIC6, 6, 50000, 7000)); x[1] = 0x80; x[7] = 1; OK(!up6_l4(a, x, CIC6, 6, 50000, 7000)); x[0] = 0x20; x[1] = 1; OK(!up6_l4(a, x, CIC6, 6, 50000, 7000)); x[0] = 0xff; OK(!up6_l4(a, x, CIC6, 6, 50000, 7000));
+    OK(!up6_l4(a, A, MDNS6, 17, 5353, 5353)); OK(wl_six_open(&W, 5353) == 0);           /* mDNS: only when it is open */
+    OK(up6_l4(a, A, MDNS6, 17, 5353, 5353) && up6_l4(a, A, CIC6, 17, 5353, 5353) && !up6_l4(a, A, MDNS6, 17, 5000, 5353) && !up6_l4(a, A, MDNS6, 17, 5353, 7000) && !up6_l4(a, A, MDNS6, 6, 5353, 5353));
+    memcpy(x, MDNS6, 16); x[1] = 5; OK(!up6_l4(a, A, x, 17, 5353, 5353)); x[1] = 2; x[15] = 0xfa; OK(!up6_l4(a, A, x, 17, 5353, 5353));
+    clr();
+    for (i = 0; i < 256; i++) {                         /* every ICMPv6 type but the two about addresses */
+        if (i == 135 || i == 136) continue;
+        memset(t, 0, 16); t[0] = i; k = nup6; ph_eth(a, e, mk_ip6(e, a->mac, A, CIC6, 58, t, 16)); OK(nup6 == k + (i == 1 || i == 128 || i == 129));
+        k = nup6; ph_eth(a, e, mk_ip6(e, a->mac, A, ALL6, 58, t, 16)); OK(nup6 == k);
+    }
+    memset(t, 0, 16); t[0] = 128; k = nup6; ph_eth(a, e, mk_ip6(e, a->mac, A, CIC6, 58, t, 7)); OK(nup6 == k);
+    for (i = 0; i < 256; i++) { mk_tcp(t, 50000, 7000); t[40] = 0; k = nup6; if (i != 6 && i != 17 && i != 58) { ph_eth(a, e, mk_ip6(e, a->mac, A, CIC6, i, t, 40)); OK(nup6 == k); } }    /* headers in between, pieces of packets, other protocols */
+    clr(); n = mk_ip6(e, a->mac, A, CIC6, 6, t, mk_tcp(t, 50000, 7000));
+    e[14] = 0x40; ph_eth(a, e, n); e[14] = 0x60; e[19]++; ph_eth(a, e, n); e[18] = 0xff; ph_eth(a, e, n); e[18] = 0; e[19] = 19; ph_eth(a, e, n); e[19] = 0; ph_eth(a, e, n); e[19] = 20; OK(nup6 == 0);
+    e[66] = 0x40; ph_eth(a, e, n); e[66] = 0x60; ph_eth(a, e, n); e[66] = 0x50; OK(nup6 == 0);                 /* TCP header length lies */
+    e[0] = 0x33; e[1] = 0x33; ph_eth(a, e, n); memcpy(e, BC, 6); ph_eth(a, e, n); memcpy(e, b->mac, 6); ph_eth(a, e, n); memcpy(e, BSSID, 6); OK(nup6 == 0);     /* hardware and IPv6 address do not belong together */
+    memset(e + n, 0x77, 40); ph_eth(a, e, n + 40); OK(nup6 == 1 && up6len[0] == n);     /* what follows the packet's end is cut off */
+    clr(); n = mk_ip6(e, a->mac, A, CIC6, 17, t, mk_udp(t, 1, 7000, 10)); e[58] = 0; e[59] = 7; ph_eth(a, e, n); e[59] = 19; ph_eth(a, e, n); OK(nup6 == 0);      /* UDP length lies */
+    memset(t, 0x5a, sizeof t); mk_udp(t, 1, 7000, 1452); n = mk_ip6(e, a->mac, A, CIC6, 17, t, 1460); OK(n == WL_ETH_MAX); ph_eth(a, e, n); OK(nup6 == 1 && up6len[0] == n && !memcmp(up6[0], e, n));       /* the largest */
+    n = mk_ip6(e, a->mac, A, CIC6, 6, t, mk_tcp(t, 50000, 7000)); flip_all(a, e, n, 0);
+    who6(CIC6, g); n = mk_nd(e, a->mac, A, g, 135, CIC6, a->mac); flip_all(a, e, n, 0);
+    OK(nup == 0);
+
+    CASE("IPv6: a device has its own address and nobody else's");
+    fresh6(); ph_init(a, 1); ph_init(b, 2); ph_init(c, 3); OK(ph_join(a) && ph_join(b)); wl_six(&W, 1); wl_six_open(&W, 7000); clr();
+    OK(up6_l4(a, A, CIC6, 6, 1, 7000) && up6_l4(b, B, CIC6, 6, 1, 7000));
+    OK(!up6_l4(b, A, CIC6, 6, 1, 7000) && !up6_l4(a, B, CIC6, 6, 1, 7000));
+    who6(A, g); ph_eth(b, e, mk_nd(e, b->mac, ANY6, g, 135, A, NULL)); ph_eth(b, e, mk_nd(e, b->mac, A, ALL6, 136, A, b->mac));           /* b says it has a's */
+    OK(down6_l4(a, A, 6, 7000, 1) && down6_l4(b, B, 6, 7000, 1) && !up6_l4(b, A, CIC6, 6, 1, 7000));
+    clr(); ph_eth(b, e, mk_nd(e, b->mac, B, ALL6, 136, A3, b->mac)); OK(W.sta[b->idx].ip6[1].used == 0);        /* says it about another address than its own */
+    OK(up6_l4(a, A2, CIC6, 6, 1, 7000) && down6_l4(a, A, 6, 7000, 1) && down6_l4(a, A2, 6, 7000, 1)); T += 10;
+    OK(up6_l4(a, A2, CIC6, 6, 1, 7000) && up6_l4(a, A3, CIC6, 6, 1, 7000));             /* a third one: the one unused for the longest time goes, and only its own */
+    OK(!down6_l4(a, A, 6, 7000, 1) && down6_l4(a, A2, 6, 7000, 1) && down6_l4(a, A3, 6, 7000, 1) && down6_l4(b, B, 6, 7000, 1));
+    for (i = 0; i < 300; i++) { memcpy(x, A, 16); x[10] = 1 + i; x[11] = i >> 8; OK(up6_l4(a, x, CIC6, 6, 1, 7000)); nup6 = nair = 0; }
+    OK(down6_l4(b, B, 6, 7000, 1));
+    wl_tick(&W, T); OK(ph_join(c)); clr();
+    OK(!up6_l4(c, B, CIC6, 6, 1, 7000)); W.sta[b->idx].t_heard = T; T += WL_REUSE_MS - 1; OK(!up6_l4(c, B, CIC6, 6, 1, 7000)); T += 1;
+    OK(up6_l4(c, B, CIC6, 6, 1, 7000) && down6_l4(c, B, 6, 7000, 1) && !up6_l4(b, B, CIC6, 6, 1, 7000));       /* the same phone with a new hardware address, the old one silent for 90 s */
+    n = mk_ip6(e, a->mac, B, CIC6, 6, t, mk_tcp(t, 1, 7000)); memcpy(e, c->mac, 6); clr(); ph_eth(a, e, n); OK(nair == 0 && nup6 == 0);     /* device to device: no */
+
+    CASE("IPv6, program to device: every row; answers to what it opened");
+    fresh6(); ph_init(a, 1); ph_init(b, 2); OK(ph_join(a) && ph_join(b)); wl_six(&W, 1); wl_six_open(&W, 7000); OK(up6_l4(a, A, CIC6, 6, 1, 7000) && up6_l4(b, B, CIC6, 6, 1, 7000)); clr();
+    OK(!up6_l4(a, A, CIC6, 6, 5555, 30000) && down6_l4(a, A, 6, 30000, 5555) && up6_l4(a, A, CIC6, 6, 5555, 30000));
+    OK(!up6_l4(a, A, CIC6, 17, 5555, 30000) && !up6_l4(a, A, CIC6, 6, 5556, 30000) && !up6_l4(a, A, CIC6, 6, 5555, 30001) && !up6_l4(b, B, CIC6, 6, 5555, 30000));
+    OK(!up_tcp(a, IP(a), WL_CIC_IP, 5555, 30000));                                     /* opened with IPv6: not for IPv4 */
+    n = mk_ip(e, a->mac, BSSID, WL_CIC_IP, IP(a), 6, t, mk_tcp(t, 30002, 5555)); wl_down(&W, e, n, T); OK(up_tcp(a, IP(a), WL_CIC_IP, 5555, 30002) && !up6_l4(a, A, CIC6, 6, 5555, 30002));      /* nor the other way round */
+    for (i = 0; i < 200; i++) down6_l4(a, A, 17, 31000 + i, 53);
+    OK(!up6_l4(a, A, CIC6, 6, 5555, 30000) && up6_l4(a, A, CIC6, 17, 53, 31199) && up_tcp(a, IP(a), WL_CIC_IP, 5555, 30002));     /* 200 newer ones pushed it out, and none of IPv4's */
+    OK(down6_l4(a, A, 6, 22, 5555) && !up6_l4(a, A, CIC6, 6, 5555, 22) && down6_l4(a, A, 6, 23, 5555) && !up6_l4(a, A, CIC6, 6, 5555, 23));                        /* never, also not as an answer */
+    OK(up6_l4(a, A, CIC6, 6, 9, 7000) && down6_l4(a, A, 6, 7000, 9)); wl_six_close(&W, 7000); OK(!up6_l4(a, A, CIC6, 6, 9, 7000) && W.nports6 == 0);              /* closed: also for who was talking to it */
+    clr(); d = W.st.down6;
+    n = mk_ip6(e, a->mac, CIC6, A, 6, t, mk_tcp(t, 1, 2)); wl_six_down(&W, e, n, T); OK(nair == 0);            /* not with the CIC's hardware address */
+    n = mk_ip6(e, BSSID, A, A, 6, t, mk_tcp(t, 1, 2)); wl_six_down(&W, e, n, T); n = mk_ip6(e, BSSID, ANY6, A, 6, t, mk_tcp(t, 1, 2)); wl_six_down(&W, e, n, T); OK(nair == 0);
+    OK(!down6_l4(a, A2, 6, 1, 2) && !down6_l4(a, CIC6, 6, 1, 2) && !down6_l4(a, ALL6, 17, 1, 2) && !down6_l4(a, MDNS6, 17, 5353, 5353));
+    n = mk_ip6(e, BSSID, CIC6, A, 6, t, mk_tcp(t, 1, 2)); memcpy(e, BC, 6); wl_six_down(&W, e, n, T); OK(nair == 0);
+    for (i = 0; i < 256; i++) { memset(t, 0, 40); t[0] = i; nair = 0; if (i != 135) { n = mk_ip6(e, BSSID, CIC6, A, 58, t, 40); wl_six_down(&W, e, n, T); OK(nair == (i == 1 || i == 128 || i == 129)); ph_recv(a, f); } nair = 0;
+        if (i != 6 && i != 17 && i != 58) { n = mk_ip6(e, BSSID, CIC6, A, i, t, 40); wl_six_down(&W, e, n, T); OK(nair == 0); } }
+    d = W.st.down6; clr(); OK(wl_six_open(&W, 5353) == 0); n = mk_ip6(e, BSSID, CIC6, MDNS6, 17, t, mk_udp(t, 5353, 5353, 50)); wl_six_down(&W, e, n, T);
+    OK(nair == 2 && W.st.down6 == d + 1 && !(air[0][4] & 1) && !(air[1][4] & 1));       /* a copy for each, nothing to a group */
+    OK(ph_open(a, 0, f) == n && !memcmp(f, a->mac, 6) && !memcmp(f + 6, e + 6, n - 6) && ph_open(b, 1, f) == n && !memcmp(f, b->mac, 6));
+    clr(); e[5] ^= 1; wl_six_down(&W, e, n, T); OK(nair == 0);
+    clr(); who6(A, g); n = mk_nd(e, BSSID, CIC6, g, 135, A, BSSID); wl_six_down(&W, e, n, T);                  /* who has the device's: answered here */
+    OK(nair == 0 && nup == 0 && nup6 == 1 && up6len[0] == 86 && !memcmp(up6[0], BSSID, 6) && !memcmp(up6[0] + 6, a->mac, 6) && !memcmp(up6[0] + 22, A, 16) && !memcmp(up6[0] + 38, CIC6, 16) && up6[0][54] == 136 && !memcmp(up6[0] + 62, A, 16) && !memcmp(up6[0] + 80, a->mac, 6));
+    memcpy(f, up6[0], 86); sum_set6(f, 2); OK(!memcmp(f, up6[0], 86));
+    clr(); who6(A2, g); n = mk_nd(e, BSSID, CIC6, g, 135, A2, BSSID); wl_six_down(&W, e, n, T); OK(nair == 0 && nup6 == 0);        /* an address nobody has */
+    who6(A, g); n = mk_nd(e, BSSID, CIC6, g, 135, A, BSSID); flip_all(NULL, e, n, 0);
+    n = mk_ip6(e, BSSID, CIC6, A, 6, t, mk_tcp(t, 1, 2)); flip_all(NULL, e, n, 0);
+
+    CASE("IPv6: a sleeping device, a device that is gone, a program that is gone");
+    fresh6(); ph_init(a, 1); ph_init(b, 2); OK(ph_join(a) && ph_join(b)); wl_six(&W, 1); wl_six_open(&W, 5353); wl_six_open(&W, 7000); OK(up6_l4(a, A, CIC6, 6, 1, 7000) && up6_l4(b, B, CIC6, 6, 1, 7000)); clr();
+    W.sta[a->idx].ps = 1; n = mk_ip6(e, BSSID, CIC6, MDNS6, 17, t, mk_udp(t, 5353, 5353, 50)); wl_six_down(&W, e, n, T); OK(nair == 1 && ph_open(b, 0, f) == n && W.sta[a->idx].psq_n == 1);
+    data_wake(&W, &W.sta[a->idx], 1); W.sta[a->idx].ps = 0; OK(nair == 2 && ph_open(a, 1, f) == n);
+    OK(down6_l4(a, A, 6, 30000, 5555)); sta_free(&W, &W.sta[a->idx], 0, 0); nair = 0; OK(!down6_l4(a, A, 6, 30000, 5555));
+    wl_tick(&W, T); OK(ph_join(c) && c->idx == a->idx); addr6(c, 1, x); clr(); OK(!up6_l4(c, x, CIC6, 6, 5555, 30000) && up6_l4(c, x, CIC6, 6, 5555, 7000));        /* who gets its place gets none of its connections */
+    wl_six(&W, 0); clr(); OK(!up6_l4(c, x, CIC6, 6, 5555, 7000) && !down6_l4(c, x, 6, 7000, 5555));
+    wl_six(&W, 1); OK(!up6_l4(c, x, CIC6, 6, 5555, 7000) && W.nports6 == 0 && down6_l4(c, x, 6, 7000, 5555)); /* the next program starts with nothing open */
+    for (i = 0; i < 40; i++) OK(wl_six_open(&W, 100 + i) == (i < WL_NPORT6 ? 0 : -1)); OK(wl_six_open(&W, 100) == 0 && W.nports6 == WL_NPORT6);
+
+    CASE("IPv6: 300000 packets of noise shaped like ours, each way");
+    fresh6(); ph_init(a, 1); ph_init(b, 2); OK(ph_join(a) && ph_join(b)); wl_six(&W, 1); wl_six_open(&W, 5353); wl_six_open(&W, 7000); OK(up6_l4(a, A, CIC6, 6, 1, 7000) && up6_l4(b, B, CIC6, 6, 1, 7000));
+    { uint32_t z = 77; unsigned passed = 0, sent = 0;
+      for (i = 0; i < 300000; i++) {
+          unsigned m = 14 + (z >> 16) % 110, h = z >> 8 & 7;
+          for (k = 0; k < 128; k++) { z = z * 1664525u + 1013904223u; e[k] = z >> 24; }
+          memcpy(e, BSSID, 6); memcpy(e + 6, i & 1 ? a->mac : BSSID, 6); e[12] = 0x86; e[13] = 0xdd; e[14] = 0x60 | (e[14] & 15); e[18] = 0; if (h) e[19] = m >= 54 ? m - 54 : 0;
+          e[20] = "\x3a\x3a\x11\x06\x3a\x2c\x00\x3a"[z >> 11 & 7]; if (h > 1) e[21] = 255;
+          memcpy(e + 22, i & 1 ? (h & 2 ? A : h & 4 ? ANY6 : B) : CIC6, 16); memcpy(e + 38, i & 1 ? (h & 1 ? CIC6 : MDNS6) : h & 1 ? A : MDNS6, 16); if (e[38] == 0xff) { e[0] = e[1] = 0x33; memcpy(e + 2, e + 50, 4); }
+          if (h & 1) { e[54] = "\x87\x88\x80\x81\x01\x87\x88\x1b"[z >> 14 & 7]; e[55] = 0; memcpy(e + 62, h & 2 ? CIC6 : A, 16); e[78] = 1 + (h >> 2); e[79] = 1; if (m >= 58 && e[20] == 58) sum_set6(e, 2); }
+          nup = nup6 = nair = 0;
+          if (i & 1) { gate_up(&W, &W.sta[a->idx], e, m, T); passed += nup6; OK(nup == 0 && nup6 <= 1); if (nup6) OK(!memcmp(up6[0] + 22, LINK6, 8) && memcmp(up6[0] + 22, B, 16) && memcmp(up6[0] + 22, CIC6, 16)); }
+          else { wl_six_down(&W, e, m, T); sent += nair; OK(nup == 0 && nair <= 2 && nup6 <= 1); for (k = 0; k < nair; k++) OK(!(air[k][4] & 1)); }
+      }
+      OK(passed > 100 && sent > 100); printf("    (%u passed to the program, %u went on the air)\n", passed, sent); }
+    wl_tick(&W, T);
+}
+
 static void all(void)
 {
     struct phone ph[6], *a = &ph[0], *b = &ph[1];
@@ -352,7 +554,7 @@ static void all(void)
     e[17] = 40; e[46] = 0x40; ph_eth(a, e, n); OK(nup == k + 1);                       /* TCP header length lies */
     e[46] = 0xf0; ph_eth(a, e, n); OK(nup == k + 1);
     e[46] = 0x50; e[23] = 47; ph_eth(a, e, n); OK(nup == k + 1);                       /* another protocol */
-    e[23] = 6; e[12] = 0x86; e[13] = 0xdd; ph_eth(a, e, n); OK(nup == k + 1);          /* IPv6 */
+    e[23] = 6; e[12] = 0x86; e[13] = 0xdd; ph_eth(a, e, n); OK(nup == k + 1 && nup6 == 0);          /* IPv6 */
     e[12] = 8; e[13] = 0; memcpy(e, BC, 6); ph_eth(a, e, n); OK(nup == k + 1);         /* to everybody */
     memcpy(e, BSSID, 6); memcpy(t, e, n); memset(t + n, 0x77, 40); ph_eth(a, t, n + 40);
     OK(nup == k + 2 && uplen[k + 1] == n);                                             /* what follows the packet's end is cut off */
@@ -627,7 +829,7 @@ static void all(void)
 
 int main(void)
 {
-    all(); HW = 1; printf("\nthe same with a chip that encrypts:\n"); all(); OK(keys > 10);
+    all(); six(); HW = 1; printf("\nthe same with a chip that encrypts:\n"); all(); six(); OK(keys > 10);
 #undef wl_rx
     CASE("the chip's word counts only for a device whose key it has; a device that leaves: its key is overwritten, not left out; a new key: the numbers go on");
     { struct phone p, *a = &p; uint8_t f[200], e[200], t[60] = { 0 }; unsigned n, bad; uint64_t pn; int k = keys;

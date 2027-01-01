@@ -3,7 +3,7 @@
  *   DIR/wifi.conf          name=, password= (12 to 63 characters), channel= (36 40 44 48 149 153 157 161),
  *                          width=20
  *   /dev/shmem/wifi        the entrance for programs: one opens the socket and writes "open PORT"; devices may reach this port of the CIC while
- *                          the socket is open ("ok", or "failed" and why)
+ *                          the socket is open ("ok", or "failed" and why).  Or it writes "frames ipv6" and has IPv6: see "IPv6" below
  *   DIR/../APP/network.conf   the same without a line of code, if an app wants it: port=N lines, open while the app is not switched Off
  *                          (looked at again every 5 s).  ssh, 22, is always open; telnet and FTP never
  *   DIR/seed               32 random bytes, replaced at every start; without it we do not start
@@ -51,6 +51,12 @@ static struct {
     unsigned channel;
     uint16_t ports[WL_NPORT]; unsigned nports; int ports_said;
     int door; struct { int fd; unsigned n, port; char line[40]; } in[WL_NPORT];     /* the entrance; port: 0 = it has not said yet */
+    struct {                                            /* the program that has IPv6 */
+        int fd, waits; unsigned n, outn, full;          /* fd: -1 = none; waits: for room in the radio; n: read, not yet used; outn: written, not yet sent; full: frames it was too slow for */
+        uint16_t ports[WL_NPORT6]; unsigned nports;     /* kept here for the time when the radio is off */
+        struct { uint8_t here, mac[6]; } told[WL_NSTA];
+        uint8_t in[16384], out[65536];
+    } six;
     uint8_t pmk[32], mac[6], seed[32];
     uint8_t *fw; unsigned fwlen;
     int node, coid, up, quit;
@@ -92,14 +98,17 @@ static void op_rng(struct wl *w, uint8_t *o, unsigned len)
 {
     if (mbedtls_ctr_drbg_random(&A.drbg, o, len)) { app_log("no random numbers: stopping"); _exit(3); }    /* never a key from zeros */
 }
-static const struct wl_ops OPS = { op_air, op_up, op_beacon, op_rng, op_key };
+static void op_up6(struct wl *w, const uint8_t *e, unsigned len);
+static const struct wl_ops OPS = { op_air, op_up, op_up6, op_beacon, op_rng, op_key };
 
+static void six_again(void);
 static void link_set(int up) { devctl(A.node, CICNET_SET_LINK, &up, sizeof up, NULL); }
 
 void app_radio_up(void)
 {
     if (wl_init(&W, &OPS, A.name, A.pmk, A.mac, A.channel, A.ports, A.nports)) { app_log("settings refused"); return; }
     A.up = 1;
+    six_again();
     link_set(1);
     app_log("network \"%s\" on channel %u; devices may join", A.name, A.channel);
 }
@@ -184,6 +193,7 @@ static void ports(void)
 }
 
 /* ---- the entrance: looked at in every tick; nothing here waits ---- */
+static void six_begin(int i, const uint8_t *more, unsigned n);
 static void answer(int i, const char *t) { char b[80]; int n = snprintf(b, sizeof b, "%s\n", t); if (send(A.in[i].fd, b, n, 0) != n) return; }
 static void leave(int i) { int had = A.in[i].port; close(A.in[i].fd); A.in[i].fd = -1; A.in[i].port = A.in[i].n = 0; if (had) ports(); }
 static void entrance(void)
@@ -204,7 +214,8 @@ static void entrance(void)
         if (A.in[i].port || (!(q = strchr(A.in[i].line, '\n')) && A.in[i].n == sizeof A.in[i].line - 1)) { answer(i, "failed one line, open PORT, then nothing more"); leave(i); continue; }
         if (!q) continue;
         *q = 0; if (q > A.in[i].line && q[-1] == '\r') q[-1] = 0;
-        if (strncmp(A.in[i].line, "open ", 5) || strspn(A.in[i].line + 5, "0123456789") != strlen(A.in[i].line + 5) || strlen(A.in[i].line) > 10) { answer(i, "failed not understood: open PORT"); leave(i); continue; }
+        if (!strcmp(A.in[i].line, "frames ipv6")) { six_begin(i, (uint8_t *)q + 1, A.in[i].n - (q + 1 - A.in[i].line)); continue; }
+        if (strncmp(A.in[i].line, "open ", 5) || strspn(A.in[i].line + 5, "0123456789") != strlen(A.in[i].line + 5) || strlen(A.in[i].line) > 10) { answer(i, "failed not understood: open PORT, or frames ipv6"); leave(i); continue; }
         k = atoi(A.in[i].line + 5); A.in[i].n = 0;
         if (!wl_port_ok(k)) { answer(i, "failed this port is never open on Wi-Fi"); leave(i); continue; }
         A.in[i].port = k; ports();
@@ -212,10 +223,123 @@ static void entrance(void)
         if (k == (int)A.nports) { A.in[i].port = 0; answer(i, "failed too many ports"); leave(i); } else answer(i, "ok");
     }
 }
+
+/* ---- IPv6 ----
+ * The CIC's own network has none.  One program at a time brings its own: it writes "frames ipv6", reads "ok MAC ADDRESS" (the CIC's, and the only
+ * ones it may use), and from then on both sides write records: 2 bytes length (high byte first) of what follows, 1 byte kind, the rest.
+ *   F  both ways       one Ethernet frame, without check sum; what passes: gate6.c
+ *   O  from it         2 bytes: devices may reach this port; the same comes back with one more byte, 1 = open, 0 = never open or too many
+ *   C  from it         2 bytes: no longer
+ *   J, L  to it        6 bytes: this device has joined, has left
+ * It starts with no port open; everything ends with the socket.  Nothing here waits for it: a frame it has no room for is dropped. */
+static void six_say(const char *what)
+{
+    char t[260] = ""; unsigned i;
+    for (i = 0; i < A.six.nports; i++) snprintf(t + strlen(t), sizeof t - strlen(t), "%s%u", i ? ", " : "", A.six.ports[i]);
+    app_log("IPv6: %s; open to devices: %s", what, *t ? t : "nothing");
+}
+static void six_end(const char *why)
+{
+    if (A.six.fd < 0) return;
+    close(A.six.fd); A.six.fd = -1;
+    app_log("IPv6: %s: off; %u frames were too many for it", why, A.six.full);
+    A.six.n = A.six.outn = A.six.nports = A.six.waits = A.six.full = 0;
+    if (A.up) wl_six(&W, 0);
+}
+static int six_arm(int cond)                            /* tells us once; > 0: what is so already; the clock looks too, should this fail */
+{
+    struct sigevent ev;
+    SIGEV_PULSE_INIT(&ev, A.coid, SIGEV_PULSE_PRIO_INHERIT, PULSE_SIX, 0);
+    return ionotify(A.six.fd, _NOTIFY_ACTION_POLLARM, cond, &ev);
+}
+static void six_flush(void)                             /* after each round of the main loop, all its records at once */
+{
+    int n;
+    if (A.six.fd < 0 || !A.six.outn) return;
+    n = send(A.six.fd, A.six.out, A.six.outn, 0);
+    if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) { six_end("the program is gone"); return; }
+    if (n > 0) { A.six.outn -= n; memmove(A.six.out, A.six.out + n, A.six.outn); }
+    if (A.six.outn && six_arm(_NOTIFY_COND_OUTPUT | (A.six.waits ? 0 : _NOTIFY_COND_INPUT)) > 0 && n > 0) MsgSendPulse(A.coid, -1, PULSE_SIX, 0);
+}
+static int six_put(char kind, const uint8_t *p, unsigned len)
+{
+    uint8_t *o; unsigned room = sizeof A.six.out - (kind == 'F' ? 1024 : 0);              /* frames leave some for the others */
+    if (A.six.fd < 0) return 0;
+    if (A.six.outn + 3 + len > room) six_flush();
+    if (A.six.fd < 0 || A.six.outn + 3 + len > room) return 0;
+    o = A.six.out + A.six.outn; o[0] = (len + 1) >> 8; o[1] = len + 1; o[2] = kind; memcpy(o + 3, p, len); A.six.outn += 3 + len;
+    return 1;
+}
+static void six_devices(void)                           /* who has joined or left since it was told */
+{
+    unsigned i;
+    for (i = 0; i < WL_NSTA && A.six.fd >= 0; i++) {
+        int here = A.up && W.sta[i].state == WL_KEYED;
+        if (A.six.told[i].here && (!here || memcmp(A.six.told[i].mac, W.sta[i].mac, 6)) && six_put('L', A.six.told[i].mac, 6)) A.six.told[i].here = 0;
+        if (!A.six.told[i].here && here && six_put('J', W.sta[i].mac, 6)) { A.six.told[i].here = 1; memcpy(A.six.told[i].mac, W.sta[i].mac, 6); }
+    }
+}
+static void op_up6(struct wl *w, const uint8_t *e, unsigned len) { six_devices(); if (!six_put('F', e, len)) A.six.full++; }
+static void six_again(void)                             /* the radio is on again: the access point's memory is new */
+{
+    unsigned i;
+    if (A.six.fd < 0) return;
+    wl_six(&W, 1);
+    for (i = 0; i < A.six.nports; i++) wl_six_open(&W, A.six.ports[i]);
+}
+static int six_record(const uint8_t *p, unsigned len)   /* kind and the rest; 0: not understood */
+{
+    unsigned port = len == 3 ? p[1] << 8 | p[2] : 0, i, n = A.six.nports; uint8_t a[3];
+    if (p[0] == 'F' && len >= 15 && len <= 1 + WL_ETH_MAX) { if (A.up) wl_six_down(&W, p + 1, len - 1, now_ms()); return 1; }
+    if (len != 3 || (p[0] != 'O' && p[0] != 'C')) return 0;
+    for (i = 0; i < n && A.six.ports[i] != port; i++) ;
+    if (p[0] == 'C') {
+        if (i < n) { A.six.ports[i] = A.six.ports[n - 1]; A.six.nports--; if (A.up) wl_six_close(&W, port); six_say("a port closed"); }
+        return 1;
+    }
+    memcpy(a, p + 1, 2); a[2] = i < n || (n < WL_NPORT6 && wl_six_port_ok(port));
+    if (a[2] && i == n) { A.six.ports[A.six.nports++] = port; if (A.up) wl_six_open(&W, port); six_say("a port opened"); }
+    return six_put('O', a, 3);                          /* no room: it does not read, and would wait for this for ever */
+}
+static void six_serve(void)                             /* everything that can go now, both ways; then we are told when there is more */
+{
+    unsigned at, len, turns; int k;
+    for (turns = 0; A.six.fd >= 0; turns++) {
+        for (at = 0; A.six.n - at >= 2; at += 2 + len) {
+            len = A.six.in[at] << 8 | A.six.in[at + 1];
+            if (!len || len > 1 + WL_ETH_MAX) { six_end("a record that is not understood"); return; }
+            if (A.six.n - at < 2 + len) break;
+            if (!radio_room()) { A.six.waits = 1; break; }
+            if (!six_record(A.six.in + at + 2, len)) { six_end("a record that is not understood, or answers it does not read"); return; }
+            if (A.six.fd < 0) return;
+        }
+        A.six.n -= at; memmove(A.six.in, A.six.in + at, A.six.n);
+        if (A.six.waits) break;                         /* goes on when the radio has room again */
+        if (turns == 4) { MsgSendPulse(A.coid, -1, PULSE_SIX, 0); break; }         /* more may wait: after the other pulses */
+        k = recv(A.six.fd, A.six.in + A.six.n, sizeof A.six.in - A.six.n, 0);
+        if (k > 0) { A.six.n += k; continue; }
+        if (k == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) { six_end("the program is gone"); return; }
+        if (six_arm(_NOTIFY_COND_INPUT) <= 0) break;    /* else one came in between: again */
+    }
+}
+static void six_begin(int i, const uint8_t *more, unsigned n)          /* the program at place I of the entrance wants it; MORE: what it wrote behind the line */
+{
+    uint8_t ip[16]; char t[80]; const uint8_t *m = A.mac; int big = 65536, fd = A.in[i].fd;
+    if (A.six.fd >= 0) { answer(i, "failed another program has IPv6"); leave(i); return; }
+    A.in[i].fd = -1; A.in[i].n = 0;
+    setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &big, sizeof big); setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &big, sizeof big);       /* as far as it is allowed */
+    memset(&A.six.told, 0, sizeof A.six.told); A.six.fd = fd; A.six.nports = A.six.waits = A.six.full = 0;
+    memcpy(A.six.in, more, n); A.six.n = n;
+    wl_six_addr(m, ip);
+    A.six.outn = snprintf(t, sizeof t, "ok %02x:%02x:%02x:%02x:%02x:%02x fe80::%x:%x:%x:%x\n", m[0], m[1], m[2], m[3], m[4], m[5], ip[8] << 8 | ip[9], ip[10] << 8 | ip[11], ip[12] << 8 | ip[13], ip[14] << 8 | ip[15]);
+    memcpy(A.six.out, t, A.six.outn);
+    six_again(); six_say("a program has it"); six_devices(); six_serve();
+}
 static void door(void)
 {
     struct sockaddr_un a; int on = 1, i;
     for (i = 0; i < WL_NPORT; i++) A.in[i].fd = -1;
+    A.six.fd = -1;
     memset(&a, 0, sizeof a); a.sun_family = AF_LOCAL; strcpy(a.sun_path, DOOR); a.sun_len = SUN_LEN(&a);
     unlink(DOOR);
     if ((A.door = socket(AF_LOCAL, SOCK_STREAM, 0)) < 0 || bind(A.door, (struct sockaddr *)&a, sizeof a) || listen(A.door, 8) || ioctl(A.door, FIONBIO, &on)) {
@@ -352,16 +476,18 @@ static void on_signal(int s) { MsgSendPulse(A.coid, -1, s == SIGUSR1 ? PULSE_DEB
 
 static void status(void)
 {
-    static char last[600];
-    char b[600];
+    static char last[900];
+    char b[900];
     int fd, n;
 
     n = snprintf(b, sizeof b, "radio=%d channel=%u devices=%u joined=%u refused_full=%u reused=%u up=%u down=%u dropped_up=%u dropped_down=%u wrong_password=%u"
                  " air_rx=%u air_tx=%u probes_answered=%u not_opened=%u replayed=%u"
-                 " join_failed=%u login_frames=%u login_bad=%u login_ignored=%u bundles=%u\n",
+                 " join_failed=%u login_frames=%u login_bad=%u login_ignored=%u bundles=%u"
+                 " ipv6=%d up6=%u down6=%u dropped6_up=%u dropped6_down=%u answered6=%u full6=%u\n",
                  A.up, A.channel, A.up ? wl_keyed(&W) : 0, W.st.joined, W.st.refused_full, W.st.reused, W.st.up, W.st.down, W.st.gate_up_drop, W.st.gate_down_drop, W.st.mic_wrong,
                  W.st.air_rx, W.st.air_tx, W.st.probes_answered, W.st.rx_mic_bad, W.st.rx_replay,
-                 W.st.join_timeout, W.st.eapol_rx, W.st.eapol_bad, W.st.handshake_ignored, W.st.rx_frag);
+                 W.st.join_timeout, W.st.eapol_rx, W.st.eapol_bad, W.st.handshake_ignored, W.st.rx_frag,
+                 A.six.fd >= 0, W.st.up6, W.st.down6, W.st.drop6_up, W.st.drop6_down, W.st.nd_answered, A.six.full);
     if (!strcmp(b, last)) return;
     strcpy(last, b);
     if ((fd = open("/dev/shmem/cicwlan.status", O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) { write(fd, b, n); close(fd); }
@@ -413,7 +539,9 @@ int main(int argc, char **argv)
         case PULSE_RADIO:
             radio_pulse(p.value.sival_int);
             if (node_waits && radio_room()) MsgSendPulse(A.coid, -1, PULSE_NODE, 0);
+            if (A.six.waits && radio_room()) { A.six.waits = 0; six_serve(); }
             break;
+        case PULSE_SIX: six_serve(); break;
         case PULSE_NODE:
             node_waits = 0;
             for (i = 0; i < 64; i++) {
@@ -441,6 +569,7 @@ int main(int argc, char **argv)
             if (node_waits && radio_room()) MsgSendPulse(A.coid, -1, PULSE_NODE, 0);
             app_beat();
             entrance();
+            A.six.waits = 0; six_serve();
             if (++ticks % 10 == 0) { status(); if (A.up) every_second(); }
             if (ticks == 600) start_went_well();
             break;
@@ -452,9 +581,11 @@ int main(int argc, char **argv)
             A.quit = 1;
             break;
         }
+        six_devices(); six_flush();
         radio_flush();
     }
     if (A.door >= 0) unlink(DOOR);
+    six_end("we end");
     app_log("ending: radio off");
     app_radio_down();
     radio_shutdown();

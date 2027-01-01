@@ -90,6 +90,7 @@ void sta_free(struct wl *w, struct wl_sta *s, int tell, unsigned reason)
         uint8_t k[16];
         w->ops.rng(w, k, 16); w->ops.key(w, s - w->sta, s->mac, k);
     }
+    gate6_left(w, s - w->sta);
     memset(s, 0, sizeof *s);                            /* keys included */
 }
 

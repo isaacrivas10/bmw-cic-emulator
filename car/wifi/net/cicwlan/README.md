@@ -12,7 +12,7 @@ the first two faults below fixed). One real Android phone joined through the sti
 
     phone ~ stick - cicwlan - /dev/cicnet - devn-cicnet.so in io-net - en1 (192.168.50.1)
               USB:  radio_usb.c (libusbdi)   chip.c (the chip)
-              802.11: mlme.c (joining)  wpa.c (handshake)  data.c (frames, CCMP)  gate.c (what may pass, DHCP, ARP)
+              802.11: mlme.c (joining)  wpa.c (handshake)  data.c (frames, CCMP)  gate.c (what may pass, DHCP, ARP)  gate6.c (the same for IPv6)
 
 ## What it does
 
@@ -26,6 +26,8 @@ the first two faults below fixed). One real Android phone joined through the sti
 - **Default deny** (`gate.c`): a device reaches only `192.168.50.1`, only ping and the ports the apps name (below; ssh,
   22, is always one), and the answers to connections the CIC opened. Never telnet or FTP, also not when listed. Not the
   cable address, not another device, nothing the CIC forwards. ARP and DHCP are answered by cicwlan and never reach the CIC.
+- **IPv6 only for a program that asks for it, as strict** (`gate6.c`; "IPv6" below). Nobody asks: every IPv6 frame is dropped. The CIC's own network
+  never sees any.
 - **5 GHz without radar channels only**: 36, 40, 44, 48, 149, 153, 157, 161. 20 MHz, 802.11a rates (6 to 54 Mbit/s).
   Transmit power comes from the stick's own calibration and is capped by the lowest limit rtw88's table has for the
   channel; a stick without calibration values is refused. The efuse is only read.
@@ -50,13 +52,13 @@ the first two faults below fixed). One real Android phone joined through the sti
     sh car/wifi/net/build.sh                 # the module
     sh car/wifi/net/cicwlan/build.sh         # cicwlan, and cicwlan-test (a TCP connection in place of the stick)
     sh car/wifi/net/cicwlan/tests/host.sh    # on this computer, with the address and undefined-behaviour sanitizers
-    sh car/wifi/net/cicwlan/tests/emu.sh SSHPORT RADIOPORT     # in a running emulator unit, about three minutes
+    sh car/wifi/net/cicwlan/tests/emu.sh SSHPORT RADIOPORT     # in a running emulator unit, about three minutes; with a third word, ipv6, only that part
 
 Mbed TLS comes from the Android Auto app's submodule; in a worktree without it set `CIC_AA_SOURCES`.
 
-`tests/host.sh` runs `test_wl.c` (83165 checks, each case with and without a pretend chip that encrypts: published values for the key derivation and the frame encryption; a
+`tests/host.sh` runs `test_wl.c` (762546 checks, each case with and without a pretend chip that encrypts: published values for the key derivation and the frame encryption; a
 second writing of the phone's side; frames cut at every length; 300000 frames of noise; replays; wrong password; lost
-messages; the repeated message 4 of "KRACK"; the fifth device; the 90 s rule both ways; every row of the gate) and
+messages; the repeated message 4 of "KRACK"; the fifth device; the 90 s rule both ways; every row of both gates) and
 `test_chip.c` (the chip's start-up against a pretend chip: the efuse is never written, power stays under the limits,
 only our channels, and a stick that stops answering at any of the 3900 register accesses ends the start with an error).
 
@@ -89,6 +91,8 @@ the unit (frames are kept while it sleeps); Wi-Fi off and on at the phone; `kill
 | stick removed while running (QMP `device_del`), plugged in again | "removed", link down, interface and io-net stay, starts again by itself |
 | SIGTERM or SIGKILL, then start, stick not unplugged | starts (the chip is switched off and on first) |
 | `tests/emu.sh` (46 cases; PASS on its last two runs, the last with the final build) | see the script; 4 simulated phones, 25 pings each at once: all back; SIGKILL during traffic: link down at once, io-net alive |
+| its IPv6 part (28 cases, 2027-01-01) | 2 simulated phones and `tests/six.c` as the program; 2000 packets of 1400 bytes each way, none lost: 6.2 Mbit/s to the phone, 5.3 from it; a program that hangs: its frames are dropped, IPv4 goes on at the same pace |
+| IPv6 with a real Android phone and the stick (emulator, 2027-01-01) | beside wireless Android Auto: the phone's mDNS reaches `tests/six.c`, the phone answers its ping; the program killed: IPv6 off at once, Android Auto goes on. Untested: CarPlay, an iPhone, the car |
 | CIC to a simulated phone, encrypted, as fast as the CIC sends | 1.7 to 2.1 Mbit/s (AES in software on the emulated CPU, and the test's TCP connection) |
 | a real Android phone, one session of 14 minutes | joined at the first try once fault 3 below was fixed; ping answered; no disconnect, also over about 4 minutes with the screen off, ping answered after it |
 | speed with that phone, 5 MB over TCP (`cnsock http`, port 20080), one frame per USB transfer | CIC to phone 2.3 Mbit/s, phone to CIC 2.6 Mbit/s |
@@ -126,6 +130,33 @@ A port of the CIC that **devices** may reach is opened in one of two ways, which
 TCP and UDP, at most 15 ports for all together. Telnet (23) and FTP (20, 21) are refused. The log says what is open and for whom.
 
 ssh to 192.168.50.1 is passed on to the cable address, where the CIC's sshd listens (`gate.c`).  Telnet and FTP never are.
+
+### IPv6
+
+The CIC's own network has no IPv6. A program that needs it (wireless CarPlay does) brings its own and gets the Ethernet frames from here: open the socket
+`/dev/shmem/wifi`, write `frames ipv6`, read `ok MAC ADDRESS`, the CIC's hardware address and its IPv6 address `fe80::...`; the program uses these two and
+no others. From then on both sides write records: 2 bytes length (high byte first) of what follows, 1 byte kind, the rest.
+
+| kind | direction | the rest |
+|---|---|---|
+| `F` | both | one Ethernet frame, 14 to 1514 bytes, without check sum |
+| `O` | from the program | 2 bytes, a port: devices may reach it. The same comes back with one more byte: 1 = open, 0 = never open, or more than 32 |
+| `C` | from the program | 2 bytes, a port: closed again, at once, also for connections to it |
+| `J`, `L` | to the program | 6 bytes: the device with this hardware address has joined, has left |
+
+What passes:
+
+- From a device's own `fe80::` address to the CIC's: ping; TCP and UDP to a port the program has opened; answers to connections the program opened.
+  The list is the program's own: it opens nothing for IPv4, and `open PORT` and `network.conf` open nothing here. Telnet, FTP and ssh are refused.
+- mDNS (UDP 5353 to `ff02::fb`), if the program has opened 5353. What the program sends to this group goes to each joined device as a copy of its own.
+- Questions for an address ("neighbour solicitation") are answered by cicwlan, both ways; the program need not answer any, and it gets no answer to
+  one about its own address, so that a stack that checks whether its address is free finds it free.
+- Nothing else: no other group, router, extension header, piece of a packet or address, and nothing from one device to another.
+
+One program at a time; another one reads `failed another program has IPv6`. The program starts with no port open, and everything ends with the socket. cicwlan
+never waits for it: a frame it has no room for is dropped and counted (`full6` in the status line; `dropped6_up`, `dropped6_down`: what the gate dropped).
+
+`tests/six.c` is the smallest such program.
 
 The log (`/mnt/hbuser/cicapps/log/wifi.log`): once a minute with traffic the amount, the best second, repeats, lost frames, devices and how
 idle the processor was; and when a device falls silent or is heard again.

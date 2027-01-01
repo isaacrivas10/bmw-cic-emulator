@@ -96,6 +96,8 @@ device needs nothing more. For a port that devices may reach, choose one:
 - a file `network.conf` in the app's directory with the line `port=5000`; or
 - while your program runs: open the local socket `/dev/shmem/wifi`, write `open 5000` and a newline, and read `ok`. The port is open until you close the socket.
 
+This is IPv4. A program that needs IPv6 brings its own; how it gets the packets: [car/wifi/net/cicwlan/README.md](../car/wifi/net/cicwlan/README.md), "IPv6".
+
 **Bluetooth** has one entrance for all apps, the local socket `/dev/shmem/bluetooth`. Write one line, read `ok` or `connected ...`; from then on the socket is
 the connection to the device:
 

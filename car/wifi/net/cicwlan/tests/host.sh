@@ -11,7 +11,7 @@ T=""; for f in aes cipher cipher_wrap ccm nist_kw md sha1 sha256 pkcs5 ctr_drbg 
     T="$T $O/tls_$f.o"
 done
 cd "$HERE/.."
-cc $F -DMBEDTLS_CONFIG_FILE='"tls_config.h"' -o "$O/test_wl" tests/test_wl.c wl.c mlme.c wpa.c data.c gate.c $T
+cc $F -DMBEDTLS_CONFIG_FILE='"tls_config.h"' -o "$O/test_wl" tests/test_wl.c wl.c mlme.c wpa.c data.c gate.c gate6.c $T
 "$O/test_wl"
 cc $F -Wno-unused-parameter -o "$O/test_chip" tests/test_chip.c chip.c
 "$O/test_chip" fw/rtw8821c_fw.bin

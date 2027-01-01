@@ -14,7 +14,7 @@
  *                   that holds this address now
  *
  * So no device reaches the cable address (but for ssh), another of the car's networks, another device, or a port nobody listed,
- * and nothing the CIC forwards from elsewhere goes on the air.
+ * and nothing the CIC forwards from elsewhere goes on the air.  IPv6 is another matter: gate6.c.
  */
 #include <string.h>
 #include "wl.h"
@@ -56,25 +56,26 @@ static int port_open(const struct wl *w, unsigned port)
     return 0;
 }
 
-static struct wl_flow *flow_find(struct wl *w, unsigned sta, unsigned proto, unsigned cic_port, unsigned sta_port)
+/* T: w->flow, or w->flow6: what was opened with one of the two counts for that one only */
+struct wl_flow *flow_find(struct wl_flow *t, unsigned sta, unsigned proto, unsigned cic_port, unsigned sta_port)
 {
     unsigned i;
     for (i = 0; i < WL_NFLOW; i++) {
-        struct wl_flow *f = &w->flow[i];
+        struct wl_flow *f = &t[i];
         if (f->used && f->sta == sta && f->proto == proto && f->cic_port == cic_port && f->sta_port == sta_port) return f;
     }
     return NULL;
 }
 
-static void flow_note(struct wl *w, unsigned sta, unsigned proto, unsigned cic_port, unsigned sta_port, uint32_t now)
+void flow_note(struct wl_flow *t, unsigned sta, unsigned proto, unsigned cic_port, unsigned sta_port, uint32_t now)
 {
-    struct wl_flow *f = flow_find(w, sta, proto, cic_port, sta_port), *old = &w->flow[0];
+    struct wl_flow *f = flow_find(t, sta, proto, cic_port, sta_port), *old = &t[0];
     unsigned i;
 
     if (!f) {
         for (i = 0; i < WL_NFLOW && !f; i++) {
-            if (!w->flow[i].used) f = &w->flow[i];
-            else if ((uint32_t)(now - w->flow[i].t) > (uint32_t)(now - old->t)) old = &w->flow[i];
+            if (!t[i].used) f = &t[i];
+            else if ((uint32_t)(now - t[i].t) > (uint32_t)(now - old->t)) old = &t[i];
         }
         if (!f) f = old;                                /* full: the one unused for the longest time goes */
         f->used = 1; f->sta = sta; f->proto = proto; f->cic_port = cic_port; f->sta_port = sta_port;
@@ -188,6 +189,7 @@ void gate_up(struct wl *w, struct wl_sta *s, uint8_t *e, unsigned len, uint32_t 
         data_send(w, s, o, 60);
         return;
     }
+    if (type == 0x86dd) { gate6_up(w, s, e, len, now); return; }
     if (type != 0x0800 || len < 34) goto drop;
     ip = e + 14;
     if (ip[0] != 0x45) goto drop;                       /* version 4, no options */
@@ -214,7 +216,7 @@ void gate_up(struct wl *w, struct wl_sta *s, uint8_t *e, unsigned len, uint32_t 
         sport = get16(l4); dport = get16(l4 + 2);
         if (!wl_port_ok(dport)) goto drop;
         if (!port_open(w, dport)) {
-            struct wl_flow *f = flow_find(w, wl_sta_idx(w, s), proto, dport, sport);
+            struct wl_flow *f = flow_find(w->flow, wl_sta_idx(w, s), proto, dport, sport);
             if (!f) goto drop;
             f->t = now;
         }
@@ -267,7 +269,7 @@ void gate_down(struct wl *w, const uint8_t *e, unsigned len, uint32_t now)
     proto = ip[9];
     if (proto != 1 && proto != 6 && proto != 17) goto drop;
     if (proto != 1 && !(get16(ip + 6) & 0x1fff) && tot >= (ip[0] & 15) * 4u + 4)       /* the first piece has the ports */
-        flow_note(w, idx, proto, get16(ip + (ip[0] & 15) * 4), get16(ip + (ip[0] & 15) * 4 + 2), now);
+        flow_note(w->flow, idx, proto, get16(ip + (ip[0] & 15) * 4), get16(ip + (ip[0] & 15) * 4 + 2), now);
     w->st.down++; w->st.down_bytes += tot;
     data_send(w, s, e, 14 + tot);
     return;

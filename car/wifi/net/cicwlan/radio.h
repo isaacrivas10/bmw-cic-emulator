@@ -15,6 +15,7 @@
 #define PULSE_QUIT    (_PULSE_CODE_MINAVAIL + 4)
 #define PULSE_DEBUG   (_PULSE_CODE_MINAVAIL + 5)
 #define PULSE_PORTS   (_PULSE_CODE_MINAVAIL + 6)
+#define PULSE_SIX     (_PULSE_CODE_MINAVAIL + 7)     /* the program with IPv6: it wrote something, or has room */
 
 /* main.c gives: */
 void app_radio_up(void);                               /* the radio sends and receives: start the access point */
