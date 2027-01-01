@@ -153,6 +153,14 @@ static void sound_cases(void)
     left(0x30); OK(ended[s] && snd == -1 && B.link[0].state == LK_UP); bye(s);
     s = prog("sound 1\n"); sound_asked(1); sound_up(1, 0x31); bye(s); OK(last_op == 0x0406 && last[0] == 0x31); left(0x31); OK(snd == -1);
     s = prog("sound 1\n"); sound_asked(1); sound_up(1, 0x32); left(0x0b); OK(ended[s] && snd == -1); bye(s);
+    CASE("call sound: never to another phone's program, never without one");
+    memset(B.phone, 0, sizeof B.phone); ready(); pairs(1, 0x0b); pairs(2, 0x0c); sent(0x0b, 200); sent(0x0c, 200);
+    s = prog("sound 1\n"); sound_asked(1); bye(s); sound_up(1, 0x33); OK(last_op == 0x0406 && last[0] == 0x33 && snd == -1); left(0x33);      /* left before it came */
+    s = prog("sound 1\n"); t = prog("sound 2\n"); sound_asked(1); OK(last_op == 0x0429);
+    sound_asked(2); OK(last_op == 0x042a);                                      /* one is on its way already */
+    sound_up(1, 0x34); OK(snd == 0x34 && !ended[s] && told(t, ""));
+    bt_forget(&B, 0); pump(); OK(ended[s] && !ended[t]); left(0x34); left(0x0b); OK(snd == -1); bye(s); bye(t);
+    memset(B.phone, 0, sizeof B.phone); ready(); pairs(1, 0x0b); left(0x0b);
     s = prog("sound 1\n"); OK(told(s, "") && !ended[s]);                       /* the phone is away: the program waits */
     bt_stop(&B); OK(!strncmp(got[s], "failed ", 7) && ended[s]);
 }

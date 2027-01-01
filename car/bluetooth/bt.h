@@ -96,6 +96,7 @@ struct bt {
     struct bt_phone phone[BT_PHONES]; uint32_t seen;
     struct bt_link  link[BT_LINKS];
     struct { uint8_t on, ask, yes, addr[6]; uint32_t code, t; } pair;    /* ask: the code waits for the user */
+    struct { uint8_t on, addr[6]; uint32_t t; } sound_due;              /* call sound we said yes to, not there yet */
     unsigned acl_len, acl_n, acl_free;                                  /* the controller's packet buffers */
     struct { uint8_t link; uint16_t len; uint8_t p[4 + BT_ACL_MAX]; } out[BT_OUT]; unsigned out_n;
     uint32_t page_at, page_wait; unsigned page_nr;

@@ -20,12 +20,13 @@ static struct usbd_device *dev;
 static struct iso in, out;
 static struct bt_sco sco;                               /* M, but its receiving half is the IN callback's alone */
 static uint8_t heard_buf[HEARD]; static unsigned wr, rd, told;  /* M */
-static volatile int run;
+static pthread_mutex_t R = PTHREAD_MUTEX_INITIALIZER;  /* run, flying: nothing is sent again once run is off */
+static int run, flying, stuck;                          /* stuck: transfers never came back; their memory stays, no more sound */
 static void (*signal_heard)(void);
 
 static void done(struct usbd_urb *u, struct usbd_pipe *p, void *h);
 
-static int submit(struct iso *x, int i)
+static int send_urb(struct iso *x, int i)
 {
     if (x->out) { pthread_mutex_lock(&M); bt_sco_out(&sco, x->buf[i], x->len); pthread_mutex_unlock(&M); }
     usbd_setup_isochronous(x->urb[i], (x->out ? URB_DIR_OUT : URB_DIR_IN | URB_SHORT_XFER_OK) | URB_ISOCH_ASAP, 0, x->buf[i], x->len);
@@ -45,14 +46,17 @@ static void samples(void *user, const uint8_t *p, size_t n)
 
 static void done(struct usbd_urb *u, struct usbd_pipe *p, void *h)
 {
-    struct iso *x = h; uint32_t st = 0, got = 0; int i = 0;
+    struct iso *x = h; uint32_t st = 0, got = 0; int i = 0, on;
     (void)p;
-    if (!run) return;                                   /* the aborts at the end */
+    pthread_mutex_lock(&R); on = run; if (!on) flying--; pthread_mutex_unlock(&R);
+    if (!on) return;                                    /* the aborts at the end */
     while (i < URBS - 1 && u != x->urb[i]) i++;
     usbd_urb_status(u, &st, &got);
     if ((st & USBD_URB_STATUS_MASK) != USBD_STATUS_CMP) x->errors++;
     else if (!x->out && got) bt_sco_in(&sco, x->buf[i], got < x->len ? got : x->len, samples, NULL);
-    if (x->errors < 200 && submit(x, i) != EOK) x->errors = 200;        /* failing transfers must not spin for ever */
+    pthread_mutex_lock(&R);
+    if (!run || x->errors >= 200 || send_urb(x, i) != EOK) { x->errors = 200; flying--; }       /* failing transfers must not spin for ever */
+    pthread_mutex_unlock(&R);
 }
 
 static int open_iso(struct iso *x, int to_phone, unsigned config)
@@ -75,19 +79,26 @@ static int open_iso(struct iso *x, int to_phone, unsigned config)
 static void close_iso(struct iso *x)
 {
     int k;
-    if (x->pipe) usbd_close_pipe(x->pipe);
+    if (x->pipe && usbd_close_pipe(x->pipe) != EOK) { stuck = 1; return; }
     for (k = 0; k < URBS; k++) { if (x->urb[k]) usbd_free_urb(x->urb[k]); if (x->buf[k]) usbd_free(x->buf[k]); }
     memset(x, 0, sizeof *x);
 }
 
 void sound_stop(void)
 {
-    if (!dev) return;
-    run = 0;
+    int i, n;
+    if (!dev || stuck) return;
+    pthread_mutex_lock(&R); run = 0; pthread_mutex_unlock(&R);
     if (in.pipe) usbd_abort_pipe(in.pipe);
     if (out.pipe) usbd_abort_pipe(out.pipe);
-    usleep(100000);                                     /* the aborted transfers come back */
+    for (i = 0; ; i++) {                                /* the aborted transfers come back */
+        pthread_mutex_lock(&R); n = flying; pthread_mutex_unlock(&R);
+        if (!n) break;
+        if (i == 60) { stuck = 1; return; }
+        usleep(50000);
+    }
     close_iso(&in); close_iso(&out);
+    if (stuck) return;
     usbd_select_interface(dev, 1, 0);
     usbd_detach(dev); dev = NULL;
 }
@@ -96,11 +107,19 @@ int sound_start(struct usbd_connection *conn, const usbd_device_instance_t *inst
 {
     usbd_device_instance_t i1 = *inst; int i;
     sound_stop();
-    if (usbd_attach(conn, &i1, 0, &dev) != EOK) { dev = NULL; return -1; }
+    if (stuck || usbd_attach(conn, &i1, 0, &dev) != EOK) { if (!stuck) dev = NULL; return -1; }
     bt_sco_init(&sco, handle); wr = rd = told = 0; signal_heard = heard;
     if (usbd_select_interface(dev, 1, ALT) != EOK || open_iso(&in, 0, inst->config) || open_iso(&out, 1, inst->config)) { sound_stop(); return -1; }
+    pthread_mutex_lock(&R);
     run = 1;
-    for (i = 0; i < URBS; i++) if (submit(&in, i) != EOK || submit(&out, i) != EOK) { sound_stop(); return -1; }
+    for (i = 0; i < URBS; i++) {
+        if (send_urb(&in, i) != EOK) break;
+        flying++;
+        if (send_urb(&out, i) != EOK) break;
+        flying++;
+    }
+    pthread_mutex_unlock(&R);
+    if (i < URBS) { sound_stop(); return -1; }
     return 0;
 }
 

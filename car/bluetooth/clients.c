@@ -103,7 +103,7 @@ void last_set(struct bt *b, const char *name, unsigned dev)
     if (dev) { memmove(&b->last[1], &b->last[0], i * sizeof b->last[0]); strcpy(b->last[0].name, name); b->last[0].dev = dev; }
     else if (last_of(b, name) < BT_SERVICES) { memmove(&b->last[i], &b->last[i + 1], (BT_SERVICES - 1 - i) * sizeof b->last[0]); memset(&b->last[BT_SERVICES - 1], 0, sizeof b->last[0]); }
 }
-void clients_forgotten(struct bt *b, unsigned dev) { unsigned i; for (i = 0; i < BT_SERVICES; ) if (b->last[i].dev == dev) last_set(b, b->last[i].name, 0); else i++; for (i = 0; i < BT_CLIENTS; i++) if ((b->client[i].state == CL_CALLS || b->client[i].state == CL_WAITS) && b->client[i].dev == dev) failed(b, &b->client[i], "not known"); }
+void clients_forgotten(struct bt *b, unsigned dev) { unsigned i; for (i = 0; i < BT_CLIENTS; i++) if (b->client[i].state == CL_OPEN && b->client[i].kind == BT_SOUND && b->client[i].dev == dev) { let_go(b, &b->client[i]); end(b, &b->client[i]); } for (i = 0; i < BT_SERVICES; ) if (b->last[i].dev == dev) last_set(b, b->last[i].name, 0); else i++; for (i = 0; i < BT_CLIENTS; i++) if ((b->client[i].state == CL_CALLS || b->client[i].state == CL_WAITS) && b->client[i].dev == dev) failed(b, &b->client[i], "not known"); }
 
 /* ---- connections: from rfcomm.c, l2cap.c, sdp.c ---- */
 unsigned client_for(struct bt *b, unsigned kind, unsigned nr)           /* who serves this one now? 0 = nobody */
@@ -178,14 +178,14 @@ void clients_sound_up(struct bt *b, struct bt_link *l)
 }
 void clients_sound_down(struct bt *b, struct bt_link *l)
 {
-    struct bt_client *c = sound_of(b, l, CL_OPEN);
+    unsigned i;
     if (b->ops.sound) b->ops.sound(b, -1);
-    if (c) end(b, c);
+    for (i = 0; i < BT_CLIENTS; i++) if (b->client[i].state == CL_OPEN && b->client[i].kind == BT_SOUND && b->client[i].link == l) end(b, &b->client[i]);     /* by its link: the phone may be forgotten already */
 }
 void bt_sound_in(struct bt *b, const uint8_t *p, unsigned len)
 {
     unsigned i;
-    for (i = 0; i < BT_CLIENTS; i++) if (b->client[i].state == CL_OPEN && b->client[i].kind == BT_SOUND) put(b, &b->client[i], p, len);     /* no room: that much is lost */
+    for (i = 0; i < BT_CLIENTS; i++) if (b->client[i].state == CL_OPEN && b->client[i].kind == BT_SOUND && b->client[i].link->sco) put(b, &b->client[i], p, len);     /* no room: that much is lost */
 }
 
 /* ---- from the program ---- */
@@ -268,7 +268,7 @@ int client_from(struct bt *b, unsigned nr, const uint8_t *p, unsigned n)        
     }
     if (c->state != CL_OPEN) { failed(b, c, "nobody is connected yet"); return -1; }
     if (c->kind == BT_SERIAL) return rf_send(b, c->link, nr, p, n);
-    if (c->kind == BT_SOUND) { if (b->ops.sound_out) b->ops.sound_out(b, p, n); return 0; }
+    if (c->kind == BT_SOUND) { if (c->link->sco && b->ops.sound_out) b->ops.sound_out(b, p, n); return 0; }
     memcpy(c->out + c->out_n, p, n); c->out_n += n;
     if (c->out_n < 2) return 0;
     len = c->out[0] | c->out[1] << 8;
