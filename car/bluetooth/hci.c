@@ -62,18 +62,49 @@ static void piece(struct bt *b)         /* the next 252 bytes of patch + setting
     bt_cmd(b, RTL_DOWNLOAD, p, 1 + n);
 }
 
+/* the UUIDs of one length that the services' records name (their first property, services.c), into the response */
+static unsigned uuids(struct bt *b, uint8_t *o, unsigned at, unsigned size)
+{
+    unsigned s, i, k, j, start = at + 2, end = start; int cut = 0;
+    for (s = 0; s < b->svc_n; s++) {
+        const uint8_t *r = b->svc[s].rec;
+        for (i = 5; i < 5u + r[4]; i += 1 + k) {
+            k = r[i] == 0x19 ? 2 : 16;
+            if (k != size) continue;
+            for (j = start; j < end; j += size) { unsigned n; for (n = 0; n < size && o[j + n] == r[i + size - n]; n++) ; if (n == size) break; }
+            if (j < end) continue;                      /* named already */
+            if (end + size > 240) { cut = 1; continue; }
+            for (j = 0; j < size; j++) o[end++] = r[i + size - j];      /* low byte first on the air */
+        }
+    }
+    if (end == start) return at;
+    o[at] = end - at - 1; o[at + 1] = (size == 2 ? 3 : 7) - cut;        /* the list: complete, or not */
+    return end;
+}
+/* what a phone reads while it searches: our name and what we offer; set again when that changes */
+static void inquiry_response(struct bt *b, int always)
+{
+    uint8_t e[241];
+    unsigned n = strlen(b->name), at;
+    memset(e, 0, sizeof e); e[1] = 1 + n; e[2] = 9; memcpy(e + 3, b->name, n);      /* the first byte: no error correction asked */
+    at = uuids(b, e, 1 + 2 + n, 16);
+    uuids(b, e, at, 2);
+    if (!always && !memcmp(e, b->eir, sizeof e)) return;
+    memcpy(b->eir, e, sizeof e); bt_cmd(b, HCI_EIR, e, 241);
+}
+
 static void setup(struct bt *b)         /* everything after the firmware */
 {
     static const uint8_t mask[8] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x3d };
     static const uint8_t car[3] = { 0x08, 0x04, 0x24 };         /* audio, hands-free device: phones show a car or a headset */
-    uint8_t name[248], eir[241], one = 1;
+    uint8_t name[248], one = 1;
     unsigned n = strlen(b->name);
 
     bt_cmd(b, HCI_EVENT_MASK, mask, 8);
     memset(name, 0, sizeof name); memcpy(name, b->name, n); bt_cmd(b, HCI_NAME, name, 248);
     bt_cmd(b, HCI_CLASS, car, 3);
     bt_cmd(b, HCI_SSP, &one, 1);
-    memset(eir, 0, sizeof eir); eir[1] = 1 + n; eir[2] = 9; memcpy(eir + 3, b->name, n); bt_cmd(b, HCI_EIR, eir, 241);
+    inquiry_response(b, 1);
     scan(b, 2);
     bt_cmd(b, HCI_LINK_POLICY, "\x05\x00", 2);       /* may change who leads, may sleep between packets */
     bt_cmd(b, HCI_BUFFERS, NULL, 0);
@@ -191,5 +222,5 @@ void bt_tick(struct bt *b, uint32_t now)
     b->now = now;
     if (b->busy && now - b->busy_t >= BT_CMD_MS) { bt_say(b, "command %04x: no answer", b->busy_op); fail(b, "it stopped answering"); return; }
     if (b->visible && (int32_t)(now - b->visible_end) >= 0) bt_make_visible(b, 0);
-    if (b->state == BT_READY) conn_tick(b);
+    if (b->state == BT_READY) { inquiry_response(b, 0); conn_tick(b); }
 }
