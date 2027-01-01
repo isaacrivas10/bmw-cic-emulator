@@ -34,9 +34,9 @@ static void c_save(struct bt *b) { (void)b; saves++; }
 static char got[BT_CLIENTS + 1][70000]; static unsigned gotn[BT_CLIENTS + 1], ended[BT_CLIENTS + 1], takes = 1u << 30;
 static int c_send(struct bt *b, unsigned nr, const uint8_t *p, unsigned n) { (void)b; OK(nr >= 1 && nr <= BT_CLIENTS && !ended[nr] && n > 0); if (n > takes) n = takes; if (gotn[nr] + n >= sizeof got[0]) gotn[nr] = 0; memcpy(got[nr] + gotn[nr], p, n); gotn[nr] += n; got[nr][gotn[nr]] = 0; if (takes < 1u << 29) takes -= n; return n; }
 static void c_end(struct bt *b, unsigned nr) { (void)b; OK(!ended[nr]); ended[nr] = 1; }
-static int snd = -1; static uint8_t sndb[64]; static unsigned sndn;      /* call sound: the link's handle, what went to the phone */
-static void c_sound(struct bt *b, int handle) { (void)b; snd = handle; }
-static void c_sound_out(struct bt *b, const uint8_t *p, unsigned n) { (void)b; if (sndn + n <= sizeof sndb) { memcpy(sndb + sndn, p, n); sndn += n; } }
+static int snd = -1, mute; static uint8_t sndb[3000]; static unsigned sndn;      /* call sound: the link's handle, what went to the phone */
+static int c_sound(struct bt *b, int handle) { (void)b; if (handle >= 0 && mute) return -1; snd = handle; return 0; }
+static void c_sound_out(struct bt *b, const uint8_t *p, unsigned n) { (void)b; OK(n && !(n & 1)); if (sndn + n <= sizeof sndb) { memcpy(sndb + sndn, p, n); sndn += n; } }
 static const struct bt_ops OPS = { c_cmd, c_acl, c_log, c_state, c_save, c_send, c_end, c_sound, c_sound_out };
 static void pump(void) { while (evn) { uint8_t *e = malloc(evl[0]); unsigned n = evl[0]; memcpy(e, evq[0], n); evn--; memmove(evq, evq + 1, evn * sizeof evq[0]); memmove(evl, evl + 1, evn * sizeof evl[0]); bt_event(&B, e, n, T); free(e); } }
 static void run(unsigned ms) { unsigned i; for (i = 0; i < ms; i += 100) { T += 100; bt_tick(&B, T); pump(); } }
@@ -162,7 +162,8 @@ static int eir_has(unsigned type, const uint8_t *u, unsigned n)
 }
 static void eir_cases(void)
 {
-    static const uint8_t sink[] = { 0x0b, 0x11 }, cp[] = { 0xff, 0xca, 0xca, 0xde, 0xaf, 0xde, 0xca, 0xde, 0xde, 0xfa, 0xca, 0xde, 0, 0, 0, 0 };
+    static const uint8_t sink[] = { 0x0b, 0x11 }, cp[] = { 0xff, 0xca, 0xca, 0xde, 0xaf, 0xde, 0xca, 0xde, 0xde, 0xfa, 0xca, 0xde, 0, 0, 0, 0 },
+        only[] = { 0xd3, 0x1f, 0xbf, 0x50, 0x5d, 0x57, 0x27, 0x97, 0xa2, 0x40, 0x41, 0xcd, 0x48, 0x43, 0x88, 0xec };
     unsigned n, s;
     CASE("what we offer stands in the inquiry response, and goes with its program");
     ready(); run(300); n = count[0x0c52];
@@ -171,13 +172,25 @@ static void eir_cases(void)
     run(1000); OK(count[0x0c52] == n + 1);                                     /* unchanged: not set again */
     s = prog("serve cp uuid=00000000-deca-fade-deca-deafdecacaff type=serial\n"); run(300); OK(eir_has(7, cp, 16) && eir_has(3, sink, 2));
     bye(s); run(300); OK(!eir_has(7, cp, 16) && eir_has(3, sink, 2));
+    CASE("search=: only phones that search see it, it is not in the list of services; wrong ones are refused");
+    s = prog("serve cp uuid=00000000-deca-fade-deca-deafdecacaff search=ec884348-cd41-40a2-9727-575d50bf1fd3 type=serial\n"); run(300);
+    OK(told(s, "ok\n") && eir_has(7, cp, 16) && eir_has(7, only, 16) && eir_has(3, sink, 2));
+    { struct bt_service *v = &B.svc[B.svc_n - 1]; unsigned i; OK(!strcmp(v->name, "cp") && v->rec[4] == 17); for (i = 0; i + 4 <= v->rec_len; i++) OK(memcmp(v->rec + i, "\xec\x88\x43\x48", 4)); }
+    bye(s); run(300); OK(!eir_has(7, cp, 16) && !eir_has(7, only, 16));
+    s = prog("serve cp uuid=1101 search=110b type=serial\n"); OK(!strncmp(got[s], "failed search=", 14) && ended[s]); bye(s);
+    CASE("more UUIDs than fit: marked as not complete, inside its bounds");
+    { char c[4000] = ""; unsigned i, k; for (i = 0; i < 5; i++) { snprintf(c + strlen(c), 100, "service=m%u\ntype=serial\n", i); for (k = 0; k < 4; k++) snprintf(c + strlen(c), 100, "uuid=%08x000010008000008000000000\n", 0xabc00000u + i * 16 + k); }
+      bt_services_begin(&B); bt_services_add(&B, "many", c, 0); run(300); OK(B.svc_n == 5 && last_op == 0x0c52); for (i = 1, k = 0; i < 241 && last[i]; i += 1 + last[i]) { OK(i + 1 + last[i] <= 241); if (last[i + 1] == 6) k = (last[i] - 1) / 16; } OK(k == 14);
+      bt_services_begin(&B); bt_services_add(&B, "music", MUSIC, 0); run(300); OK(eir_has(3, sink, 2)); }
+    CASE("the inquiry response is set again later when there was no room for the command");
+    s = prog("serve cp uuid=1101 type=serial\n"); n = count[0x0c52]; B.busy = 1; B.busy_t = T; B.busy_op = 0; B.qn = BT_QUEUE; bt_tick(&B, T); B.busy = 0; B.qn = 0; run(300); OK(count[0x0c52] == n + 1); bye(s);
 }
 
 static void sound_asked(unsigned i) { uint8_t d[10] = { 0 }; memcpy(d, adr[i], 6); d[9] = 2; ev(0x04, d, 10); pump(); }
 static void sound_up(unsigned i, unsigned handle) { uint8_t d[17] = { 0 }; d[1] = handle; memcpy(d + 3, adr[i], 6); d[9] = 2; ev(0x2c, d, 17); pump(); }
 static void sound_cases(void)
 {
-    unsigned s, t;
+    unsigned s, t, i;
     CASE("call sound: refused unless a program waits for it; then plain bytes both ways until the phone, the program or the link ends it");
     ready(); calls(1); connected(1, 0x0b); encrypted(0x0b); sent(0x0b, 200);
     sound_asked(1); OK(last_op == 0x042a && snd == -1);
@@ -201,7 +214,21 @@ static void sound_cases(void)
     s = prog("sound 1\n"); sound_asked(1); sound_up(1, 0); OK(last_op == 0x0406 && !ended[s] && told(s, "") && snd == -1); bye(s);     /* 0 means "no sound" here: not taken */
     left(0x0b);
     s = prog("sound 1\n"); OK(told(s, "") && !ended[s]);                       /* the phone is away: the program waits */
-    bt_stop(&B); OK(!strncmp(got[s], "failed ", 7) && ended[s]);
+    bt_stop(&B); OK(!strncmp(got[s], "failed ", 7) && ended[s]); bye(s);
+    CASE("call sound: none from the stick: hung up and said, at the start and later");
+    memset(B.phone, 0, sizeof B.phone); ready(); pairs(1, 0x0b); sent(0x0b, 200);
+    mute = 1; s = prog("sound 1\n"); sound_asked(1); sound_up(1, 0x35); mute = 0;
+    OK(told(s, "failed no sound from the stick\n") && ended[s] && last_op == 0x0406 && last[0] == 0x35); bye(s); left(0x35);
+    s = prog("sound 1\n"); sound_asked(1); OK(last_op == 0x0429); sound_up(1, 0x36); OK(snd == 0x36);
+    bt_sound_lost(&B); pump(); OK(ended[s] && last_op == 0x0406 && last[0] == 0x36); i = count[0x0406]; bt_sound_lost(&B); OK(count[0x0406] == i); bye(s); left(0x36); OK(snd == -1 && B.link[0].state == LK_UP);
+    CASE("call sound: the program waits for the next link while one is open; half samples are put together");
+    s = prog("sound 1\n"); sound_asked(1); sound_up(1, 0x37); t = prog("sound 1\n"); OK(told(t, "") && !ended[t]);
+    i = prog("sound 1\n"); OK(told(i, "failed busy\n") && ended[i]); bye(i);
+    sound_asked(1); OK(last_op == 0x042a);
+    sndn = 0; OK(client_from(&B, s, (const uint8_t *)"a", 1) == 0 && sndn == 0 && client_from(&B, s, (const uint8_t *)"bcd", 3) == 0 && client_from(&B, s, (const uint8_t *)"efg", 3) == 0 && client_from(&B, s, (const uint8_t *)"h", 1) == 0 && sndn == 8 && !memcmp(sndb, "abcdefgh", 8));
+    { uint8_t z[BT_MTU + 3]; for (i = 0; i < sizeof z; i++) z[i] = i; sndn = 0; i = client_wants(&B, s); OK(i == sizeof z - 1 && client_from(&B, s, z, i) == 0 && sndn == i - 1 && client_from(&B, s, z + i, 1) == 0 && sndn == i + 1 && !memcmp(sndb, z, sndn)); }
+    left(0x37); OK(ended[s] && !ended[t]); bye(s);
+    sound_asked(1); OK(last_op == 0x0429); sound_up(1, 0x38); OK(snd == 0x38 && !strncmp(got[t], "connected 1 ", 12)); left(0x38); bye(t); OK(snd == -1);
 }
 
 int main(int argc, char **argv)

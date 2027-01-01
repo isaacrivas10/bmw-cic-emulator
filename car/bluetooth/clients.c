@@ -4,8 +4,10 @@
  *   serve NAME                      the same for one that an app's bluetooth.conf describes
  *   call DEVICE serial UUID|NUMBER  connect me with this service of that device      ->  connected DEVICE NAME  |  failed WHY
  *   call DEVICE channel PSM         the same for a channel with packets
+ *   sound DEVICE                    the sound of this device's calls  ->  connected DEVICE NAME when the phone opens it; then 16 bit 8 kHz mono both ways
  *   last NAME                       which device used this service last  ->  last DEVICE NAME, or last 0.  With a DEVICE behind it: this one is it from now on
  *   events                          who comes and goes  ->  known DEVICE NAME, ready, off, here DEVICE NAME, gone DEVICE
+ *   address                         our own  ->  address AA:BB:CC:DD:EE:FF
  *
  * DEVICE: 1 to 8, the remembered ones.  After "connected" the socket is the connection: a serial one carries plain bytes, a channel packets,
  * each with its length before it (2 bytes, low one first).  Closing the socket closes the connection, and the other way round.  One socket
@@ -172,8 +174,9 @@ void clients_sound_up(struct bt *b, struct bt_link *l)
 {
     struct bt_client *c = sound_of(b, l, CL_WAITS);
     if (!c) return;
-    c->state = CL_OPEN; c->link = l;
-    if (b->ops.sound) b->ops.sound(b, l->sco);
+    c->link = l;
+    if (b->ops.sound && b->ops.sound(b, l->sco)) { let_go(b, c); failed(b, c, "no sound from the stick"); return; }        /* hung up: the phone plays the call itself then */
+    c->state = CL_OPEN;
     line(b, c, "connected %u %s", c->dev, b->phone[c->dev - 1].name);
 }
 void clients_sound_down(struct bt *b, struct bt_link *l)
@@ -181,6 +184,11 @@ void clients_sound_down(struct bt *b, struct bt_link *l)
     unsigned i;
     if (b->ops.sound) b->ops.sound(b, -1);
     for (i = 0; i < BT_CLIENTS; i++) if (b->client[i].state == CL_OPEN && b->client[i].kind == BT_SOUND && b->client[i].link == l) end(b, &b->client[i]);     /* by its link: the phone may be forgotten already */
+}
+void bt_sound_lost(struct bt *b)
+{
+    unsigned i;
+    for (i = 0; i < BT_CLIENTS; i++) if (b->client[i].state == CL_OPEN && b->client[i].kind == BT_SOUND) { bt_say(b, "call sound: the stick gives no more: hung up"); let_go(b, &b->client[i]); end(b, &b->client[i]); }
 }
 void bt_sound_in(struct bt *b, const uint8_t *p, unsigned len)
 {
@@ -234,7 +242,7 @@ static void command(struct bt *b, struct bt_client *c, char *t)
         unsigned dev = strtoul(w[1], &q, 10);
         if (*q || dev < 1 || dev > BT_PHONES || !b->phone[dev - 1].used) { failed(b, c, "not known"); return; }
         if (b->state != BT_READY) { failed(b, c, "off"); return; }
-        for (i = 0; i < BT_CLIENTS; i++) if (b->client[i].kind == BT_SOUND && (b->client[i].state == CL_WAITS || b->client[i].state == CL_OPEN) && b->client[i].dev == dev) { failed(b, c, "busy"); return; }
+        for (i = 0; i < BT_CLIENTS; i++) if (b->client[i].state == CL_WAITS && b->client[i].dev == dev) { failed(b, c, "busy"); return; }      /* one may wait beside the one that is open: for the next */
         c->dev = dev; c->kind = BT_SOUND; c->state = CL_WAITS;
     } else if (n == 4 && !strcmp(w[0], "call")) {
         int k; unsigned dev = strtoul(w[1], &q, 10);
@@ -253,7 +261,7 @@ unsigned client_wants(struct bt *b, unsigned nr)        /* so many bytes from th
     struct bt_client *c = cl(b, nr); unsigned r;
     if (!c) return 0;
     if (c->state != CL_OPEN) return c->state == CL_LINE ? sizeof c->out - c->out_n : 1;        /* 1: only to notice that it is gone */
-    if (c->kind == BT_SOUND) return sizeof c->out;
+    if (c->kind == BT_SOUND) return sizeof c->out - c->out_n;
     if (c->kind == BT_SERIAL) return rf_room(c->link, nr);
     r = chan_mtu(c->link, nr); if (r > sizeof c->out - 2) r = sizeof c->out - 2;
     if (b->out_n + 2 + r / (b->acl_len ? b->acl_len : 1) + PSM_ROOM > BT_OUT) return 0;
@@ -272,7 +280,11 @@ int client_from(struct bt *b, unsigned nr, const uint8_t *p, unsigned n)        
     }
     if (c->state != CL_OPEN) { failed(b, c, "nobody is connected yet"); return -1; }
     if (c->kind == BT_SERIAL) return rf_send(b, c->link, nr, p, n);
-    if (c->kind == BT_SOUND) { if (c->link->sco && b->ops.sound_out) b->ops.sound_out(b, p, n); return 0; }
+    if (c->kind == BT_SOUND) {                          /* whole samples only; the first half of one waits for the other */
+        memcpy(c->out + c->out_n, p, n); n += c->out_n; c->out_n = n & 1; n -= c->out_n;
+        if (n && c->link->sco && b->ops.sound_out) b->ops.sound_out(b, c->out, n);
+        c->out[0] = c->out[n]; return 0;
+    }
     memcpy(c->out + c->out_n, p, n); c->out_n += n;
     if (c->out_n < 2) return 0;
     len = c->out[0] | c->out[1] << 8;

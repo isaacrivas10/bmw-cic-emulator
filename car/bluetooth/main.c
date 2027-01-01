@@ -131,12 +131,13 @@ static int fly(struct usbd_urb *u, struct usbd_pipe *p, unsigned h, uint32_t ms)
     if ((e = usbd_io(u, p, on_done, (void *)(uintptr_t)h, ms)) != EOK) flying(-1);
     return e;
 }
+static void no_sound(void) { if (sound_stop()) { say("stick: the sound of a call cannot be let go: this program starts again"); A.quit = 1; } }
 static void detach(void)
 {
     int i, e;
     if (!A.attached) return;
     A.attached = 0; A.gen++; A.have = 0;
-    sound_stop();
+    no_sound();
     bt_stop(&B);
     if (A.evt) usbd_abort_pipe(A.evt);
     if (A.in) usbd_abort_pipe(A.in);
@@ -334,15 +335,16 @@ static void page_tick(void)
 }
 /* the sound of a call (sound.c) */
 static void heard(void) { MsgSendPulse(A.coid, -1, P_SOUND, 0); }       /* the USB library's thread */
-static void op_sound(struct bt *b, int handle)
+static int op_sound(struct bt *b, int handle)
 {
     usbd_device_instance_t i; int there;
-    if (handle < 0) { sound_stop(); return; }
+    if (handle < 0) { no_sound(); return 0; }
     pthread_mutex_lock(&A.mu); i = A.inst_sound; there = A.sound_there; pthread_mutex_unlock(&A.mu);
-    if (!there || sound_start(A.conn, &i, handle, heard)) say("stick: no sound for this call");
+    if (!there) { say("call sound: the stick has no part for it"); return -1; }
+    return sound_start(A.conn, &i, handle, heard, say);
 }
 static void op_sound_out(struct bt *b, const uint8_t *p, unsigned n) { sound_put(p, n); }
-static void sound_pulse(void) { uint8_t p[640]; unsigned n; while ((n = sound_take(p, sizeof p))) bt_sound_in(&B, p, n); }
+static void sound_pulse(void) { uint8_t p[640]; int n; while ((n = sound_take(p, sizeof p)) > 0) bt_sound_in(&B, p, n); if (n < 0) bt_sound_lost(&B); }
 static const struct bt_ops OPS = { op_cmd, op_acl, op_log, op_state, op_save, op_app_send, op_app_end, op_sound, op_sound_out };
 
 static void start(void)

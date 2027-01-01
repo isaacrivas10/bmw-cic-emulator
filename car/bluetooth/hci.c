@@ -62,20 +62,26 @@ static void piece(struct bt *b)         /* the next 252 bytes of patch + setting
     bt_cmd(b, RTL_DOWNLOAD, p, 1 + n);
 }
 
+/* one UUID (high byte first) into the list from START to END, if it is not there yet (low byte first on the air); 1: no room */
+static int uuid_in(uint8_t *o, unsigned start, unsigned *end, const uint8_t *u, unsigned size)
+{
+    unsigned j, n;
+    for (j = start; j < *end; j += size) {
+        for (n = 0; n < size && o[j + n] == u[size - 1 - n]; n++) { }
+        if (n == size) return 0;
+    }
+    if (*end + size > 240) return 1;
+    for (n = 0; n < size; n++) o[(*end)++] = u[size - 1 - n];
+    return 0;
+}
 /* the UUIDs of one length that the services' records name (their first property, services.c), into the response */
 static unsigned uuids(struct bt *b, uint8_t *o, unsigned at, unsigned size)
 {
-    unsigned s, i, k, j, start = at + 2, end = start; int cut = 0;
+    unsigned s, i, k, start = at + 2, end = start; int cut = 0;
     for (s = 0; s < b->svc_n; s++) {
         const uint8_t *r = b->svc[s].rec;
-        for (i = 5; i < 5u + r[4]; i += 1 + k) {
-            k = r[i] == 0x19 ? 2 : 16;
-            if (k != size) continue;
-            for (j = start; j < end; j += size) { unsigned n; for (n = 0; n < size && o[j + n] == r[i + size - n]; n++) ; if (n == size) break; }
-            if (j < end) continue;                      /* named already */
-            if (end + size > 240) { cut = 1; continue; }
-            for (j = 0; j < size; j++) o[end++] = r[i + size - j];      /* low byte first on the air */
-        }
+        for (i = 5; i < 5u + r[4]; i += 1 + k) { k = r[i] == 0x19 ? 2 : 16; if (k == size) cut |= uuid_in(o, start, &end, r + i + 1, size); }
+        for (i = 0; size == 16 && i < b->svc[s].ns; i++) cut |= uuid_in(o, start, &end, b->svc[s].search[i], 16);
     }
     if (end == start) return at;
     o[at] = end - at - 1; o[at + 1] = (size == 2 ? 3 : 7) - cut;        /* the list: complete, or not */
@@ -89,7 +95,7 @@ static void inquiry_response(struct bt *b, int always)
     memset(e, 0, sizeof e); e[1] = 1 + n; e[2] = 9; memcpy(e + 3, b->name, n);      /* the first byte: no error correction asked */
     at = uuids(b, e, 1 + 2 + n, 16);
     uuids(b, e, at, 2);
-    if (!always && !memcmp(e, b->eir, sizeof e)) return;
+    if (!always && (!memcmp(e, b->eir, sizeof e) || b->qn == BT_QUEUE)) return;          /* no room for the command: at the next tick */
     memcpy(b->eir, e, sizeof e); bt_cmd(b, HCI_EIR, e, 241);
 }
 

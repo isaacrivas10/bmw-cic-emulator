@@ -28,13 +28,19 @@ static inline void bt_sco_init(struct bt_sco *s, int handle)
     s->handle = (uint16_t)handle;
 }
 
-/* What came in: skips to a header of our link, hands each packet's samples to pcm. */
+/* What came in: skips to a header of our link, hands each packet's samples to pcm: always whole ones, or all that follow
+ * would be shifted by a byte. */
 static inline void bt_sco_in(struct bt_sco *s, const uint8_t *d, size_t len,
                              void (*pcm)(void *user, const uint8_t *le, size_t n), void *user)
 {
     for (size_t i = 0; i < len; i++) {
         uint8_t c = d[i];
         if ((s->rx_len == 0 && c != (uint8_t)s->handle) || (s->rx_len == 1 && (c & 0x0f) != s->handle >> 8)) {
+            s->rx_len = c == (uint8_t)s->handle;
+            s->rx[0] = c;
+            continue;
+        }
+        if (s->rx_len == 2 && (!c || (c & 1))) { /* no packet of 16 bit samples: sound taken for a header after a loss */
             s->rx_len = c == (uint8_t)s->handle;
             s->rx[0] = c;
             continue;

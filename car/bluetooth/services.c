@@ -5,6 +5,7 @@
  *   service=NAME                 (in the file) begins one; the app asks for its connections with this name ("serve NAME", clients.c)
  *   title=TEXT                   the name a phone may show
  *   uuid=UUID                    what it is: 4 or 32 hex digits (- allowed); several lines: the most exact first
+ *   search=UUID                  32 hex digits, two at most: only for a phone that searches, not in the list (CarPlay has one of these)
  *   type=serial | channel        a serial connection (RFCOMM), or a channel with packets (L2CAP)
  *   number=N                     serial 1 to 30: without this line the next free one from 10; channel: the PSM, an odd number from 0x1001 or one
  *                                the standard gives to this service
@@ -15,7 +16,7 @@
 #include <string.h>
 #include "bt.h"
 
-struct draft { char name[24], title[40]; uint8_t uuid[4][16], ulen[4]; unsigned nu; int kind; unsigned nr, puuid, pver; struct { unsigned id, n; uint8_t v[80]; } at[6]; unsigned na; int on; };
+struct draft { char name[24], title[40]; uint8_t uuid[4][16], ulen[4], search[2][16]; unsigned nu, ns; int kind; unsigned nr, puuid, pver; struct { unsigned id, n; uint8_t v[80]; } at[6]; unsigned na; int on; };
 
 static int hexits(const char *s, uint8_t *o, unsigned max)      /* how many bytes; -1: no hex */
 {
@@ -47,7 +48,7 @@ static const char *finish(struct bt *b, struct draft *d, int live, int boot)    
     if (d->kind == BT_SERIAL && !d->nr) for (d->nr = 10, i = 0; i < b->svc_n; i++) if (b->svc[i].kind == BT_SERIAL && b->svc[i].nr == d->nr) { d->nr++; i = -1u; }
     if (d->kind == BT_SERIAL ? d->nr < 1 || d->nr > 30 : d->nr < 5 || d->nr > 0xffff || !(d->nr & 1) || (d->nr & 0x100)) return "number= is not possible";
     for (i = 0; i < b->svc_n; i++) if (b->svc[i].kind == d->kind && b->svc[i].nr == d->nr) return "this number is taken";
-    /* in the order of their numbers, as the standard wants: 0000 (which record: sdp.c), 0001, 0004, 0005, 0009, 0100, others */
+    /* in the order of their numbers, as the standard wants: 0000 (which record: sdp.c), 0001, 0004, 0005, 0008, 0009, 0100, others */
     k += head(o + k, 0x0001); m = k; k += 2; for (i = 0; i < d->nu; i++) k += uuid_put(o + k, d->uuid[i], d->ulen[i]); o[m] = 0x35; o[m + 1] = k - m - 2;
     k += head(o + k, 0x0004);
     if (d->kind == BT_SERIAL) { static const uint8_t p[] = { 0x35, 12, 0x35, 3, 0x19, 1, 0, 0x35, 5, 0x19, 0, 3, 8 }; memcpy(o + k, p, 13); k += 13; o[k++] = d->nr; }
@@ -66,6 +67,7 @@ static const char *finish(struct bt *b, struct draft *d, int live, int boot)    
         if (k + 3 + d->at[i].n > sizeof s->rec) return "too long";
         k += head(o + k, d->at[i].id); memcpy(o + k, d->at[i].v, d->at[i].n); k += d->at[i].n;
     }
+    memcpy(s->search, d->search, sizeof s->search); s->ns = d->ns;
     s->rec_len = k; strcpy(s->name, d->name); s->kind = d->kind; s->nr = d->nr; s->live = live; s->boot = boot; s->served = live;
     b->svc_n++;
     return NULL;
@@ -77,6 +79,7 @@ static const char *property(struct draft *d, const char *l, const char *v)
 {
     if (!strcmp(l, "title")) { if (strlen(v) >= sizeof d->title) return "title= is too long"; strcpy(d->title, v); return NULL; }
     if (!strcmp(l, "uuid")) { int k = d->nu < 4 ? hexits(v, d->uuid[d->nu], 16) : -1; if (k != 2 && k != 16) return "uuid=: 4 or 32 hex digits, four of them at most"; d->ulen[d->nu++] = k; return NULL; }
+    if (!strcmp(l, "search")) { if (d->ns == 2 || hexits(v, d->search[d->ns], 16) != 16) return "search=: 32 hex digits, two of them at most"; d->ns++; return NULL; }
     if (!strcmp(l, "type")) { d->kind = !strcmp(v, "serial") ? BT_SERIAL : !strcmp(v, "channel") ? BT_CHANNEL : 0; return d->kind ? NULL : "type=: serial or channel"; }
     if (!strcmp(l, "number")) { char *q; d->nr = strtoul(v, &q, 0); return *q || !d->nr ? "number=: a number" : NULL; }
     if (!strcmp(l, "profile")) { uint8_t p[4]; if (hexits(v, p, 4) != 4) return "profile=: two times 4 hex digits"; d->puuid = p[0] << 8 | p[1]; d->pver = p[2] << 8 | p[3]; return NULL; }

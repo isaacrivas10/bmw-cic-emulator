@@ -52,7 +52,7 @@ struct bt_link {
 };
 
 enum { BT_SERIAL = 1, BT_CHANNEL, BT_SOUND };        /* BT_SOUND: the sound of a call, plain 16 bit 8 kHz mono both ways */
-struct bt_service { char name[24]; uint8_t kind; uint16_t nr; uint8_t rec[320]; unsigned rec_len; uint8_t live, boot, served; };       /* rec: its properties, as a phone gets them (services.c); live: from a running
+struct bt_service { char name[24]; uint8_t kind; uint16_t nr; uint8_t rec[320]; unsigned rec_len; uint8_t search[2][16], ns, live, boot, served; };       /* rec: its properties, as a phone gets them (services.c); search: what only a searching phone sees; live: from a running
                                                                          * program, not from a file; boot: its app starts at boot; served: a program has been there for it */
 enum { CL_FREE = 0, CL_LINE, CL_SERVES, CL_EVENTS, CL_CALLS, CL_ASKS, CL_FOUND, CL_OPENS, CL_TAKEN, CL_OPEN, CL_WAITS };     /* CL_WAITS: for the phone to open the sound */
 struct bt_client {                                                      /* a program at the entrance (clients.c) */
@@ -71,8 +71,8 @@ struct bt_ops {
     void (*save)(struct bt *b);                                         /* the remembered phones changed */
     int  (*app_send)(struct bt *b, unsigned client, const uint8_t *p, unsigned len);        /* how much its socket took */
     void (*app_end)(struct bt *b, unsigned client);                     /* close it */
-    void (*sound)(struct bt *b, int handle);                            /* a call's sound link is up, or -1: gone.  May be NULL */
-    void (*sound_out)(struct bt *b, const uint8_t *p, unsigned len);    /* a program's sound for the phone */
+    int  (*sound)(struct bt *b, int handle);                            /* a call's sound link is up: 0, or -1: the stick gives none; handle -1: it is gone.  May be NULL */
+    void (*sound_out)(struct bt *b, const uint8_t *p, unsigned len);    /* a program's sound for the phone, whole samples */
 };
 
 struct bt {
@@ -185,6 +185,7 @@ int  clients_sound_wanted(struct bt *b, struct bt_link *l);             /* the p
 void clients_sound_up(struct bt *b, struct bt_link *l);
 void clients_sound_down(struct bt *b, struct bt_link *l);
 void bt_sound_in(struct bt *b, const uint8_t *p, unsigned len);         /* sound from the phone, for its program */
+void bt_sound_lost(struct bt *b);                                       /* the stick gives no more sound for this link */
 
 /* rtlfw.c: the part of Realtek's file that fits this chip's ROM version; 0, or -1: not a file we understand */
 int  rtlfw_find(const uint8_t *fw, unsigned len, unsigned rom, const uint8_t **patch, unsigned *patchlen, uint8_t version[4]);
