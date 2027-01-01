@@ -34,7 +34,10 @@ static void c_save(struct bt *b) { (void)b; saves++; }
 static char got[BT_CLIENTS + 1][70000]; static unsigned gotn[BT_CLIENTS + 1], ended[BT_CLIENTS + 1], takes = 1u << 30;
 static int c_send(struct bt *b, unsigned nr, const uint8_t *p, unsigned n) { (void)b; OK(nr >= 1 && nr <= BT_CLIENTS && !ended[nr] && n > 0); if (n > takes) n = takes; if (gotn[nr] + n >= sizeof got[0]) gotn[nr] = 0; memcpy(got[nr] + gotn[nr], p, n); gotn[nr] += n; got[nr][gotn[nr]] = 0; if (takes < 1u << 29) takes -= n; return n; }
 static void c_end(struct bt *b, unsigned nr) { (void)b; OK(!ended[nr]); ended[nr] = 1; }
-static const struct bt_ops OPS = { c_cmd, c_acl, c_log, c_state, c_save, c_send, c_end };
+static int snd = -1; static uint8_t sndb[64]; static unsigned sndn;      /* call sound: the link's handle, what went to the phone */
+static void c_sound(struct bt *b, int handle) { (void)b; snd = handle; }
+static void c_sound_out(struct bt *b, const uint8_t *p, unsigned n) { (void)b; if (sndn + n <= sizeof sndb) { memcpy(sndb + sndn, p, n); sndn += n; } }
+static const struct bt_ops OPS = { c_cmd, c_acl, c_log, c_state, c_save, c_send, c_end, c_sound, c_sound_out };
 static void pump(void) { while (evn) { uint8_t *e = malloc(evl[0]); unsigned n = evl[0]; memcpy(e, evq[0], n); evn--; memmove(evq, evq + 1, evn * sizeof evq[0]); memmove(evl, evl + 1, evn * sizeof evl[0]); bt_event(&B, e, n, T); free(e); } }
 static void run(unsigned ms) { unsigned i; for (i = 0; i < ms; i += 100) { T += 100; bt_tick(&B, T); pump(); } }
 static void ready(void) { struct bt_phone keep[BT_PHONES]; memcpy(keep, B.phone, sizeof keep); bt_init(&B, &OPS, NULL, 0, NULL, 0, "BMW CIC"); memcpy(B.phone, keep, sizeof keep); evn = nair = 0; takes = 1u << 30; memset(gotn, 0, sizeof gotn); memset(ended, 0, sizeof ended); memset(count, 0, sizeof count); logs[0] = 0; saves = 0; bt_start(&B, T); pump(); }
@@ -168,6 +171,37 @@ static void eir_cases(void)
     run(1000); OK(count[0x0c52] == n + 1);                                     /* unchanged: not set again */
     s = prog("serve cp uuid=00000000-deca-fade-deca-deafdecacaff type=serial\n"); run(300); OK(eir_has(7, cp, 16) && eir_has(3, sink, 2));
     bye(s); run(300); OK(!eir_has(7, cp, 16) && eir_has(3, sink, 2));
+}
+
+static void sound_asked(unsigned i) { uint8_t d[10] = { 0 }; memcpy(d, adr[i], 6); d[9] = 2; ev(0x04, d, 10); pump(); }
+static void sound_up(unsigned i, unsigned handle) { uint8_t d[17] = { 0 }; d[1] = handle; memcpy(d + 3, adr[i], 6); d[9] = 2; ev(0x2c, d, 17); pump(); }
+static void sound_cases(void)
+{
+    unsigned s, t;
+    CASE("call sound: refused unless a program waits for it; then plain bytes both ways until the phone, the program or the link ends it");
+    ready(); calls(1); connected(1, 0x0b); encrypted(0x0b); sent(0x0b, 200);
+    sound_asked(1); OK(last_op == 0x042a && snd == -1);
+    s = prog("sound 1\n"); OK(told(s, "") && !ended[s]);
+    t = prog("sound 1\n"); OK(!strncmp(got[t], "failed ", 7) && ended[t]); bye(t);
+    sound_asked(1); OK(last_op == 0x0429 && last[16] == 0x60 && last[6] == 0x40 && last[7] == 0x1f);
+    sound_up(1, 0x30); OK(snd == 0x30 && !strncmp(got[s], "connected 1 ", 12)); gotn[s] = 0; got[s][0] = 0;
+    sndn = 0; OK(client_wants(&B, s) >= 4 && client_from(&B, s, (const uint8_t *)"abcd", 4) == 0 && sndn == 4 && !memcmp(sndb, "abcd", 4));
+    bt_sound_in(&B, (const uint8_t *)"wxyz", 4); OK(told(s, "wxyz"));
+    left(0x30); OK(ended[s] && snd == -1 && B.link[0].state == LK_UP); bye(s);
+    s = prog("sound 1\n"); sound_asked(1); sound_up(1, 0x31); bye(s); OK(last_op == 0x0406 && last[0] == 0x31); left(0x31); OK(snd == -1);
+    s = prog("sound 1\n"); sound_asked(1); sound_up(1, 0x32); left(0x0b); OK(ended[s] && snd == -1); bye(s);
+    CASE("call sound: never to another phone's program, never without one");
+    memset(B.phone, 0, sizeof B.phone); ready(); pairs(1, 0x0b); pairs(2, 0x0c); sent(0x0b, 200); sent(0x0c, 200);
+    s = prog("sound 1\n"); sound_asked(1); bye(s); sound_up(1, 0x33); OK(last_op == 0x0406 && last[0] == 0x33 && snd == -1); left(0x33);      /* left before it came */
+    s = prog("sound 1\n"); t = prog("sound 2\n"); sound_asked(1); OK(last_op == 0x0429);
+    sound_asked(2); OK(last_op == 0x042a);                                      /* one is on its way already */
+    sound_up(1, 0x34); OK(snd == 0x34 && !ended[s] && told(t, ""));
+    bt_forget(&B, 0); pump(); OK(ended[s] && !ended[t]); left(0x34); left(0x0b); OK(snd == -1); bye(s); bye(t);
+    memset(B.phone, 0, sizeof B.phone); ready(); pairs(1, 0x0b); sent(0x0b, 200);
+    s = prog("sound 1\n"); sound_asked(1); sound_up(1, 0); OK(last_op == 0x0406 && !ended[s] && told(s, "") && snd == -1); bye(s);     /* 0 means "no sound" here: not taken */
+    left(0x0b);
+    s = prog("sound 1\n"); OK(told(s, "") && !ended[s]);                       /* the phone is away: the program waits */
+    bt_stop(&B); OK(!strncmp(got[s], "failed ", 7) && ended[s]);
 }
 
 int main(int argc, char **argv)
@@ -430,6 +464,7 @@ int main(int argc, char **argv)
     }
     apps_cases();
     eir_cases();
+    sound_cases();
     printf(bad ? "FAILED: %u of %u checks\n" : "Bluetooth connections: all %2$u checks ok\n", bad, checks);
     return bad != 0;
 }

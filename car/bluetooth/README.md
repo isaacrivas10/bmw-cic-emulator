@@ -24,6 +24,7 @@ Nothing is asked of an app that does not use Bluetooth, and one that does needs 
 |---|---|
 | `serve my-service uuid=1101 type=serial title=My service` | `ok`; later `connected DEVICE NAME`: a device has come |
 | `call DEVICE serial UUID` (or its number) | `connected DEVICE NAME`, or `failed` and why; a device that is not here is called over the air |
+| `sound DEVICE` | `connected DEVICE NAME` when the phone opens the sound of a call; then plain 16 bit 8 kHz mono both ways, until it closes. Echo and speakers are the program's |
 | `call DEVICE channel PSM` | the same for a channel with packets |
 | `events` | `known DEVICE NAME`, `ready`, `off`, `here DEVICE NAME`, `gone DEVICE` |
 | `address` | `address AA:BB:CC:DD:EE:FF`, this CIC's own, or `failed off` |

@@ -28,7 +28,8 @@ static void end(struct bt *b, struct bt_client *c) { unsigned nr = nr_of(b, c); 
 
 static void let_go(struct bt *b, struct bt_client *c)          /* what it has or is opening is closed; it is not told */
 {
-    if (c->link && c->state >= CL_ASKS) { rf_close(b, c->link, nr_of(b, c)); chan_close(b, c->link, nr_of(b, c)); }
+    if (c->link && c->kind == BT_SOUND) { if (c->link->sco) { uint8_t p[3] = { c->link->sco, c->link->sco >> 8, 0x13 }; bt_cmd(b, OP(1, 0x06), p, 3); } }
+    else if (c->link && c->state >= CL_ASKS) { rf_close(b, c->link, nr_of(b, c)); chan_close(b, c->link, nr_of(b, c)); }
     c->link = NULL;
 }
 
@@ -77,7 +78,7 @@ void clients_named(struct bt *b, unsigned dev) { tell(b, "known %u %s", dev); }
 void clients_state(struct bt *b, int ready)
 {
     unsigned i;
-    if (!ready) for (i = 0; i < BT_CLIENTS; i++) if (b->client[i].state >= CL_CALLS && b->client[i].state <= CL_OPENS) failed(b, &b->client[i], "off");
+    if (!ready) for (i = 0; i < BT_CLIENTS; i++) if ((b->client[i].state >= CL_CALLS && b->client[i].state <= CL_OPENS) || b->client[i].state == CL_WAITS) failed(b, &b->client[i], "off");
     tell(b, ready ? "ready" : "off", 0);
 }
 void clients_here(struct bt *b, struct bt_link *l) { if (!l->told && dev_of(b, l)) { l->told = 1; tell(b, "here %u %s", dev_of(b, l)); } }
@@ -102,7 +103,7 @@ void last_set(struct bt *b, const char *name, unsigned dev)
     if (dev) { memmove(&b->last[1], &b->last[0], i * sizeof b->last[0]); strcpy(b->last[0].name, name); b->last[0].dev = dev; }
     else if (last_of(b, name) < BT_SERVICES) { memmove(&b->last[i], &b->last[i + 1], (BT_SERVICES - 1 - i) * sizeof b->last[0]); memset(&b->last[BT_SERVICES - 1], 0, sizeof b->last[0]); }
 }
-void clients_forgotten(struct bt *b, unsigned dev) { unsigned i; for (i = 0; i < BT_SERVICES; ) if (b->last[i].dev == dev) last_set(b, b->last[i].name, 0); else i++; for (i = 0; i < BT_CLIENTS; i++) if (b->client[i].state == CL_CALLS && b->client[i].dev == dev) failed(b, &b->client[i], "not known"); }
+void clients_forgotten(struct bt *b, unsigned dev) { unsigned i; for (i = 0; i < BT_CLIENTS; i++) if (b->client[i].state == CL_OPEN && b->client[i].kind == BT_SOUND && b->client[i].dev == dev) { let_go(b, &b->client[i]); end(b, &b->client[i]); } for (i = 0; i < BT_SERVICES; ) if (b->last[i].dev == dev) last_set(b, b->last[i].name, 0); else i++; for (i = 0; i < BT_CLIENTS; i++) if ((b->client[i].state == CL_CALLS || b->client[i].state == CL_WAITS) && b->client[i].dev == dev) failed(b, &b->client[i], "not known"); }
 
 /* ---- connections: from rfcomm.c, l2cap.c, sdp.c ---- */
 unsigned client_for(struct bt *b, unsigned kind, unsigned nr)           /* who serves this one now? 0 = nobody */
@@ -159,6 +160,34 @@ void client_answer(struct bt *b, unsigned nr, struct bt_link *l, struct bt_chan 
     if (!c->id) failed(b, c, "no such service"); else c->state = CL_FOUND;
 }
 
+/* ---- the sound of a call: the phone opens it, a program that said "sound DEVICE" gets it ---- */
+static struct bt_client *sound_of(struct bt *b, struct bt_link *l, unsigned state)
+{
+    unsigned i, dev = dev_of(b, l);
+    for (i = 0; i < BT_CLIENTS; i++) if (b->client[i].state == state && b->client[i].kind == BT_SOUND && b->client[i].dev == dev) return &b->client[i];
+    return NULL;
+}
+int clients_sound_wanted(struct bt *b, struct bt_link *l) { struct bt_client *c = sound_of(b, l, CL_WAITS); return c ? nr_of(b, c) : 0; }
+void clients_sound_up(struct bt *b, struct bt_link *l)
+{
+    struct bt_client *c = sound_of(b, l, CL_WAITS);
+    if (!c) return;
+    c->state = CL_OPEN; c->link = l;
+    if (b->ops.sound) b->ops.sound(b, l->sco);
+    line(b, c, "connected %u %s", c->dev, b->phone[c->dev - 1].name);
+}
+void clients_sound_down(struct bt *b, struct bt_link *l)
+{
+    unsigned i;
+    if (b->ops.sound) b->ops.sound(b, -1);
+    for (i = 0; i < BT_CLIENTS; i++) if (b->client[i].state == CL_OPEN && b->client[i].kind == BT_SOUND && b->client[i].link == l) end(b, &b->client[i]);     /* by its link: the phone may be forgotten already */
+}
+void bt_sound_in(struct bt *b, const uint8_t *p, unsigned len)
+{
+    unsigned i;
+    for (i = 0; i < BT_CLIENTS; i++) if (b->client[i].state == CL_OPEN && b->client[i].kind == BT_SOUND && b->client[i].link->sco) put(b, &b->client[i], p, len);     /* no room: that much is lost */
+}
+
 /* ---- from the program ---- */
 unsigned client_new(struct bt *b) { unsigned i; for (i = 0; i < BT_CLIENTS; i++) if (!b->client[i].state) { memset(&b->client[i], 0, sizeof b->client[i]); b->client[i].state = CL_LINE; return i + 1; } return 0; }
 void client_left(struct bt *b, unsigned nr)             /* it closed its socket, or ended */
@@ -201,6 +230,12 @@ static void command(struct bt *b, struct bt_client *c, char *t)
         for (i = 0; i < BT_PHONES; i++) if (b->phone[i].used) line(b, c, "known %u %s", i + 1, b->phone[i].name);
         line(b, c, b->state == BT_READY ? "ready" : "off");
         for (i = 0; i < BT_PHONES; i++) if (b->phone[i].used && link_of(b, i + 1)) line(b, c, "here %u %s", i + 1, b->phone[i].name);
+    } else if (n == 2 && !strcmp(w[0], "sound")) {
+        unsigned dev = strtoul(w[1], &q, 10);
+        if (*q || dev < 1 || dev > BT_PHONES || !b->phone[dev - 1].used) { failed(b, c, "not known"); return; }
+        if (b->state != BT_READY) { failed(b, c, "off"); return; }
+        for (i = 0; i < BT_CLIENTS; i++) if (b->client[i].kind == BT_SOUND && (b->client[i].state == CL_WAITS || b->client[i].state == CL_OPEN) && b->client[i].dev == dev) { failed(b, c, "busy"); return; }
+        c->dev = dev; c->kind = BT_SOUND; c->state = CL_WAITS;
     } else if (n == 4 && !strcmp(w[0], "call")) {
         int k; unsigned dev = strtoul(w[1], &q, 10);
         if (*q || dev < 1 || dev > BT_PHONES || !b->phone[dev - 1].used) { failed(b, c, "not known"); return; }
@@ -218,6 +253,7 @@ unsigned client_wants(struct bt *b, unsigned nr)        /* so many bytes from th
     struct bt_client *c = cl(b, nr); unsigned r;
     if (!c) return 0;
     if (c->state != CL_OPEN) return c->state == CL_LINE ? sizeof c->out - c->out_n : 1;        /* 1: only to notice that it is gone */
+    if (c->kind == BT_SOUND) return sizeof c->out;
     if (c->kind == BT_SERIAL) return rf_room(c->link, nr);
     r = chan_mtu(c->link, nr); if (r > sizeof c->out - 2) r = sizeof c->out - 2;
     if (b->out_n + 2 + r / (b->acl_len ? b->acl_len : 1) + PSM_ROOM > BT_OUT) return 0;
@@ -236,6 +272,7 @@ int client_from(struct bt *b, unsigned nr, const uint8_t *p, unsigned n)        
     }
     if (c->state != CL_OPEN) { failed(b, c, "nobody is connected yet"); return -1; }
     if (c->kind == BT_SERIAL) return rf_send(b, c->link, nr, p, n);
+    if (c->kind == BT_SOUND) { if (c->link->sco && b->ops.sound_out) b->ops.sound_out(b, p, n); return 0; }
     memcpy(c->out + c->out_n, p, n); c->out_n += n;
     if (c->out_n < 2) return 0;
     len = c->out[0] | c->out[1] << 8;
