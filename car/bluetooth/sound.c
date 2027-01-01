@@ -52,8 +52,8 @@ static void done(struct usbd_urb *u, struct usbd_pipe *p, void *h)
     if (!on) return;                                    /* the aborts at the end */
     while (i < URBS - 1 && u != x->urb[i]) i++;
     usbd_urb_status(u, &st, &got);
-    if ((st & USBD_URB_STATUS_MASK) != USBD_STATUS_CMP) x->errors++;
-    else if (!x->out && got) bt_sco_in(&sco, x->buf[i], got < x->len ? got : x->len, samples, NULL);
+    if ((st & USBD_URB_STATUS_MASK) != USBD_STATUS_CMP) x->errors++;                /* in a row: a long call may lose many */
+    else { x->errors = 0; if (!x->out && got) bt_sco_in(&sco, x->buf[i], got < x->len ? got : x->len, samples, NULL); }
     pthread_mutex_lock(&R);
     if (!run || x->errors >= 200 || send_urb(x, i) != EOK) { x->errors = 200; flying--; }       /* failing transfers must not spin for ever */
     pthread_mutex_unlock(&R);
