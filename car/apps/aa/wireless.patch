@@ -1,0 +1,110 @@
+--- a/src/libcicaa/aa_usb_qnx.c	2026-12-31 02:00:52
++++ b/src/libcicaa/aa_usb_qnx.c	2026-12-31 02:07:50
+@@ -13,6 +13,7 @@
+ #include <sys/usbdi.h>
+ #include "aa_core.h"
+ #include "aa_usb.h"
++#include "aa_net.h"   /* a phone on the CIC's own Wi-Fi (car/apps/aa/aa_net.c) */
+ #include "aa_usb_recover.h"
+ 
+ #define GOOGLE_VID 0x18d1
+@@ -342,6 +343,8 @@
+     return rc;
+ }
+ 
++#define CABLE_S 10
++static void aa_usb_part_close(void);
+ int aa_usb_open(aa_log_fn lg, aa_status_fn st, int wait_s, aa_transport_t *t)
+ {
+     usbd_funcs_t funcs = {_USBDI_NFUNCS, ins, rem, 0};
+@@ -350,8 +353,9 @@
+     usbd_connect_parm_t cp;
+     usbd_hcd_info_t hi;
+     usbd_device_instance_t in;
+-    int rc, s, switched = 0, asked_s = 0, was_reset = 0; unsigned asked_gen = 0;
++    int rc, s, switched = 0, asked_s = 0, was_reset = 0, cable, no_aoa = 0; unsigned asked_gen = 0;
+     LG = lg;
++    aa_net_hold(1); aa_net_wait(lg, 1);         /* first: who is on the cable? */
+ again:
+     take_bus();   /* the autoconnect watcher's connection is closed here, never reused */
+     if (g_conn && dead_restart() != 0) return -1;
+@@ -365,6 +369,13 @@
+     if (usbd_hcd_info(g_conn, &hi) == 0)
+         lg("USB hcd ctrl=%.8s caps=0x%x ndev=%d", hi.controller, (unsigned)hi.capabilities, hi.ndev);
+     sleep(1);   /* let existing devices be reported (1 s is enough; was 2) */
++    if (!find_inst(0, &in) && !find_inst(1, &in)) aa_net_result(-1);       /* nobody on the cable */
++    else if (aa_net_bad_cable()) {              /* one that has not answered twice, it may only be charging: Wi-Fi has a turn before the next try */
++        lg("USB the phone on the cable did not answer: Wi-Fi has a turn first");
++        aa_net_hold(0);
++        for (s = 0; s < CABLE_S; ++s) if (aa_net_take(lg, st, 1000, t)) { aa_usb_part_close(); return 0; }
++        aa_net_hold(1);
++    }
+     for (s = 0; s < wait_s; ++s) {
+         if (find_inst(1, &in)) {
+             if (!switched && !was_reset) {
+@@ -375,7 +386,7 @@
+                 lg("USB accessory left over from an old session -> USB reset of the phone");
+                 if (usbd_attach(g_conn, &in, 0, &g_acc) == 0) {
+                     aa_usb_reset();
+-                    aa_usb_close();
++                    aa_usb_part_close();
+                     sleep(3);
+                     goto again;
+                 }
+@@ -385,6 +396,7 @@
+             st("AA: AOA accessory detected");
+             sleep(1);
+             if (open_accessory(&in) == 0) {
++                aa_net_session();
+                 t->ctx = 0; t->send = t_send; t->recv = t_recv;
+                 return 0;
+             }
+@@ -396,14 +408,18 @@
+             if (switched) lg("USB the phone came back as a phone: asked again");
+             rc = aoa_switch(&in);
+             if (rc > 0) { switched = 1; asked_s = s; asked_gen = (unsigned)g_gen; }
+-            else if (rc == -2) { lg("USB device is not AOA capable (vid=%04x)", (unsigned)in.ident.vendor); }
++            else if (rc == -2) { lg("USB device is not AOA capable (vid=%04x)", (unsigned)in.ident.vendor); no_aoa = 1; }
+         }
+         if (s % 10 == 0) {
+             char m[64];
+             snprintf(m, sizeof m, "AA: connect the phone (%d s)", wait_s - s);
+             st(m);
+         }
+-        sleep(1);
++        /* The cable goes first, always: while a phone is on it that can be asked, nobody is let in on Wi-Fi.  One that has not become an
++           accessory after CABLE_S does not hold the others up any longer. */
++        cable = switched || (find_inst(0, &in) && !no_aoa);
++        if (cable && s < CABLE_S) { aa_net_hold(1); sleep(1); }
++        else { aa_net_hold(0); if (aa_net_take(lg, st, 1000, t)) { aa_usb_part_close(); return 0; } }     /* a second, or a phone on Wi-Fi */
+     }
+     lg("USB no accessory after %d s", wait_s);
+     return -2;
+@@ -423,7 +439,8 @@
+     return rc;
+ }
+ 
+-void aa_usb_close(void)
++void aa_usb_close(void) { aa_net_close(); aa_usb_part_close(); }
++static void aa_usb_part_close(void)
+ {
+     g_rem_len = 0;
+     if (g_dead) {   /* nothing of it is touched (it may wait for a wedged io-usb); the connection stays for
+--- a/src/libcicaa/cicaa.c	2026-12-31 02:07:50
++++ b/src/libcicaa/cicaa.c	2026-12-31 02:07:50
+@@ -24,6 +24,7 @@
+ #include <pthread.h>
+ #include <sched.h>
+ #include "aa_core.h"
++#include "aa_net.h"
+ #include "aa_usb.h"
+ #include "cic_entropy.h"
+ #include "aap_paths.h"
+@@ -167,6 +168,7 @@
+                 break;
+             }
+             stage = aa_session(&t, &pki, lg, st, sum, sizeof sum);
++            aa_net_result(stage);
+             snprintf(g_result, sizeof g_result, "stage %d/7: %s", stage, sum);
+             /* V61 (issue 45): version answered, TLS not, and frames of an old session seen:
+                the phone is stuck in the session that broke. USB reset of the phone and one

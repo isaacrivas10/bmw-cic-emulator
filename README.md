@@ -10,6 +10,8 @@ for the real unit. Both run on the car's own firmware: an example car (`f13-us`)
 - **App platform** (`car/`): one small plugin that adds an "Apps" entry to the HMI, one supervisor on the unit's HDD, and apps that are
   plain programs with a manifest: native Android Auto (`aa`), Doom (`doom`, with your own WAD) and a minimal `example`. The installer
   is rehearsed on the emulator first.
+- **Wi-Fi and Bluetooth on a USB stick**: the CIC gets a Wi-Fi network and Bluetooth of its own. That enables wireless Android Auto, and any other app
+  that needs Wi-Fi or Bluetooth. Runs in a car (F13, 2026-12-31): [docs/wifi-bluetooth.md](docs/wifi-bluetooth.md).
 - **Coding** (`cic car coding`): read and change the CIC's coding by feature name, on the car or an emulated unit ([docs/coding.md](docs/coding.md)).
   For a car it needs only Python and the ENET cable.
 - **Research** (`docs/research/`): what is known about the firmware, the HMI and the buses, with evidence labels.
@@ -74,6 +76,7 @@ To run your own car's firmware, import it as a profile and add `--profile mycar`
 | [docs/car-setup.md](docs/car-setup.md) | `cic car`: install the platform and apps on a car, uninstall, ssh, dump, rescue; the safety gates, rehearsing it first |
 | [docs/coding.md](docs/coding.md) | `cic car coding`: read, change and restore the CIC's coding |
 | [docs/native-apps.md](docs/native-apps.md) | the platform, installing and writing apps, native Android Auto |
+| [docs/wifi-bluetooth.md](docs/wifi-bluetooth.md) | Wi-Fi and Bluetooth on a USB stick: wireless Android Auto, the stick to buy, installing, limits, using it in your own app |
 | [docs/car-data.md](docs/car-data.md) | the Car app: live engine values, faults, recording |
 | [docs/hud.md](docs/hud.md) | drawing our own text, icons and gauges on the head-up display: how it works, the rules, the tools |
 | [docs/firmware.md](docs/firmware.md) | getting your firmware in (ssh, the USB fallback, the default profile), what the emulator needs, what each path writes |

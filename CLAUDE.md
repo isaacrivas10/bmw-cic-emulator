@@ -26,6 +26,8 @@
 
 **Revised 2026-12-27, at the user's instruction:** gate G3 (§1a): coding may be written on the car with `cic car coding`; H7 names it. (`codingtool` cannot write, `vdev-eeprom` and the main process check no signature: `docs/research/CODING-WRITE-PATH.md`.)
 
+**Revised 2026-12-31, at the user's instruction:** gate G4 (§1a): the Wi-Fi app may load our network module into BMW's network process `io-net`, once per start of the CIC. Evidence (emulator): `car/wifi/net/DESIGN.md` §6.
+
 **Revised 2026-12-30, at the user's instruction:** correction — `fs0p4` is not "reserved / blank" (§4): it holds BMW's recovery system. No rule changes; H1 covers it as before. Evidence: `docs/research/BOOT-CHAIN.md`, addition of 2026-12-30.
 
 **Revised 2026-12-22, at the user's instruction:** §6 item 3 also allows them to be installed on the user's own CIC, in the AA app's directory, exactly as in the emulator.
@@ -114,6 +116,19 @@ A gate is **not** standing permission. Every use needs: the user present, an exp
 - **Scope:** bytes of the six `Cod_Master` files, through `car/coding/codewrite` only. Never `Signature`, `CPS`, `Cod_Backup` or anything else under `/dev/eeprom`; never by FTP, `cp` or a redirect (`connect.py` keeps refusing those).
 - **Each time (the command does it):** the coding is backed up on the Mac, the changes are shown, the user types yes, every byte is read back, and `CIC-CHANGES.md` gets its entry.
 - **Rollback:** set the old values again the same way.
+
+### G4 — the Wi-Fi app loads our network module into BMW's network process (added 2026-12-31)
+
+- **Allowed:** the app `car/apps/wifi`, started by the supervisor, loads `devn-cicnet.so` into the running `io-net` once per start of the CIC and gives its interface the address 192.168.50.1. This is the one exception from G2b condition 6 ("never touches a system process"). It allows no other change to a BMW program and no flash write.
+- **Conditions:**
+  1. Wi-Fi is off after every install; it is switched on only on the CIC, in the Status app.
+  2. After two starts in a row without one good minute it switches itself off.
+  3. The module is never taken out of `io-net` on the car; `io-net` is never ended or restarted.
+  4. Over Wi-Fi only ssh and the ports that a running program or a switched-on app has opened answer; telnet, FTP and the cable's other addresses never do.
+  5. It writes only its own directory and RAM; the stick's fixed memory (efuse) is only read.
+- **First time on the car:** by hand over ssh, the user present, not at boot, with a written test plan.
+- **Risk:** if the module ever ends `io-net`, cable, telnet, ssh and FTP are gone until the CIC restarts, and BMW functions that use the network may stop too. In the emulator the HMI goes on and the unit does not reset; in the car this is **untested**.
+- **Rollback:** Off in the Status app (works without the network), then a restart; or `cic car uninstall wifi`.
 
 ---
 

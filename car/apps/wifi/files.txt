@@ -1,0 +1,11 @@
+# files.txt -- the files of the app in /mnt/hbuser/cicapps/apps/wifi, per target (car/platform/apppkg.py).
+# wifi.conf and seed: made by build.sh for the first install; an update keeps the installed ones (keep= in app.conf)
+# DEST                        MODE  IMAGE                               UNIT                                CAR
+app.conf                      644   app.conf                            app.conf                            app.conf
+wifi.sh                       644   wifi.sh                             wifi.sh                             wifi.sh
+cicwlan                       755   build/cicwlan                       build/cicwlan                       build/cicwlan
+devn-cicnet.so                755   build/devn-cicnet.so                build/devn-cicnet.so                build/devn-cicnet.so
+rtw8821c_fw.bin               644   build/rtw8821c_fw.bin               build/rtw8821c_fw.bin               build/rtw8821c_fw.bin
+LICENCE.rtlwifi_firmware.txt  644   build/LICENCE.rtlwifi_firmware.txt  build/LICENCE.rtlwifi_firmware.txt  build/LICENCE.rtlwifi_firmware.txt
+wifi.conf                     600   build/wifi.conf                     build/wifi.conf                     build/wifi.conf
+seed                          600   build/seed                          build/seed                          build/seed

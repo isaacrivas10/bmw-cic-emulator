@@ -69,8 +69,8 @@ def platform(t: Test, c, e):
     line = {n: next((l for l in probe.splitlines() if 'name="%s"' % n in l), '') for n in ('aa', 'example', 'doom', 'status')}
     rows = len(others) + 3                                            # status: every other app on/off, uninstall, confirm, kill switch
     t.C('settings before any Open: %sexample (1) and status (%d: %d apps, uninstall, confirm, kill switch) published by the supervisor, '
-        'apps idle (state=0)' % ('aa (6), ' * aa, rows, len(others)),
-        (not aa or (' state=0 ' in line['aa'] and 'settings=6 ' in line['aa'])) and ' state=0 ' in line['example'] and 'settings=1' in line['example']
+        'apps idle (state=0)' % ('aa (7), ' * aa, rows, len(others)),
+        (not aa or (' state=0 ' in line['aa'] and 'settings=7 ' in line['aa'])) and ' state=0 ' in line['example'] and 'settings=1' in line['example']
         and ' state=0 ' in line['status'] and 'settings=%d' % rows in line['status'],
         ' | '.join(line[n][-60:] for n in ['aa'] * aa + ['example', 'status']))
     ps = c.sh('/usr/bin/pidin -p naad; /usr/bin/pidin -p example; /usr/bin/pidin -p doom; /usr/bin/pidin -p status', 60)

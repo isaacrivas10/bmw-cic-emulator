@@ -1,0 +1,130 @@
+libcicaa, the phone's speech (assistant, directions): the sound device is started with a reserve in it, also after it has run dry, so an
+answer no longer breaks up.  The log says how the speech arrived (late_ms: the reserve the player needs) and when the player ran dry.
+--- a/src/libcicaa/aa_audio.h	2026-12-31 13:38:38
++++ b/src/libcicaa/aa_audio.h	2026-12-31 13:38:38
+@@ -48,8 +48,9 @@
+ #define MUSIC_WINDOW 4
+ #define VOICE_WINDOW 4
+ static struct {
+-    unsigned long long last;
+-    unsigned long pcm, max_gap;
++    unsigned long long last, first;
++    unsigned long pcm, max_gap, n;
++    long late;                          /* ms: how far the sound was behind real time at worst = the reserve the player needs */
+ } voice_rx;
+ /* One aggregate per second of ch4 activity. Keep the previous arrival across
+  * reports so a stall spanning two windows is counted when PCM resumes. */
+@@ -220,7 +221,8 @@
+ #ifndef CICAA_HOST_TEST
+         if(g_aring) g_aring->active[ch-4]=0;
+ #endif
+-       if(ch==5) a->lg("AA audio stop ch=5 bytes=%lu pcm=%lu gap_us=%lu",s->bytes,voice_rx.pcm,voice_rx.max_gap);
++       if(ch==5) a->lg("AA audio stop ch=5 bytes=%lu pcm=%lu gap_us=%lu blocks=%lu span_ms=%lu late_ms=%ld",s->bytes,voice_rx.pcm,voice_rx.max_gap,
++                         voice_rx.n,voice_rx.n?(unsigned long)((mono_us()-voice_rx.first)/1000):0,voice_rx.late);
+        else a->lg("AA audio stop ch=%d bytes=%lu",ch,s->bytes);
+        return 0;}
+     if(id==AV_MEDIA || id==AV_MEDIA_TS) {
+@@ -234,6 +236,9 @@
+             unsigned long long now=mono_us();
+             unsigned long gap=voice_rx.pcm ? (unsigned long)(now-voice_rx.last) : 0;
+             if(gap>voice_rx.max_gap) voice_rx.max_gap=gap;
++            if(!voice_rx.pcm) voice_rx.first=now;
++            else { long late=(long)((now-voice_rx.first)/1000)-(long)(voice_rx.pcm/32); if(late>voice_rx.late) voice_rx.late=late; }
++            voice_rx.n++;
+             voice_rx.last=now; voice_rx.pcm+=count;
+         }
+         if(ch==4) {
+--- a/src/libcicaa/aa_mic.h	2026-12-31 13:38:38
++++ b/src/libcicaa/aa_mic.h	2026-12-31 13:57:39
+@@ -98,7 +98,12 @@
+                                       connection 0x58 (eSRC_NAV_AUTO), microphone via 0x2E (MIC -> SDS).
+                                       Works without BMW voice control (issues 44/31); car OK.
+                                       FABSDS + 0x31 only reaches the speakers with SVS. */
+-#define VOICE_PREFILL 11200u       /* 0.35 s of 16 kHz mono */
++#define VOICE_PREFILL 16000u       /* 0.5 s of 16 kHz mono */
++/* The device is started by us (START_GO), with a reserve in it.  Started by its first block (START_DATA), it stops again at once when the
++ * second one is not there yet; the player then gave it one block per start, and that went on until the answer's end however much
++ * sound was waiting (2026-12-31: 28 breaks in 15 s in the car, one at every block in the emulator, with the car's io-audio). */
++#define VOICE_START   10000u       /* 0.31 s; the device holds 0.41 s */
++#define VOICE_START_MS 500u        /* no more sound came for so long: start with what is there */
+ 
+ static pthread_mutex_t g_mic_mu = PTHREAD_MUTEX_INITIALIZER;
+ static volatile int g_mic_hold, g_mic_cap_run, g_mic_cap_alive, g_mic_on, g_mic_unacked, g_mic_maxun = 2;
+@@ -125,11 +130,14 @@
+ static int voice_may_write(void) { return !g_voice_gate || g_voice_conn; }
+ 
+ /* ---------- voice output: aring channel 1 (AA channel 5) -> FABSDS ---------- */
++/* a block went into the device: into one that has stopped, it is the first of a new reserve */
++#define VOICE_QUEUED() do { if (xruns + ready + errs != stops) { stops = xruns + ready + errs; runs = 0; queued = 0; } \
++                            if (!runs) { if (!queued) since = mic_ms(); queued += frag; } } while (0)
+ static void *voice_thread(void *arg)
+ {
+     snd_pcm_t *pcm = 0; snd_pcm_channel_params_t pp; snd_pcm_channel_setup_t su;
+     static unsigned char buf[4096]; unsigned rpos = g_play_rpos, played = 0; int frag, errs = 0, xruns = 0, ready = 0, fd;
+-    unsigned max_pause = 0, last_write = 0;
++    unsigned max_pause = 0, last_write = 0, dry = 0, queued = 0, since = 0; int runs = 0, stops = 0;      /* runs: started; queued: in the device, not started */
+     (void)arg;
+     if (g_voice_gate && !g_voice_conn && g_mic_lg) g_mic_lg("voice: waiting for connection 0x58 before FABNavi");
+     while (g_play_run && !voice_may_write()) {                          /* FABNavi untouched until 0x58 */
+@@ -147,7 +155,7 @@
+     pp.channel = SND_PCM_CHANNEL_PLAYBACK; pp.mode = SND_PCM_MODE_BLOCK;
+     pp.format.interleave = 1; pp.format.format = SND_PCM_SFMT_S16_LE;
+     pp.format.rate = 16000; pp.format.voices = 1;
+-    pp.start_mode = SND_PCM_START_DATA; pp.stop_mode = SND_PCM_STOP_STOP;
++    pp.start_mode = SND_PCM_START_GO; pp.stop_mode = SND_PCM_STOP_STOP;
+     pp.buf.block.frag_size = 1024; pp.buf.block.frags_min = 1; pp.buf.block.frags_max = 12;  /* ~0.38 s */
+     if (snd_pcm_plugin_params(pcm, &pp) < 0 || snd_pcm_plugin_prepare(pcm, SND_PCM_CHANNEL_PLAYBACK) < 0) {
+         if (g_mic_lg) g_mic_lg("voice: playback params refused");
+@@ -163,8 +171,11 @@
+     g_play_prefill = 1; g_play_prefill_ms = mic_ms();
+     if (g_mic_lg) g_mic_lg("voice: AA speech -> playback device %d FABNavi (frag %d)", VOICE_DEV, frag);
+     while (g_play_run || g_aring->wpos[1] - rpos >= (unsigned)frag) {
+-        unsigned w = g_aring->wpos[1], i;
++        unsigned w = g_aring->wpos[1], i, k;
+         const unsigned char *d = aring_data((aring_hdr *)g_aring, 1);
++        if (!runs && queued && (queued >= VOICE_START || (w == rpos && !g_aring->active[1]) || mic_ms() - since > VOICE_START_MS)) {
++            snd_pcm_channel_go(pcm, SND_PCM_CHANNEL_PLAYBACK); runs = 1; queued = 0;
++        }
+         if (w - rpos > ARING_CH) rpos = w - ARING_CH / 2;               /* fell behind */
+         if (g_speech_want != 2) {                                       /* mic connection up: FABNavi inaudible */
+             if (g_speech_want == 1) { rpos = w; g_play_rpos = rpos; }   /* drop the listening beep */
+@@ -176,7 +187,7 @@
+         if (mic_ms() - g_voice_route_ms < VOICE_ROUTE_MS && !(g_voice_gate && mic_ms() - g_voice_conn_ms >= 100u)) {   /* settling */
+             g_play_prefill_ms = mic_ms(); usleep(10000); continue;
+         }
+-        if (g_play_prefill && w - rpos < VOICE_PREFILL && g_aring->active[1] && mic_ms() - g_play_prefill_ms < 600) {
++        if (g_play_prefill && w - rpos < VOICE_PREFILL && g_aring->active[1] && mic_ms() - g_play_prefill_ms < 800) {
+             usleep(10000); continue;
+         }
+         g_play_prefill = 0;
+@@ -187,13 +198,15 @@
+                 rpos = w; g_play_rpos = rpos;
+                 if (pcm_write_all(pcm, fd, buf, frag, &xruns, &ready)) errs++;
+                 g_last_play_ms = mic_ms(); played += k;
++                VOICE_QUEUED();
+             }
+             if (w == rpos && mic_ms() - g_last_play_ms > 700) { g_play_prefill = 1; g_play_prefill_ms = mic_ms(); }
+             usleep(10000); continue;
+         }
+         for (i = 0; i < (unsigned)frag; i++) buf[i] = d[(rpos + i) & (ARING_CH - 1)];
+         rpos += frag; g_play_rpos = rpos;
+-        if (pcm_write_all(pcm, fd, buf, frag, &xruns, &ready)) {               /* 1 s without taking data */
++        i = xruns; if (last_write && mic_ms() - last_write > 1000) i = ~0u;      /* a new answer: dry in between is as it should be */
++        k = mic_ms(); if (pcm_write_all(pcm, fd, buf, frag, &xruns, &ready)) {               /* 1 s without taking data */
+             errs++;
+             if (errs <= 3 || errs % 50 == 0)
+                 if (g_mic_lg) g_mic_lg("voice: device takes no data for 1 s (status %d, error %d)",
+@@ -201,9 +214,13 @@
+             snd_pcm_plugin_flush(pcm, SND_PCM_CHANNEL_PLAYBACK); snd_pcm_plugin_prepare(pcm, SND_PCM_CHANNEL_PLAYBACK);
+         }
+         g_last_play_ms = mic_ms(); played += frag;
++        VOICE_QUEUED();
++        if (i != ~0u && xruns != (int)i && dry++ < 40 && g_mic_lg)
++            g_mic_lg("voice: ran dry, %u ms after the last block; %u ms of sound waiting, the write took %u ms", k - last_write, (w - rpos) / 32, g_last_play_ms - k);
+         if (last_write && g_last_play_ms - last_write > max_pause) max_pause = g_last_play_ms - last_write;
+         last_write = g_last_play_ms;
+     }
++    if (!runs && queued) snd_pcm_channel_go(pcm, SND_PCM_CHANNEL_PLAYBACK);
+     pcm_drain_close(pcm);
+     if (g_mic_lg) g_mic_lg("voice: stopped, %u bytes played, %d write errors, %d underruns, ready=%d write_gap_ms=%u", played, errs, xruns, ready, max_pause);
+     g_play_alive = 0;

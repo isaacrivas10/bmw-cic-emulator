@@ -25,6 +25,7 @@
  *      file, then republishes; the supervisor then acknowledges the choice).  Both run in the app directory, 10 s cap each.
  *      refresh=apps in app.conf (opt-in; the status app): `PROGRAM --settings` runs again, while the app is not running, after
  *      every scan that changed the app list or an app's DISABLE file, so settings that describe the other apps stay current.
+ *      A switch that changed (DISABLE, BOOT, the kill switch), whoever changed it, is put on the disk at once (/bin/sync).
  *   5. extra daemons: svc=NAME:CMD lines, respawned like sshd.
  *   6. heartbeat in the shared memory (sup_beat, sup_pid) and logs with a size cap (BASE/log/cicsup.log, one rotation; the service
  *      and app logs the same).  console=DEVICE in cicsup.conf: the supervisor's lines and the apps' output also/instead go there.
@@ -155,6 +156,15 @@ static pid_t start(Svc *s, const char *logname) {
     if (p > 0) { s->pid = p; s->started = now_ms(); logf_("%s: started pid %d: %s", s->name, p, s->cmd); }
     else logf_("%s: spawn failed errno %d", s->name, errno);
     return p;
+}
+/* a switch of the user goes from the disk's cache onto the disk now, not some seconds later: the car may be switched off at any moment.
+ * Not waited for: the main loop collects the child */
+static void save_now(const char *what) {
+    char *av[] = { "/bin/sync", 0 }; int fds[3]; struct inheritance inh; pid_t p;
+    fds[0] = fds[1] = fds[2] = open("/dev/null", O_RDWR);
+    memset(&inh, 0, sizeof inh); p = spawn(av[0], 3, fds, &inh, av, environ);
+    if (fds[0] >= 0) close(fds[0]);
+    if (p > 0) logf_("%s: saved", what); else logf_("%s: not saved: spawn failed errno %d", what, errno);
 }
 static void backoff(Svc *s) {
     long ran = now_ms() - s->started, d;
@@ -459,7 +469,7 @@ static void boot_start(int i) {
 }
 static void scan_apps(void) {
     static int scanned;                    /* the first scan is the boot: only then start=boot apps are started */
-    DIR *d = opendir(APPSDIR); struct dirent *e; int seen[CICAPPS_MAX] = { 0 }, ran[CICAPPS_MAX] = { 0 }, todo[CICAPPS_MAX] = { 0 }, i, changed = 0, n = 0;
+    DIR *d = opendir(APPSDIR); struct dirent *e; int seen[CICAPPS_MAX] = { 0 }, ran[CICAPPS_MAX] = { 0 }, todo[CICAPPS_MAX] = { 0 }, i, changed = 0, n = 0, switched = 0;
     while (d && (e = readdir(d))) {
         char dir[256], conf[300], dis[300]; struct stat st; int f = -1, dz, bt;
         if (!valid_name(e->d_name)) continue;
@@ -472,6 +482,7 @@ static void scan_apps(void) {
         snprintf(dis, sizeof dis, "%s/DISABLE", dir); dz = exists(dis);
         snprintf(dis, sizeof dis, "%s/BOOT", dir); bt = exists(dis);
         if (apps[f].used && apps[f].mtime == st.st_mtime && apps[f].size == st.st_size && apps[f].disabled == dz && apps[f].boot == bt) continue;
+        if (apps[f].used && (apps[f].disabled != dz || apps[f].boot != bt)) switched = 1;
         if (!apps[f].used) { memset(&apps[f], 0, sizeof apps[f]); apps[f].used = 1; snprintf(apps[f].name, sizeof apps[f].name, "%s", e->d_name); }
         snprintf(apps[f].dir, sizeof apps[f].dir, "%s", dir);
         apps[f].mtime = st.st_mtime; apps[f].size = st.st_size; apps[f].disabled = dz; apps[f].boot = bt;
@@ -485,6 +496,7 @@ static void scan_apps(void) {
         todo[f] = 1;
     }
     if (d) closedir(d);
+    if (switched) save_now("switch of an app");
     /* the boot: the apps that start by themselves come first (the disk is slow while the CIC starts); they declare their own settings */
     if (!scanned && shm) for (i = 0; i < CICAPPS_MAX; i++) if (todo[i] && apps[i].keep_up && apps[i].pid <= 0) boot_start(i);
     scanned = 1;
@@ -627,7 +639,7 @@ int main(int argc, char **argv) {
         if (shm) { shm->sup_beat++; shm->sup_pid = getpid(); }
         if (t - t_sec >= 1000) {
             t_sec = t;
-            if (disabled()) { stop_all("DISABLE appeared"); logf_("EXIT (kill switch)"); break; }
+            if (disabled()) { save_now("kill switch"); stop_all("DISABLE appeared"); logf_("EXIT (kill switch)"); break; }
             if (SSH_ON && t - t_pool >= 10000) { t_pool = t; pools_left = next_pool(pool, sizeof pool); }
             state_write();
         }

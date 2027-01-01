@@ -1,4 +1,4 @@
-"""The platform's status app (car/apps/status), without the phone (`cic run --enable-apps`: aa, car, doom, example, hud, status).
+"""The platform's status app (car/apps/status), without the phone (`cic run --enable-apps`: aa, bt, car, doom, example, hud, status, wifi).
 Its page before any Open (the supervisor publishes its rows: every other app's on/off, uninstall, the kill switch) -> Example Off
 pressed before any Open (the supervisor stores it: apps/example/DISABLE, the example becomes "not available") -> Open: its screen with
 the versions, supervisor, sshd, kill switch, apps, log, the uninstall commands -> MENU, back to its page -> Example On (the running app
@@ -26,8 +26,10 @@ def run(t: Test) -> int:
     doom = not t.skip('doom', 'Doom in the status app\'s rows, screen and uninstall choice')
     hud = not t.skip('hud', 'the head-up display app in the status app\'s rows, screen and uninstall choice')
     car = not t.skip('car', 'the Car app in the status app\'s rows, screen and uninstall choice')
-    others = ['aa'] * aa + ['car'] * car + ['doom'] * doom + ['example'] + ['hud'] * hud  # the apps the status app lists, in row (slot) order
-    titles = {'aa': 'Android Auto', 'car': 'Car', 'doom': 'Doom', 'example': 'Example', 'hud': 'Head-up display'}
+    bt = not t.skip('bt', 'the Bluetooth app in the status app\'s rows, screen and uninstall choice')
+    wifi = not t.skip('wifi', 'the Wi-Fi app in the status app\'s rows, screen and uninstall choice')
+    others = ['aa'] * aa + ['bt'] * bt + ['car'] * car + ['doom'] * doom + ['example'] + ['hud'] * hud + ['wifi'] * wifi  # the apps the status app lists, in row (slot) order
+    titles = {'aa': 'Android Auto', 'bt': 'Bluetooth', 'wifi': 'Wi-Fi', 'car': 'Car', 'doom': 'Doom', 'example': 'Example', 'hud': 'Head-up display'}
     n_apps, ex_row = len(others), others.index('example')  # rows: the apps, then uninstall, confirm, kill switch
     kept = [n for n in others if n != 'example']  # what is left beside status after the example's uninstall
     with t.emu(enable_apps=True) as e:
@@ -63,7 +65,8 @@ def run(t: Test) -> int:
         e.to_app('status', 'status')
         k = int(re.match(r'slot (\d+)', st).group(1))
         L = shim()
-        rows = ['SHIM %s: On %d' % (titles[n], i) for i, n in enumerate(others)] + [
+        on = lambda n: 'Off' if n == 'wifi' else 'On'  # an app without a page: Off or "Starts at boot"
+        rows = ['SHIM %s: %s %d' % (titles[n], on(n), i) for i, n in enumerate(others)] + [
             'SHIM Uninstall app: - %d' % n_apps, 'SHIM Remove chosen app?: No %d' % (n_apps + 1), 'SHIM Kill switch (all): Off %d' % (n_apps + 2)]
         page = e.shot('status-0-page')
         t.C('its page: "Open Status", the other apps On, "Uninstall app: -", "Remove chosen app?: No", "Kill switch (all): Off"',
@@ -119,10 +122,11 @@ def run(t: Test) -> int:
         L = press(ex_row, n_apps + 3)
         c.wait_line('STATUS SET example on', 30, mk)
         c.wait_line('app example: declared in slot', 30, mk)
+        saved = c.wait_line('switch of an app: saved', 10, mk)
         p = probe()
         dz = sh('/mnt/EFS_RO/bin/ls %s/apps/example/DISABLE 2>&1' % B)
-        t.C('Example On pressed while the app runs: the app removed apps/example/DISABLE, the example is startable again (state 0)',
-            'SHIM setting %d -> 0' % ex_row in L and 'SHIM Example: On %d' % ex_row in L and 'No such file' in dz and ' state=0 ' in sline(p, 'example'),
+        t.C('Example On pressed while the app runs: the app removed apps/example/DISABLE, the supervisor saves it, the example is startable again (state 0)',
+            saved and 'SHIM setting %d -> 0' % ex_row in L and 'SHIM Example: On %d' % ex_row in L and 'No such file' in dz and ' state=0 ' in sline(p, 'example'),
             ' | '.join(c.lines('STATUS SET', mk)[-1:] + [sline(p, 'example')[:70]]))
         # ---- uninstall the example: choose it, confirm ----
         n0, mk = len(shim()), c.console_mark()
@@ -143,7 +147,7 @@ def run(t: Test) -> int:
             time.sleep(1)
         t.C('uninstall from the page: "Uninstall app: example", "Remove chosen app?: Yes" -> app.sh uninstall example (its kill switch, '
             'rm apps/example), the slot is freed, the other apps untouched', chosen and 'SHIM setting %d -> 1' % (n_apps + 1) in L and started and removed
-            and 'name="example"' not in p and all('name="%s"' % n in p for n in kept) and sorted(x for x in ls.split() if x not in ('.', '..')) == kept + ['status']
+            and 'name="example"' not in p and all('name="%s"' % n in p for n in kept) and sorted(x for x in ls.split() if x not in ('.', '..')) == sorted(kept + ['status'])
             and '== done: example removed (no flash write)' in applog, ' | '.join(c.lines('STATUS', mk)[-3:]))
         n0 = len(shim())
         c.key('MENU')
@@ -152,7 +156,7 @@ def run(t: Test) -> int:
         L = shim()[n0:]
         e.shot('status-2-after-uninstall')
         t.C('the page follows: the other apps On, "Uninstall app: -", no example row; the status app is never offered for removal',
-            all('SHIM %s: On %d' % (titles[n], i) in L for i, n in enumerate(kept)) and 'SHIM Uninstall app: - %d' % len(kept) in L
+            all('SHIM %s: %s %d' % (titles[n], on(n), i) in L for i, n in enumerate(kept)) and 'SHIM Uninstall app: - %d' % len(kept) in L
             and 'SHIM Kill switch (all): Off %d' % (len(kept) + 2) in L
             and not any('Example' in l for l in L) and not any(re.match(r'SHIM Status: (On|Off) \d', l) for l in L),
             ' | '.join(L[-8:]))

@@ -8,11 +8,12 @@
 #   naaroute             route module (car/apps/aa/notes/route-module.md)
 #                        + naaroute.{imports,dis,strings,relplt} for car/apps/aa/audit_route.py
 #   libcicaa.so          libcicaa at $LIB_REV (third_party/bmw-cic-androidauto, PolyForm Noncommercial), extracted to build/lib/, AAP_DIR
-#                        re-pointed to the app directory by include/aap_paths.h.  Eight changes: nav-guidance.patch (the phone's
+#                        re-pointed to the app directory by include/aap_paths.h.  Ten changes: wireless.patch with aa_net.c (a phone on the CIC's
+#                        own Wi-Fi, beside the cable), nav-guidance.patch (the phone's
 #                        navigation for the hud app), its session thread runs at priority 10
 #                        at most (CLAUDE.md G2b), usb-reconnect.patch, session-recovery.patch, the UI width in HD, phone-status.patch
 #                        (the phone's telephone calls) with audio-offer.patch (speech output and microphone can be left out of what
-#                        the phone is offered), and the USB recovery that kills the car's io-usb is left out (its host-test stubs)
+#                        the phone is offered), voice-out.patch (the assistant's voice without breaks), and the USB recovery that kills the car's io-usb is left out (its host-test stubs)
 # There is one build of everything: the emulator runs the car's files.
 # mbedTLS: the AA repo's own submodule third_party/mbedtls (github.com/Mbed-TLS/mbedtls @ 068ff080); the AA repo's x509
 # UTC-offset patch is applied to a copy in build/patched/.  SH-4 QNX 6.3.2 SDK container; sources mounted read-only; link-only stubs
@@ -53,6 +54,7 @@ f=$B/lib/src/libcicaa/cicaa.c; one $f "sp.sched_priority = 11;"
 sed "s/sp.sched_priority = 11;/sp.sched_priority = 10;/" $f > $f.n && mv $f.n $f
 patch -s -p1 -d "$B/lib" < "$HERE/usb-reconnect.patch"
 patch -s -p1 -d "$B/lib" < "$HERE/session-recovery.patch"
+patch -s -p1 -d "$B/lib" < "$HERE/wireless.patch"
 patch -s -p1 -d "$B/lib" < "$HERE/nav-guidance.patch"
 # HD: the width of the phone's UI from video.txt (naad: the window of the screen mode), not always 1280
 f=$B/lib/src/libcicaa/aa_core.c; one $f "mw = 0; mh = 240; dpi = 180; vfile = g_video_topleft = 1;"; one $f 'a->lg("AA HD 1280x720/30 UI 1280x480 top 180dpi");'
@@ -60,6 +62,7 @@ sed -e 's/mw = 0; mh = 240; dpi = 180; vfile = g_video_topleft = 1;/if (!vfile) 
     -e 's/a->lg("AA HD 1280x720.30 UI 1280x480 top 180dpi");/a->lg("AA HD 1280x720\/30 UI %ux%u top %u dpi", 1280u - mw, 720u - mh, dpi);/' $f > $f.n && mv $f.n $f
 patch -s -p1 -d "$B/lib" < "$HERE/phone-status.patch"
 patch -s -p1 -d "$B/lib" < "$HERE/audio-offer.patch"
+patch -s -p1 -d "$B/lib" < "$HERE/voice-out.patch"
 f=$B/live/src/cicaalive/live.inc; one $f "r->rpos = r->wpos; r->want_idr = 1;"; one $f "r->rpos = (rp + (uint32_t)((sizeof h + h.len + 3) & ~3u)) % r->size;"
 sed -e "s/r->rpos = r->wpos; r->want_idr = 1;/& r->frames_done = r->frames_in - r->frames_drop;/" \
     -e "s/r->rpos = r->wpos; waiting_idr = 1;/& r->frames_done = r->frames_in - r->frames_drop;/" \
@@ -95,10 +98,11 @@ for f in /mb/library/*.c; do
   if [ ! -f $o ] || [ $f -nt $o ] || [ /aa/libcicaa/cicaa_config.h -nt $o ] || [ -n "$O" ]; then $CC $F $O -c $f -o $o 2>>obj/mbedtls-warn.txt; fi
   objs="$objs $o"
 done
-for n in aa_core aa_usb_qnx cicaa aa_video aa_video_native; do $CC $F -c /aa/libcicaa/$n.c -o obj/naa_$n.o; done
+for n in aa_core aa_usb_qnx cicaa aa_video aa_video_native; do $CC $F -I/w -c /aa/libcicaa/$n.c -o obj/naa_$n.o; done
+$CC $F -I/w -c /w/aa_net.c -o obj/naa_aa_net.o
 $CC $F -U__QNXNTO__ -c /aa/libcicaa/aa_usb_recover.c -o obj/naa_aa_usb_recover.o
-N="obj/naa_aa_core.o obj/naa_cicaa.o obj/naa_aa_video.o obj/naa_aa_video_native.o obj/naa_aa_usb_recover.o"
-$CC -m4 -ml -shared -Wl,-z,defs -Wl,-soname,libcicaa.so -o libcicaa.so $objs $N obj/naa_aa_usb_qnx.o -lusbdi -lasound -lgcc -lc
+N="obj/naa_aa_net.o obj/naa_aa_core.o obj/naa_cicaa.o obj/naa_aa_video.o obj/naa_aa_video_native.o obj/naa_aa_usb_recover.o"
+$CC -m4 -ml -shared -Wl,-z,defs -Wl,-soname,libcicaa.so -o libcicaa.so $objs $N obj/naa_aa_usb_qnx.o -lusbdi -lasound -lsocket -lgcc -lc
 ntosh-strip --strip-unneeded libcicaa.so
 echo "mbedTLS warnings (not shown): $(grep -c warning obj/mbedtls-warn.txt || true)"
 # ---- naad, naaroute ----
@@ -125,11 +129,12 @@ for b in naaroute; do          # audit inputs (car/apps/aa/audit_route.py), from
   $X-strings -a $b > $b.strings
   $X-readelf -r $b > $b.relplt
 done
-$X-strip naad cicaalive dspload naaroute cicaalive_hd cpldspload dspload_hd
+$X-gcc -m4 -O2 -Wall -std=gnu99 -D_QNX_SOURCE -o aabt ../aabt.c -lgcc $L -lsocket
+$X-strip naad aabt cicaalive dspload naaroute cicaalive_hd cpldspload dspload_hd
 $X-readelf -d naad | grep NEEDED
-ls -l naad cicaalive dspload naaroute libcicaa.so
+ls -l naad aabt cicaalive dspload naaroute libcicaa.so
 '
-python3 -I "$CAR_PLATFORM/audit_helpers.py" "$B"/naad "$B"/cicaalive "$B"/dspload "$B"/naaroute "$B"/libcicaa.so "$B"/cicaalive_hd "$B"/cpldspload "$B"/dspload_hd > "$B/audit_helpers.txt" || { cat "$B/audit_helpers.txt"; exit 1; }
+python3 -I "$CAR_PLATFORM/audit_helpers.py" "$B"/naad "$B"/aabt "$B"/cicaalive "$B"/dspload "$B"/naaroute "$B"/libcicaa.so "$B"/cicaalive_hd "$B"/cpldspload "$B"/dspload_hd > "$B/audit_helpers.txt" || { cat "$B/audit_helpers.txt"; exit 1; }
 python3 -I "$HERE/audit_route.py" > "$B/audit_route.txt" || { grep -E "^FAIL|^AUDIT" "$B/audit_route.txt"; exit 1; }
 echo "aa build ok (audits PASS)"
 : > "$HERE/build/.ok"
