@@ -812,6 +812,19 @@ static void mrp_cmd(int reply)                           /* mrq (reply 0) | mrp 
     }
     pthread_mutex_unlock(&g_mstmx);
 }
+/* the clock: every second the value a new subscriber gets, sent as often as in the car.  While a car's own comes (mirror) this one is quiet */
+#include "../clock.h"
+static long g_carclock = -1;
+static void *thr_clock(void *arg)
+{
+    unsigned char v[11]; unsigned t, sent = 0; (void)arg;
+    for (;; usleep(200000)) {
+        if (g_carclock >= 0 && now_ms() - g_carclock < 60000) continue;
+        if (!(t = clock_message(v))) return NULL;
+        mst_store(0xE0, 0, 0x515, v, sizeof v);
+        if (t / CLOCK_EVERY != sent) { sent = t / CLOCK_EVERY; send_tel(0xE0, 0, 0x515, 0xC, v, sizeof v); }
+    }
+}
 static void mirror_cmd(const char *w)                    /* w = mst | mss | mdump; the rest of the line via strtok(NULL) */
 {
     unsigned char p[MST_PL]; unsigned v[4] = { 0, 0, 0, 0xC }, n, i, k = !strcmp(w, "mst") ? 4 : 3; char *t;
@@ -830,6 +843,7 @@ static void mirror_cmd(const char *w)                    /* w = mst | mss | mdum
     if (k == 3) v[3] = 0xC;
     t = strtok(NULL, " \t\r\n");
     n = mst_hex(t, p, sizeof p);
+    if (v[0] == 0xE0 && v[2] == 0x515) g_carclock = now_ms();
     if (v[3] == 0xC) mst_store(v[0] & 255, v[1] & 255, v[2] & 0xFFFF, p, n);
     if (k == 4) { send_tel(v[0] & 255, v[1] & 255, v[2] & 0xFFFF, v[3] & 15, p, n); g_mst_fwd++; }
 }
@@ -1210,6 +1224,7 @@ int main(int argc, char **argv)
     if (pthread_create(&t1, NULL, thr_in, cin) || pthread_create(&t2, NULL, thr_out, cout)) { logf_("MTP err pthread_create\n"); return 1; }
     if (g_injfile) { pthread_t t3; pthread_create(&t3, NULL, thr_inj, NULL); logf_("MTP cfg inject file %s\n", g_injfile); }
     if (coding) cbx_start(coding);
+    { pthread_t t5; pthread_create(&t5, NULL, thr_clock, NULL); }
     if (g_wd_tick) {                                                           /* -W: HMI watchdog model */
         pthread_t t4;
         logf_("MTP cfg watchdog model: tick %u ms, WDTimer %u ms, flag %s\n", g_wd_tick, g_wd_grace, g_wd_flag);

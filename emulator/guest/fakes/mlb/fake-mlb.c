@@ -11,7 +11,7 @@
  * With an emulated CIC beside it (most-link.h) that one speaks for itself: what the Combox's own groups send to the CIC goes there, and its
  * messages come to BMW_MAIN.
  * Start values: the VALUES file, per line "FKT HEX", "01.FKT HEX" for the NetBlock, "HAS HEX" for a device's address, group and instance,
- * "TELL GROUP INSTANCE FKT HEX" for a value of the CIC's.  Everything that passes is printed on stdout.
+ * "TELL GROUP INSTANCE FKT HEX" for a value of the CIC's, "TELL GROUP INSTANCE FKT clock" for the time (clock.h).  Everything that passes is printed on stdout.
  * To try a message: echo "HEX" > /dev/mlb/say gives BMW_MAIN these bytes.
  * usage: fake-mlb VALUES */
 #include <stdio.h>
@@ -25,6 +25,7 @@
 #include <sys/dispatch.h>
 #include <sys/neutrino.h>
 #include "../most-link.h"
+#include "../clock.h"
 #define N 11
 #define QN 64
 #define MAX 2048
@@ -74,8 +75,21 @@ static void registry(int group, int inst)                                       
     if (!n) { v[0] = 7; v[1] = group; most(0x100, 2, 1, 0xa01, 15, v, 2); return; }        /* not available */
     most(0x100, 2, 1, 0xa01, 12, v, n);
 }
-static struct { int group, inst, fkt, n; unsigned char v[64]; } T[32]; static int nt;                    /* what the CIC reports: TELL */
-static void tell(int group, int inst, int fkt) { int i; for (i = 0; i < nt; i++) if (T[i].group == group && T[i].inst == inst && T[i].fkt == fkt) most(0x100, group, inst, fkt, 12, T[i].v, T[i].n); }
+static struct { int group, inst, fkt, n, clock, wanted; unsigned char v[64]; } T[32]; static int nt;                    /* what the CIC reports: TELL */
+static void tell(int group, int inst, int fkt)
+{
+    int i;
+    for (i = 0; i < nt; i++) if (T[i].group == group && T[i].inst == inst && T[i].fkt == fkt) {
+        if (T[i].clock) { if (!clock_message(T[i].v)) return; T[i].n = 11; T[i].wanted = 1; }
+        most(0x100, group, inst, fkt, 12, T[i].v, T[i].n);
+    }
+}
+static int tick(message_context_t *c, int code, unsigned flags, void *h)        /* every second: the time, to whom has subscribed to it */
+{
+    static unsigned sent; unsigned char v[11]; unsigned t = clock_message(v) / CLOCK_EVERY; int i;
+    if (t != sent) for (i = 0; i < nt; i++) if (T[i].wanted) tell(T[i].group, T[i].inst, T[i].fkt);
+    sent = t; return 0;
+}
 static int is_own(int group, int inst) { int i; for (i = 0; i < ng; i++) if (G[i].v[0] == 1 && G[i].v[1] == 1 && G[i].v[2] == group && G[i].v[3] == inst) return 1; return 0; }
 static void groups(void)                                                         /* tell the CIC which groups the Combox has */
 {
@@ -117,7 +131,7 @@ static void values(const char *file)
     char l[256], hex[200]; int k, nb; unsigned f; FILE *p = file ? fopen(file, "r") : 0;
     while (p && fgets(l, sizeof l, p)) {
         if (!strncmp(l, "HAS ", 4)) { if (ng < 64 && unhex(l + 4, G[ng].v) == 4) ng++; continue; }
-        if (!strncmp(l, "TELL ", 5)) { if (nt < 32 && sscanf(l + 5, "%x %x %x %199s", &T[nt].group, &T[nt].inst, &T[nt].fkt, hex) == 4) { T[nt].n = unhex(hex, T[nt].v); nt++; } continue; }
+        if (!strncmp(l, "TELL ", 5)) { if (nt < 32 && sscanf(l + 5, "%x %x %x %199s", &T[nt].group, &T[nt].inst, &T[nt].fkt, hex) == 4) { T[nt].clock = !strcmp(hex, "clock"); T[nt].n = unhex(hex, T[nt].v); nt++; } continue; }
         nb = strncmp(l, "01.", 3) ? 0 : 3;
         if (*l != '#' && sscanf(l + nb, "%x %199s", &f, hex) == 2 && (k = function(f + (nb ? NETBLOCK : 0), 1)) >= 0) F[k].n = unhex(hex, F[k].v);
     }
@@ -241,6 +255,8 @@ int main(int argc, char **argv)
         if (resmgr_attach(dp, &ra, p, _FTYPE_ANY, 0, &cf, &io, &D[i].at) < 0) { perror(p); return 1; }
     }
     { struct sigevent e; coid = message_connect(dp, MSG_FLAG_SIDE_CHANNEL); SIGEV_PULSE_INIT(&e, coid, 10, pulse_attach(dp, MSG_FLAG_ALLOC_PULSE, 0, ready, 0), 0); timer_create(CLOCK_MONOTONIC, &e, &clockid); }
+    { struct sigevent e; timer_t t; struct itimerspec every = { { 1, 0 }, { 1, 0 } };
+      SIGEV_PULSE_INIT(&e, coid, 10, pulse_attach(dp, MSG_FLAG_ALLOC_PULSE, 0, tick, 0), 0); timer_create(CLOCK_MONOTONIC, &e, &t); timer_settime(t, 0, &every, 0); }
     if (!link_open()) {                                          /* a CIC beside it: look every 5 ms */
         struct sigevent e; timer_t t; struct itimerspec every = { { 0, 5000000 }, { 0, 5000000 } };
         SIGEV_PULSE_INIT(&e, coid, 10, pulse_attach(dp, MSG_FLAG_ALLOC_PULSE, 0, poll_link, 0), 0); timer_create(CLOCK_MONOTONIC, &e, &t); timer_settime(t, 0, &every, 0);

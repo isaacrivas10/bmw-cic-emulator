@@ -76,6 +76,7 @@ class Qemu:
                 if window else ['-display', 'none'])
         cmd = [qemu_bin, '-M', 'r2d', '-cpu', 'sh7785', '-monitor', 'none', '-qmp', 'unix:%s,server,nowait' % self.qmp_path,
                '-serial', 'unix:%s,server,nowait' % self.key_path, '-serial', 'stdio',
+               '-rtc', 'base=localtime',             # the clock in the car (guest/fakes/clock.h)
                '-device', 'loader,file=%s,addr=0x08010000,force-raw=on' % ifs, '-device', 'loader,addr=%s,cpu-num=0' % ifs_entry(ifs),
                '-d', 'guest_errors,unimp', '-D', os.path.join(out, 'qemu.log')] + disp + (self.sound(window) if sound is None else sound) + list(extra)
         self.q = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

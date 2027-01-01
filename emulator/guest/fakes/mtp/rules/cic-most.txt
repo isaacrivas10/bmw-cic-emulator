@@ -38,3 +38,7 @@ set E1 00 410 411 02 02 P0 P1
 # audio ConnectionMaster 03.00: grants every sound connection it is asked for and lists it (model in fake-mtp.c, from the car recording
 # private/captures/cic7331-seq.log); HmiMain asks on behalf of an app, e.g. 0x2E = the microphone (car/platform/shim.cpp, CONN_MIC)
 cm 03 00
+
+# units of measure 10.01, as in the car recording of 2026-12-24; the HMI shows no time and no date before it has them (222, PROVEN-EMU)
+stat 10 01 202 00 00 02 01 01 04 01 01 03
+stat 10 01 222 00 00 02 01 01 04 01 01 03

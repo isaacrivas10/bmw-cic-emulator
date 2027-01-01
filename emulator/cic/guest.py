@@ -365,7 +365,8 @@ class Guest(Qemu):
             return
         self.nm_prepared = True
         ent = [(0xE5, 1), (0xE5, 0xF), (0xE5, 2), (5, 0), (0xD1, 2), (0xC9, 0), (0xCF, 1), (0x10, 1), (0x6F, 1), (0x82, 0), (0xE1, 0),
-               (3, 0), (0x50, 2)]              # audio ConnectionMaster, phone module (Combox): asked for connections, accept, hang up
+               (3, 0), (0x50, 2),              # audio ConnectionMaster, phone module (Combox): asked for connections, accept, hang up
+               (0xE0, 0)]                       # instrument cluster: the clock
         if self.shadow:                               # HmiMain only asks devices the registry lists
             ent += [x for x in shadow_feature.module().CAR_FBLOCKS if x not in ent]
         pl = b''.join(bytes([0x01, i + 1, fb, inst]) for i, (fb, inst) in enumerate(ent))

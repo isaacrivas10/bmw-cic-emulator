@@ -1,8 +1,9 @@
 """The Combox beside the CIC (emulator/combox.py, features/combox.py) and a phone, used as in the car: every step is a turn or press of the
 controller in BMW's own menus, and what the simulated phone has seen says whether it arrived.  Bluetooth on, pairing with the passkey, an
-incoming call heard, accepted and ended, a number dialled, also from the phone book and the lists of calls, Bluetooth music switched on and played.  The Combox's sound goes to a file here."""
+incoming call heard, accepted and ended, in the list with its time, a number dialled, also from the phone book and the lists of calls, Bluetooth music switched on and played.  The Combox's sound goes to a file here."""
 import math
 import os
+import re
 import shutil
 import struct
 import time
@@ -76,6 +77,7 @@ def run(t: Test) -> int:
         e.shot('functions')
         e.nav('rot+2 fire w4')                                    # "Functions of the device: Telephone, Audio": OK
         before = e.shot('connected')
+        rang = time.time()
         c.send('phone ring ' + CALLER, 20)
         time.sleep(3)
         ringing = e.shot('ringing')
@@ -124,6 +126,13 @@ def run(t: Test) -> int:
             c.key('fire')
             t.C('%s: the entry chosen there is dialled' % name, seen[-2:] == ['dialled: ' + number, 'call'] and phone('call ended')[-1] == 'call ended', str(seen))
             time.sleep(6)
+        # the clock: the computer's, in what the CIC's instrument cluster last said and in the Combox's list of calls received
+        now, log = time.time(), c.sh('cat /dev/shmem/mtp.log', 300)
+        told, calls = (re.findall('MTP out .*hex=.{12}%s0c00(\\w+)' % what, log)[-1:] for what in ('e0000515', '51010c6a'))
+        hour, minute = list(bytes.fromhex(told[0]))[3:5] if told else (0, 0)
+        t.C("the CIC's clock is the computer's", bool(told) and (time.localtime(now).tm_hour * 60 + time.localtime(now).tm_min - hour * 60 - minute) % 1440 <= 1, '%02d:%02d' % (hour, minute))
+        t.C('the call received has its date and time', bool(calls) and any(time.strftime('\2%d.%m.%y\0\2%H:%M\0', time.localtime(rang + s)).encode().hex() in calls[0] for s in (0, 60)),
+            str(bytes.fromhex(calls[0])) if calls else 'no list')
         e.main_menu()
         e.nav('fire w2 left rot-8 rot+2 fire w2')            # CD/Multimedia, External devices
         e.shot('external-devices')

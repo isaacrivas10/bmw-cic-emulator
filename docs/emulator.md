@@ -110,6 +110,7 @@ Replaced, because the hardware or the other control units are absent:
 | display | QEMU SM501 model plus the guest driver `devg-qsm501` | host layer compositor, video overlay, car video chain model (deinterlace, capture) |
 | iDrive controller (ch4) | `fake-ch4` | keys arrive on a serial channel from the window or `cic ctl`; a recording can be replayed |
 | MOST/MTP side (other control units) | `fake-mtp` | startup queue, rule files for devices outside the unit (settings values), heartbeat watchdog, an inject file; the CIC's own phone book, from the contacts of the Combox |
+| the car's clock (instrument cluster) | QEMU (patch 0050), `fake-mtp`, `fake-mlb` | the computer's local time and date, for the CIC and the Combox; `--:--` on the CIC means that QEMU was built before this patch: `cic qemu build` |
 | OTF trace agent | `fake-otf` | accepts and logs trace writes |
 | coding store | `fake-eeprom` | serves `/dev/eeprom/Coding/...` from files generated from the profile's coding; writes are dropped and logged |
 | video capture | `devg-qsm501` | the I2C and capture functions the car's own `dev-videoctrl` calls; its video decoder chip is a register stand-in |

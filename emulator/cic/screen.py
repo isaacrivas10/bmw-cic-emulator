@@ -52,15 +52,15 @@ def rdiff(p1: str, p2: str, box=None, tol: int = 40) -> int:
 
 
 def pdiff_hdr(p1: str, p2: str) -> int:
-    """pdiff without the right status panel's title band (x >= 840, y < 56): the HMI re-lays that title out after a submenu visit
-    ('Entertainment details' becomes 'Entertainment d...' with the US coding)"""
+    """pdiff without the status box and what is right of it (x >= 750, y < 56): the clock runs there, and the HMI re-lays the right panel's
+    title out after a submenu visit ('Entertainment details' becomes 'Entertainment d...' with the US coding)"""
     w, h, a = read_ppm(p1)
     w2, h2, b = read_ppm(p2)
     if (w, h) != (w2, h2):
         return -1
     n = 0
     for y in range(h):
-        x1 = 840 if y < 56 else w
+        x1 = 750 if y < 56 else w
         for x in range(x1):
             i = (y * w + x) * 3
             if a[i:i + 3] != b[i:i + 3]:

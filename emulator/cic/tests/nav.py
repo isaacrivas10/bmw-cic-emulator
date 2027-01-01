@@ -1,10 +1,10 @@
 """Navigation (no map data): its start screen must draw cleanly and leave the renderer intact.  Opens it from the main menu (rotate to
-row 3, press), samples frames while it opens, BACK, and repeats; the menu frame after every BACK must be identical."""
+row 3, press), samples frames while it opens, BACK, and repeats; the menu frame after every BACK must be identical (but for the clock)."""
 import re
 import shutil
 import time
 
-from ..screen import garbage, nonblack, pdiff, sel_row
+from ..screen import garbage, nonblack, pdiff, pdiff_hdr, sel_row
 from .harness import Test
 
 ROUNDS, WAIT = 4, 25            # rounds, s of frame sampling per round
@@ -40,8 +40,8 @@ def run(t: Test) -> int:
             if ref is None:
                 ref = pb
             else:
-                db = pdiff(ref, pb)
-                t.C('round %d: menu frame after BACK identical to round 0' % k, db == 0, 'diff %d px, row %s' % (db, sel_row(pb)))
+                db = pdiff_hdr(ref, pb)
+                t.C('round %d: menu frame after BACK identical to round 0, status box aside' % k, db == 0, 'diff %d px, row %s' % (db, sel_row(pb)))
             t.C('round %d: menu after BACK clean' % k, garbage(pb) == 0 and sel_row(pb) == 3, 'garbage %d px, row %s' % (garbage(pb), sel_row(pb)))
         t.C('no garbage-colour frame while Navigation is open', worst == 0, 'max %d px %s' % (worst, where))
         log = c.sh('cat /dev/shmem/qsm501.log', 300)

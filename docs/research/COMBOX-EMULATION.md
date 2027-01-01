@@ -57,7 +57,7 @@ and keeps it (`CGFSMPIMPhonebookActionHandler` in `CicHighEceUsaRoot`; HmiMain n
   log the contact book is one of the last parts to be ready, 34.5 s, after media and navigation.
 - **So `phonebook.h` in `fake-mtp` does that part** (user decision 2026-12-30: small, instead of the whole main program). BMW's Combox reads the phone's book and keeps the
   lists of calls; BMW's HMI shows them. Ours is only what is between them: loading, sorting, the windows on the lists, whose number it is.
-- PROVEN-EMU: contacts under Telephone, Phone book; choosing one dials it; names on the call pages; Redial and Received calls; 60 contacts scrolled through to the last.
+- PROVEN-EMU: contacts under Telephone, Phone book; choosing one dials it; names on the call pages; Redial and Received calls, these with their time ("The clock"); 60 contacts scrolled through to the last.
 - **Not there:** storing contacts on the CIC ("Edit entry", "New contact" open an empty page), a contact's address and picture, several numbers in one entry.
 
 **The lists** (PROVEN, recordings and emulator). A long list is a "mother array" read through windows: `090` 6 opens one (sender16, list16, 0, size16; answer D: sender16, window16), `092` 6 or 8 moves it
@@ -72,7 +72,7 @@ its kind (1 or 2), characters, 0.
 | CIC ED.01 | `C30` telephone | tag16, name, from, kind of number, number |
 | CIC ED.01 | `C10` contacts | tag16, 25 texts (1 the last name, 22 to 25 numbers), 4 kinds of number, a note, two addresses with position (HmiMain's decoder, 0x8c56198) |
 | CIC 51.01 | `405` dialled | as `400`, then 1 |
-| CIC 51.01 | `C6A` received | number16, name, number, 1, date, time, 1 answered or 0 missed (INFERRED) |
+| CIC 51.01 | `C6A` received | number16, name, number, 1, date, time, 1 answered or 0 missed (PROVEN-EMU 2026-12-31: the page shows an arrow or an x) |
 
 - 51.00 `C00` tells that a list has changed (event 2) or that there is none (1). 51.01 `D02` says how far the CIC has copied, per kind: 0 no phone, 3 at it, 5 done; without it the page stays at "Updating
   phone book...". ED.01 `C53` finds the name for a number (answer D: tag16 or FFFF, name, from).
@@ -80,6 +80,15 @@ its kind (1 or 2), characters, 0.
   (fields: HmiMain's decoder 0x8c5a4dc, its log text and `onResSpellMatch` 0x85557bc; the 1 and the last 0 INFERRED). With 6 matches or fewer the HMI goes to the list. The window has only the matches
   from then on, until the HMI sends an empty text, as it does when the search is left (INFERRED from that).
 - The HMI asks 51.01 and ED.01 only if the network master's registry has them, and for `C6A` only with the coding `PHONE_ALL_INC_CALLS_LIST` (HmiMain 0x84f0516; the car asks for it). The example car has it since 2026-12-30.
+
+**The clock** (2026-12-31). The time comes from the instrument cluster, E0.00 `515` (ShowTimeDate), for the CIC and the Combox alike; `emulator/guest/fakes/clock.h` is the cluster,
+its time the computer's (QEMU patch 0050).
+
+- The message (PROVEN, 528 of them in the car recordings, HmiMain's decoder 0x8be4e50): 00 00, `05`, hour, minute, second, day, `0F`, month, year16; what `05` and `0F` say is not known, they never
+  differ. The car sends it every 15 s and at every full minute.
+- The Combox asks the network master for E0, subscribes, and writes date and time into the lists `404` and `40A` itself: `31.12.26`, `00:27` (PROVEN-EMU).
+- The HMI shows a time only when the registry has E0.00 and the units of measure have come, 10.01 `222` (PROVEN-EMU; `202` alone is not enough). Ours are those of the car recording of 2026-12-24:
+  12 h, mm/dd/yyyy. Settings, Time/Date shows them, but choosing another format there sends nothing in the emulator; why was not looked into.
 
 **The packet channel** (MOST High, `/dev/io-net/mhp0`): the Combox sends every window of `450` there, even with one entry, and resets itself if it cannot
 (`NetServiceError: 15`, `WriteError MLB!`). `fake-mlb` now has it, for receiving. The protocol is copied from what `BMW_MAIN` itself answers when it is sent to (PROVEN-EMU). After the message's

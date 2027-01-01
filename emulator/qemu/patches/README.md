@@ -448,3 +448,10 @@ second, so it knows which entry `ldtlb` has just pushed out and does not say tha
 - The car's kernel reboots by starting the CPU's watchdog and waiting for it (`sysmgr_reboot`). QEMU ignored that and the guest hung. Starting it in
   watchdog mode now resets the machine at once; the count is not modelled. The write is still logged as before
   (`unimplemented on-chip write32 @0xffcc0004 = 0xa50000c0`), so that a program that watches `qemu.log` sees the reboot.
+
+## 0050 - the time of day (2026-12-31)
+
+`hw/sh4/cic-sound.c`. Plain `diff -u`; apply with `patch -p1`.
+- An addition, not in the car: 0x06BFF040, next to the volumes of 0043, reads as the time in seconds since 1970, as `-rtc` has it. `cic` starts QEMU with
+  `-rtc base=localtime`, so it is the computer's local time, also in a machine that comes from a snapshot. The emulated instrument cluster
+  (`guest/fakes/clock.h`) makes the car's clock of it. An older QEMU has 0 there; then the CIC shows `--:--`, as it did before.

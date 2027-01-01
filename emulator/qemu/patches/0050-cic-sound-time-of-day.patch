@@ -1,0 +1,42 @@
+--- a/hw/sh4/cic-sound.c	2026-12-31 00:22:02
++++ b/hw/sh4/cic-sound.c	2026-12-31 00:22:03
+@@ -25,7 +25,8 @@
+  * 4. The world outside, a chardev with the name "callsound" (emulator/combox_bt.py): for every sample the driver's voice has (16 bits) it answers with two,
+  *    the microphone and the other end of the call, all at 11025 Hz.  So this end's clock counts.  Without it both are silent.
+  *
+- * 5. An addition of the emulator, not in the car: 0x3ff000 + 4 * output is its volume, 0 to 0x10000, for the emulated amplifier.
++ * 5. Additions of the emulator, not in the car: 0x3ff000 + 4 * output is its volume, 0 to 0x10000, for the emulated amplifier.
++ *    0x3ff040: the time of day as -rtc has it, in seconds since 1970 (patch 0050), for the emulated instrument cluster.
+  *
+  * The FIFOs run on the machine's clock, not on the host's sound card, so the guest behaves the same without one.
+  */
+@@ -37,7 +38,9 @@
+ #include "qapi/error.h"
+ #include "qemu/audio.h"
+ #include "qemu/timer.h"
++#include "qemu/cutils.h"
+ #include "system/address-spaces.h"
++#include "system/rtc.h"
+ 
+ /* ---- the DMA controller ---- */
+ #define CHCR_DE     0x00000001
+@@ -161,6 +164,7 @@
+ #define SND_BASE    0x06800000
+ #define SND_SIZE    0x00400000
+ #define SND_AMP     0x003ff000
++#define SND_TIME    0x003ff040
+ #define OUTS        8
+ #define FIFO        8192                /* two of the largest blocks */
+ #define TICK_NS     (5 * SCALE_MS)      /* the longest time between two looks at the clock */
+@@ -398,6 +402,11 @@
+     SndState *s = opaque;
+     int i;
+ 
++    if (off == SND_TIME) {
++        struct tm now;
++        qemu_get_timedate(&now, 0);
++        return (uint32_t)mktimegm(&now);
++    }
+     if (off >= SND_AMP) {
+         i = (off - SND_AMP) >> 2;
+         return i < OUTS ? s->out[i].volume : 0;

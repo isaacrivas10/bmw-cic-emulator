@@ -339,6 +339,7 @@ def test() -> int:
         microphone = bt.phone.sound.microphone
         microphone.which, microphone.listen = 'test', listen
         bt.phone.sound.voice = tone(far, 0, 11025)                       # one second, over and over
+        seen['rang'] = time.time()
         bt.do(lambda phone: phone.ring(caller))
         time.sleep(3)
 
@@ -363,8 +364,8 @@ def test() -> int:
                     most((0x50, 2, 0x101, 2, b'\1')), 'sleep 1', most((0x50, 2, 0x103, 2, b'\1\2')), 'sleep 2',
                     most((0x50, 2, 0x255, 2, first_call)), talk, most((0x50, 2, 0x251, 2, first_call)), look,
                     most((0x50, 2, 0x250, 2, b'\1' + contact.encode() + b'\0')), end,
-                    # as the CIC reads the phone book: a window of 16 on the list 450
-                    most((0x51, 0, 0x090, 6, bytes.fromhex('01010450000010'))), 'sleep 1', pids, 'cat mlb.txt', 'sloginfo'], wait=9)
+                    # as the CIC reads the phone book: a window of 16 on the list 450; and the calls answered
+                    most((0x51, 0, 0x090, 6, bytes.fromhex('01010450000010')), (0x51, 0, 1, 0, b'\0\1\0')), 'sleep 1', pids, 'cat mlb.txt', 'sloginfo'], wait=9)
     if not text:
         return 1
 
@@ -394,6 +395,8 @@ def test() -> int:
                 events[6:] == ['dialled: ' + contact, 'call'] and cic(0x50, 2, 0x25A, 12, b'Ben Example'), str(events)),
                ('call states as in the car: ringing 1, call 2, none 0, dialling 3, call 2', [x for i, x in enumerate(states) if i == 0 or x != states[i - 1]] == [0, 1, 2, 0, 3, 2], str(states))]
     checks += [("the phone's contacts come over the packet channel, all in one message", 'MHP 51.00: 106 bytes' in text and 'WatchDogReset' not in text, ' '.join(re.findall('MHP.*', text)))]
+    checks += [('the call answered is in its list with date and time, the clock is the computer\'s', any(cic(0x51, 0, 0x404, 12, time.strftime('%d.%m.%y\0\1%H:%M', time.localtime(
+        seen.get('rang', 0) + s)).encode()) for s in (0, 60)), str([m[4] for m in to_cic if m[:3] == (0x51, 0, 0x404)]))]
     out = quarters(wav)
     first = next((i for i, (peak, hertz, _) in enumerate(out) if peak and abs(hertz - far) <= 4 and abs(peak - 6000) < 120), 0)
     voice, phone = out[first:first + 28], seen.get('heard', [])
