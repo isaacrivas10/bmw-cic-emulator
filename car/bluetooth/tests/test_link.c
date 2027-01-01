@@ -160,7 +160,9 @@ static void sound_cases(void)
     sound_asked(2); OK(last_op == 0x042a);                                      /* one is on its way already */
     sound_up(1, 0x34); OK(snd == 0x34 && !ended[s] && told(t, ""));
     bt_forget(&B, 0); pump(); OK(ended[s] && !ended[t]); left(0x34); left(0x0b); OK(snd == -1); bye(s); bye(t);
-    memset(B.phone, 0, sizeof B.phone); ready(); pairs(1, 0x0b); left(0x0b);
+    memset(B.phone, 0, sizeof B.phone); ready(); pairs(1, 0x0b); sent(0x0b, 200);
+    s = prog("sound 1\n"); sound_asked(1); sound_up(1, 0); OK(last_op == 0x0406 && !ended[s] && told(s, "") && snd == -1); bye(s);     /* 0 means "no sound" here: not taken */
+    left(0x0b);
     s = prog("sound 1\n"); OK(told(s, "") && !ended[s]);                       /* the phone is away: the program waits */
     bt_stop(&B); OK(!strncmp(got[s], "failed ", 7) && ended[s]);
 }
