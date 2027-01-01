@@ -42,6 +42,7 @@ struct wl_sta {
     uint64_t replay;                                       /* counter of our last handshake message */
     uint64_t tx_pn;                                        /* packet number of our last encrypted frame; never goes back */
     uint64_t rx_pn[17];                                    /* highest packet number accepted, per traffic class (16 = none) */
+    unsigned nth;                                          /* its last finished handshake was the nth of all: another number = it has joined again */
     uint8_t  hw;                                           /* the chip has its key */
     uint8_t  has_ip;                                       /* it asked for its address (DHCP) */
     struct { uint8_t used, id[8]; uint32_t t; } ip6[WL_NIP6];                              /* fe80::ID, as the device uses it (gate6.c) */

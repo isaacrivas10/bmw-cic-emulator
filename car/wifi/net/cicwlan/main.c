@@ -54,7 +54,7 @@ static struct {
     struct {                                            /* the program that has IPv6 */
         int fd, waits; unsigned n, outn, full;          /* fd: -1 = none; waits: for room in the radio; n: read, not yet used; outn: written, not yet sent; full: frames it was too slow for */
         uint16_t ports[WL_NPORT6]; unsigned nports;     /* kept here for the time when the radio is off */
-        struct { uint8_t here, mac[6]; } told[WL_NSTA];
+        struct { uint8_t here, mac[6]; unsigned nth; } told[WL_NSTA];
         uint8_t in[16384], out[65536];
     } six;
     uint8_t pmk[32], mac[6], seed[32];
@@ -203,7 +203,8 @@ static void entrance(void)
     while ((fd = accept(A.door, NULL, NULL)) >= 0) {
         for (i = 0; i < WL_NPORT && A.in[i].fd >= 0; i++) ;
         if (i == WL_NPORT) { send(fd, "failed too many programs\n", 25, 0); close(fd); continue; }
-        ioctl(fd, FIONBIO, &on); fcntl(fd, F_SETFD, FD_CLOEXEC); A.in[i].fd = fd; A.in[i].port = A.in[i].n = 0;
+        if (ioctl(fd, FIONBIO, &on)) { close(fd); continue; }                      /* it could hold up the whole loop */
+        fcntl(fd, F_SETFD, FD_CLOEXEC); A.in[i].fd = fd; A.in[i].port = A.in[i].n = 0;
     }
     for (i = 0; i < WL_NPORT; i++) {
         if (A.in[i].fd < 0) continue;
@@ -230,7 +231,7 @@ static void entrance(void)
  *   F  both ways       one Ethernet frame, without check sum; what passes: gate6.c
  *   O  from it         2 bytes: devices may reach this port; the same comes back with one more byte, 1 = open, 0 = never open or too many
  *   C  from it         2 bytes: no longer
- *   J, L  to it        6 bytes: this device has joined, has left
+ *   J, L  to it        6 bytes: this device has joined, has left; one that comes back without our having seen it go: L, then J
  * It starts with no port open; everything ends with the socket.  Nothing here waits for it: a frame it has no room for is dropped. */
 static void six_say(const char *what)
 {
@@ -275,8 +276,8 @@ static void six_devices(void)                           /* who has joined or lef
     unsigned i;
     for (i = 0; i < WL_NSTA && A.six.fd >= 0; i++) {
         int here = A.up && W.sta[i].state == WL_KEYED;
-        if (A.six.told[i].here && (!here || memcmp(A.six.told[i].mac, W.sta[i].mac, 6)) && six_put('L', A.six.told[i].mac, 6)) A.six.told[i].here = 0;
-        if (!A.six.told[i].here && here && six_put('J', W.sta[i].mac, 6)) { A.six.told[i].here = 1; memcpy(A.six.told[i].mac, W.sta[i].mac, 6); }
+        if (A.six.told[i].here && (!here || A.six.told[i].nth != W.sta[i].nth) && six_put('L', A.six.told[i].mac, 6)) A.six.told[i].here = 0;
+        if (!A.six.told[i].here && here && six_put('J', W.sta[i].mac, 6)) { A.six.told[i].here = 1; A.six.told[i].nth = W.sta[i].nth; memcpy(A.six.told[i].mac, W.sta[i].mac, 6); }
     }
 }
 static void op_up6(struct wl *w, const uint8_t *e, unsigned len) { six_devices(); if (!six_put('F', e, len)) A.six.full++; }

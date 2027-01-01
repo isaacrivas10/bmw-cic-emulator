@@ -142,7 +142,7 @@ no others. From then on both sides write records: 2 bytes length (high byte firs
 | `F` | both | one Ethernet frame, 14 to 1514 bytes, without check sum |
 | `O` | from the program | 2 bytes, a port: devices may reach it. The same comes back with one more byte: 1 = open, 0 = never open, or more than 32 |
 | `C` | from the program | 2 bytes, a port: closed again, at once, also for connections to it |
-| `J`, `L` | to the program | 6 bytes: the device with this hardware address has joined, has left |
+| `J`, `L` | to the program | 6 bytes: the device with this hardware address has joined, has left. A device that just goes away is not noticed: its `L` comes when it joins again, right before the new `J`, when its place is given away or when the radio goes off. A program that must know sooner needs a time limit of its own |
 
 What passes:
 
