@@ -34,12 +34,14 @@
 #include "bt.h"
 #include "btshm.h"
 #include "appfiles.h"
+#include "sound.h"
 
 #define P_USB   (_PULSE_CODE_MINAVAIL + 1)
 #define P_TICK  (_PULSE_CODE_MINAVAIL + 2)
 #define P_SIG   (_PULSE_CODE_MINAVAIL + 3)
 #define P_SOCK  (_PULSE_CODE_MINAVAIL + 4)
 #define P_APPS  (_PULSE_CODE_MINAVAIL + 5)
+#define P_SOUND (_PULSE_CODE_MINAVAIL + 6)
 #define EVT_SIZE 64                     /* one event arrives in pieces of 16 bytes; a short one ends it */
 #define ACL_SIZE 2048
 #define ACL_N    4
@@ -65,6 +67,7 @@ static struct {
     pthread_mutex_t mu;                 /* guards q, qn, inst_new only */
     struct ev q[48]; unsigned qn;
     usbd_device_instance_t inst_new;
+    usbd_device_instance_t inst_sound; int sound_there;                 /* the stick's interface 1: the sound of calls */
     /* main thread only */
     usbd_device_instance_t inst;
     int present, attached; unsigned gen, retry_in, retry_wait, errors;
@@ -103,6 +106,9 @@ static void post(unsigned what, unsigned n, unsigned gen, uint32_t len)
 static int ours(usbd_device_instance_t *i) { return i->ident.vendor == 0x0bda && i->ident.device == 0xc820 && i->iface == 0; }
 static void on_insert(struct usbd_connection *c, usbd_device_instance_t *i)
 {
+    if (i->ident.vendor == 0x0bda && i->ident.device == 0xc820 && i->iface == 1 && i->ident.dclass == 0xe0) {
+        pthread_mutex_lock(&A.mu); A.inst_sound = *i; A.sound_there = 1; pthread_mutex_unlock(&A.mu);
+    }
     if (!ours(i)) return;
     pthread_mutex_lock(&A.mu); A.inst_new = *i; pthread_mutex_unlock(&A.mu);
     post(EV_IN, 0, 0, 0);
@@ -130,6 +136,7 @@ static void detach(void)
     int i, e;
     if (!A.attached) return;
     A.attached = 0; A.gen++; A.have = 0;
+    sound_stop();
     bt_stop(&B);
     if (A.evt) usbd_abort_pipe(A.evt);
     if (A.in) usbd_abort_pipe(A.in);
@@ -325,7 +332,18 @@ static void page_tick(void)
     if (A.h->page_beat != A.page_beat) { A.page_beat = A.h->page_beat; A.page_t = now_ms(); A.page_seen = 1; }
     else if (A.page_seen && now_ms() - A.page_t > 60000) { say("the page's program is gone: ending"); A.quit = 1; }
 }
-static const struct bt_ops OPS = { op_cmd, op_acl, op_log, op_state, op_save, op_app_send, op_app_end };
+/* the sound of a call (sound.c) */
+static void heard(void) { MsgSendPulse(A.coid, -1, P_SOUND, 0); }       /* the USB library's thread */
+static void op_sound(struct bt *b, int handle)
+{
+    usbd_device_instance_t i; int there;
+    if (handle < 0) { sound_stop(); return; }
+    pthread_mutex_lock(&A.mu); i = A.inst_sound; there = A.sound_there; pthread_mutex_unlock(&A.mu);
+    if (!there || sound_start(A.conn, &i, handle, heard)) say("stick: no sound for this call");
+}
+static void op_sound_out(struct bt *b, const uint8_t *p, unsigned n) { sound_put(p, n); }
+static void sound_pulse(void) { uint8_t p[640]; unsigned n; while ((n = sound_take(p, sizeof p))) bt_sound_in(&B, p, n); }
+static const struct bt_ops OPS = { op_cmd, op_acl, op_log, op_state, op_save, op_app_send, op_app_end, op_sound, op_sound_out };
 
 static void start(void)
 {
@@ -473,6 +491,7 @@ int main(int argc, char **argv)
         if (p.code == P_USB) { usb_pulse(); clients_all(); }
         else if (p.code == P_SOCK) sock_pulse(p.value.sival_int);
         else if (p.code == P_APPS) services();
+        else if (p.code == P_SOUND) sound_pulse();
         else if (p.code == P_TICK) tick();
         else if (p.code == P_SIG) { if (p.value.sival_int == SIGUSR1) bt_make_visible(&B, BT_VISIBLE_S); else A.quit = 1; }
     }

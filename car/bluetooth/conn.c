@@ -10,7 +10,8 @@
 
 enum {
     CALL = OP(1, 0x05), HANGUP = OP(1, 0x06), ACCEPT = OP(1, 0x09), REFUSE = OP(1, 0x0a), KEY_YES = OP(1, 0x0b), KEY_NO = OP(1, 0x0c), PIN_NO = OP(1, 0x0e),
-    AUTH = OP(1, 0x11), ENCRYPT = OP(1, 0x13), NAME = OP(1, 0x19), IO_YES = OP(1, 0x2b), CODE_YES = OP(1, 0x2c), CODE_NO = OP(1, 0x2d), IO_NO = OP(1, 0x34)
+    AUTH = OP(1, 0x11), ENCRYPT = OP(1, 0x13), NAME = OP(1, 0x19), IO_YES = OP(1, 0x2b), CODE_YES = OP(1, 0x2c), CODE_NO = OP(1, 0x2d), IO_NO = OP(1, 0x34),
+    SOUND_YES = OP(1, 0x29), SOUND_NO = OP(1, 0x2a)
 };
 
 static void changed(struct bt *b) { if (b->ops.state) b->ops.state(b); }
@@ -43,6 +44,7 @@ static void gone(struct bt *b, struct bt_link *l)       /* its packets and chann
     if (b->pair.on && !memcmp(b->pair.addr, l->addr, 6)) pair_end(b);
     l->state = LK_FREE; rf_reset(b, l);                 /* the programs hear of it */
     for (i = 0; i < BT_CHANS; i++) if (l->ch[i].state && l->ch[i].cl) { unsigned nr1 = l->ch[i].cl; l->ch[i].state = CH_FREE; client_closed(b, nr1); }
+    if (l->sco) { l->sco = 0; clients_sound_down(b, l); }
     clients_gone(b, l);
     memset(l, 0, sizeof *l);
 }
@@ -102,14 +104,25 @@ void conn_event(struct bt *b, unsigned code, const uint8_t *e, unsigned len)
 {
     static const uint8_t need[256] = {                  /* the shortest each may be; 0: not for us */
         [0x03] = 11, [0x04] = 10, [0x05] = 4, [0x06] = 3, [0x07] = 7, [0x08] = 4, [0x13] = 1, [0x16] = 6, [0x17] = 6, [0x18] = 23,
-        [0x31] = 6, [0x33] = 10, [0x36] = 7 };
+        [0x2c] = 17, [0x31] = 6, [0x33] = 10, [0x36] = 7 };
     struct bt_link *l; struct bt_phone *ph; uint8_t p[25]; unsigned i, n;
 
     if (code > 255 || !need[code] || len < need[code]) return;
     switch (code) {
     case 0x04:                                          /* somebody calls: address, what it is, kind of connection */
         memcpy(p, e, 6);
-        if (e[9] == 1 && (phone_find(b, e) || b->visible) && (l = place(b, e)) && l->state != LK_UP) { l->state = LK_CALLING; p[6] = 0; bt_cmd(b, ACCEPT, p, 7); }
+        if (e[9] != 1) {                                /* the sound of a call: only from a paired phone a program waits for, one at a time */
+            for (i = 0, n = 0; i < BT_LINKS; i++) n |= b->link[i].sco;
+            l = by_addr(b, e);
+            if (!n && l && l->state == LK_UP && l->enc && l->paired && clients_sound_wanted(b, l)) {
+                memset(p + 6, 0, 15);
+                p[6] = p[10] = 0x40; p[7] = p[11] = 0x1f;       /* 8000 bytes/s each way */
+                p[14] = p[15] = 0xff;                           /* any delay */
+                p[16] = 0x60;                                   /* 16 bit here, CVSD on the air */
+                p[18] = 0xff; p[19] = 0x3f;                     /* any repeating, every packet kind */
+                bt_cmd(b, SOUND_YES, p, 21);
+            } else { p[6] = 0x0d; bt_cmd(b, SOUND_NO, p, 7); }
+        } else if (e[9] == 1 && (phone_find(b, e) || b->visible) && (l = place(b, e)) && l->state != LK_UP) { l->state = LK_CALLING; p[6] = 0; bt_cmd(b, ACCEPT, p, 7); }
         else { p[6] = 0x0f; bt_cmd(b, REFUSE, p, 7); }
         break;
     case 0x03:                                          /* connected, or not: result, handle, address, kind, encrypted */
@@ -123,7 +136,16 @@ void conn_event(struct bt *b, unsigned code, const uint8_t *e, unsigned len)
         b->page_wait = BT_PAGE_FIRST;
         changed(b);
         break;
+    case 0x2c:                                          /* the sound link: result, handle, address */
+        if (e[0] || !(l = by_addr(b, e + 3))) break;
+        l->sco = (e[1] | e[2] << 8) & 0xfff;
+        clients_sound_up(b, l);
+        break;
     case 0x05:                                          /* disconnected: result, handle, why */
+        if (!e[0]) {
+            for (i = 0; i < BT_LINKS; i++) if (b->link[i].sco && b->link[i].sco == ((e[1] | e[2] << 8) & 0xfff)) break;
+            if (i < BT_LINKS) { b->link[i].sco = 0; clients_sound_down(b, &b->link[i]); break; }
+        }
         if (e[0] || !(l = by_handle(b, (e[1] | e[2] << 8) & 0xfff))) break;
         ph = phone_find(b, l->addr);
         bt_say(b, "%s disconnected (%02x)", ph ? "a remembered phone" : "a phone", e[3]);
