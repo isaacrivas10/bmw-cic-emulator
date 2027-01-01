@@ -150,6 +150,26 @@ static void apps_cases(void)
     logs[0] = 0; bt_services_add(&B, "x", "service=b\nuuid=1101\ntype=serial\nattr=0008 08ff\nattr=0008 08ff\n", 0); OK(B.svc_n == 1 && strstr(logs, "attr="));
 }
 
+/* is this UUID, as on the air (low byte first), in the last inquiry response we set? */
+static int eir_has(unsigned type, const uint8_t *u, unsigned n)
+{
+    const uint8_t *p = last + 1; unsigned i, k;
+    for (i = 0; i < 240 && p[i]; i += 1 + p[i]) if (p[i + 1] == type) for (k = 2; k + n <= 1u + p[i]; k += n) if (!memcmp(p + i + k, u, n)) return 1;
+    return 0;
+}
+static void eir_cases(void)
+{
+    static const uint8_t sink[] = { 0x0b, 0x11 }, cp[] = { 0xff, 0xca, 0xca, 0xde, 0xaf, 0xde, 0xca, 0xde, 0xde, 0xfa, 0xca, 0xde, 0, 0, 0, 0 };
+    unsigned n, s;
+    CASE("what we offer stands in the inquiry response, and goes with its program");
+    ready(); run(300); n = count[0x0c52];
+    bt_services_begin(&B); bt_services_add(&B, "music", MUSIC, 0); run(300);
+    OK(count[0x0c52] == n + 1 && eir_has(3, sink, 2) && !memcmp(last + 3, "BMW CIC", 7));
+    run(1000); OK(count[0x0c52] == n + 1);                                     /* unchanged: not set again */
+    s = prog("serve cp uuid=00000000-deca-fade-deca-deafdecacaff type=serial\n"); run(300); OK(eir_has(7, cp, 16) && eir_has(3, sink, 2));
+    bye(s); run(300); OK(!eir_has(7, cp, 16) && eir_has(3, sink, 2));
+}
+
 int main(int argc, char **argv)
 {
     { FILE *cf = argc > 1 ? fopen(argv[1], "r") : NULL; if (!cf) { printf("test_link FILE: the Android Auto app's bluetooth.conf\n"); return 2; } CONF[fread(CONF, 1, sizeof CONF - 1, cf)] = 0; fclose(cf); }
@@ -409,6 +429,7 @@ int main(int argc, char **argv)
         OK(phones() == 1 && B.acl_free <= 8 && B.out_n <= BT_OUT && B.qn <= BT_QUEUE);
     }
     apps_cases();
+    eir_cases();
     printf(bad ? "FAILED: %u of %u checks\n" : "Bluetooth connections: all %2$u checks ok\n", bad, checks);
     return bad != 0;
 }
