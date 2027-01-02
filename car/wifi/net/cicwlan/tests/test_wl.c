@@ -715,7 +715,7 @@ static void all(void)
       wl_rx(&W, f, 0, T); }
 
     CASE("a keyed device and frames anybody can send: goodbye, authentication, association in its name");
-    fresh(); OK(ph_join(a));
+    fresh(); OK(ph_join(a) && W.sta[0].nth == 1);
     ph_mgmt(a, 0xc0, (const uint8_t *)"\x03\x00", 2); ph_mgmt(a, 0xa0, (const uint8_t *)"\x08\x00", 2);
     OK(W.sta[0].state == WL_KEYED && W.st.bye_ignored == 2);
     ph_auth(a); OK(W.sta[0].state == WL_KEYED && ph_status(a, 0xb0, 4) == 0);
@@ -726,12 +726,14 @@ static void all(void)
       tick_to(T + 5000); OK(W.sta[0].state == WL_KEYED && W.sta[0].wpa == WPA_DONE && !memcmp(tk, W.sta[0].tk, 16));
       ph_eth(a, e, n); OK(nup == 2);                                                   /* and after the pretended handshake ran out */
       { struct phone liar = *a; memcpy(liar.pmk, PMK_WRONG, 32); ph_assoc(&liar); OK(ph_take(&liar, 1)); ph_m2(&liar, 0); OK(W.st.mic_wrong == 1 && !memcmp(tk, W.sta[0].tk, 16)); }
-      tick_to(T + 5000); ph_eth(a, e, n); OK(nup == 3);
+      tick_to(T + 5000); ph_eth(a, e, n); OK(nup == 3 && W.sta[0].nth == 1);           /* none of this is a new join */
       /* the phone itself lost its keys and joins again: new keys, counters from the start */
       { struct phone again; ph_init(&again, 1); memset(again.snonce, 0x99, 32);
         OK(ph_join(&again) && W.st.rekeyed == 1 && W.st.joined == 1 && memcmp(tk, W.sta[0].tk, 16));
         k = nup; ph_eth(a, e, n); OK(nup == k);                                        /* the old key is dead */
-        again.idx = 0; ph_eth(&again, e, n); OK(nup == k + 1); } }
+        again.idx = 0; ph_eth(&again, e, n); OK(nup == k + 1);
+        OK(W.sta[0].nth == 2); ph_m4(&again, 1); OK(W.sta[0].nth == 2);                /* main.c tells the program with IPv6 by this number; message 4 again is no join */
+        sta_free(&W, &W.sta[0], 0, 0); ph_init(&again, 1); OK(ph_join(&again) && again.idx == 0 && W.sta[0].nth == 3); } }      /* a new place does not begin at 1 again */
     { struct phone s5; ph_init(&s5, 9); n = mk_ip(e, BSSID, s5.mac, IP(a), WL_CIC_IP, 1, t, 16); clr(); ph_eth(&s5, e, n);
       OK(nup == 0 && nair == 1 && air[0][0] == 0xc0 && air[0][24] == 7); }            /* data from a stranger: told to join */
     ph_init(&ph[4], 8); ph_assoc(&ph[4]); OK(ph_status(&ph[4], 0xc0, 0) == 6);        /* association without authentication */

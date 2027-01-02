@@ -192,5 +192,6 @@ rsn_ok:
     wpa_forget(s);
     if (s->state == WL_KEYED) w->st.rekeyed++;
     else { s->state = WL_KEYED; w->st.joined++; }
+    s->nth = w->st.joined + w->st.rekeyed;
     s->t_heard = s->t_probe = now;
 }
