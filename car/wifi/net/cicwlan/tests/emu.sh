@@ -87,6 +87,8 @@ wait $ST; STRC=$?
 grep -v -- "-NOW$\|-ENDS$\|^SENT$" "$T/six"
 t "every IPv6 case of stations.py" '[ $STRC = 0 ]'
 OUT=$(cat "$T/six.1"); t "ports: 7000, 7002 and mDNS open; ssh, telnet and 0 refused; a second program is refused" 'has "^ok .* fe80::" && has "port 7000: open" && has "port 5353: open" && has "port 22: refused" && has "port 23: refused" && has "port 0: refused" && has "failed another program has IPv6"'
+OUT=$(cat "$T/six.2"); heard() { echo $(printf '%s\n' "$OUT" | grep -E "^(here|gone) 02:bb:00:00:00:0$1" | cut -c1-4); }
+t "device 2 joined again: the program is told that it left and joined; nothing about device 1, for which somebody else spoke ($(heard 1) / $(heard 2))" '[ "$(heard 1)" = "here" ] && [ "$(heard 2)" = "here gone here" ]'
 OUT=$(cat "$T/six.2"); [ -n "${SHOW:-}" ] && cat "$T/six.1" "$T/six.2"; t "the program hears who joined, finds a device's hardware address and its ping is answered" 'has "^here 02:bb:00:00:00:01" && has "who has fe80:.*: answered, 02:bb:00:00:00:01" && has "ping to fe80:.*: answered"'
 t "it never saw a question for an address, a closed port or another group" '! has "another kind" && ! has "bad frame" && ! has "to 7001" && ! has "to 7002" && ! has "to 22," && ! has "7000 of the group"'
 OUT=$(u "cat s1; kill -9 \$(pid six); sleep 1; ./six bad; ./six 7000 > s2 & sleep 2; cat s2; kill \$(pid six); sleep 2; cat /dev/shmem/cicwlan-test.log; cat /dev/shmem/cicwlan.status; alive; rm -f s1 s2"); printf '%s\n' "$OUT" | grep "flood:\|received:\|IPv6\|ipv6="

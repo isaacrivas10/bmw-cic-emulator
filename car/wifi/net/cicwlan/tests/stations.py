@@ -394,6 +394,10 @@ def ipv6(t, new, bssid, flood):
     a.send_eth(a.v6(58, b'\x85' + bytes(7), b'\xff\x02' + bytes(13) + b'\2', at=2))        # "is there a router?"
     t('routers: no answer', a.got6(n, lambda *x: True, 0.7) is None)
     t('IPv4 beside it: ping', a.ping(9) is not None)
+    for sub, body in ((0xc0, b'\x03\0'), (0xa0, b'\x08\0'), (0xb0, struct.pack('<HHH', 0, 1, 0)), (0x00, struct.pack('<HH', 0x11, 10) + bytes([0, len(a.ssid)]) + a.ssid.encode() + bytes([1, 1, 0x8c]) + RSN)):
+        a.send_mgmt(sub, body)              # anybody can send these in its name; the handshake they start is never finished
+    r = b.join()
+    t('device 2 joins again, somebody pretends that device 1 does: both are answered', r == '' and b.ping6(20, cic) and a.ping6(21, cic), r)
     t('the program is killed: nothing is answered any more', until('PROGRAM-ENDS', lambda: not a.ping6(10, cic, timeout=0.5) and not a.ping6(11, cic, timeout=0.5)) and a.who_has(cic, timeout=1) is None and a.ping(12) is not None)
     if flood:
         n0, t0 = len(a.eth), 0
